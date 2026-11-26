@@ -120,6 +120,7 @@ The server applies port changes immediately after committing the setting.
 - `region/set_gain`
 - `region/normalize`
 - `region/get_peaks`, `region/set_fades`, `region/set_envelope`, `region/mute`, `region/remove` (Hypnomix)
+- `region/get_warp`, `region/set_warp`, `region/clear_warp` (Hypnomix warp maps)
 
 ## MIDI Regions and Notes
 - `midi_region/add`
@@ -142,6 +143,9 @@ returns `structuredContent` (mirrored as JSON text) or a JSON-RPC error; none th
 | `meters_get {route_ids?, ensure_rms?}` | per-route and master `peakDb` (with falloff), `maxPeakDb` (held), `rmsDb` when the route's meter type computes RMS, at the route's meter point; dBFS, `null` = silence | read only |
 | `region_set_fades {region_id, fade_in_samples?, fade_out_samples?, shape? \| shape_in? shape_out?}` | fade lengths (0 = off) and shapes `linear fast slow constant_power symmetric` | yes |
 | `region_set_envelope {region_id, points:[[t_samples, gain], ...]}` | replaces the gain envelope (t from the region start, gain linear 0..2); `[]` resets it | yes |
+| `region_get_warp {region_id}` | the region's warp map: `anchors:[{source_time, timeline_time, source_sample, timeline_sample}]`, `warped`, `playingSources` and `originalSources` (`{id, name, path}`) | read only |
+| `region_set_warp {region_id, anchors:[{source_time, timeline_time}]}` | Live's warp markers: each anchor plays the ORIGINAL audio's `source_time` at session `timeline_time` (seconds; or `source_sample`/`timeline_sample`). Rendered from the original take into `audiofiles/warped/`; the region is replaced by one that plays the render (**new region id**, returned with `previousRegionId`). `[]` removes the map | one step ("warp region") |
+| `region_clear_warp {region_id}` | the region plays its original audio again, sample for sample (new region id) | one step ("clear region warp") |
 | `region_mute {region_id, muted?}` / `region_remove {region_id}` | mute/unmute; remove from the playlist (sources stay) | yes |
 | `track_set_color {track_id, color:"#rrggbb"}` | track/bus colour | no (Ardour never undoes colours) |
 | `track_reorder {track_id, index}` or `{order:[ids]}` | moves a route to a 0-based position, or applies a full top-to-bottom order | no |
@@ -171,6 +175,19 @@ Notes:
 - **Snapshots.** `session_open_snapshot` is not provided: opening another snapshot closes and reloads the session,
   which destroys this server (it belongs to the session) in the middle of the request. It returns an error saying
   so. Switch snapshots from the app, or relaunch with the `.ardour` file.
+- **Warp maps (phase A, offline).** A map is a list of anchors; between two anchors the audio is stretched with
+  RubberBand (R3 "finer", offline, keyframe map, channels together), before the first and after the last it plays
+  at normal speed with the nearest anchor's offset, so an unmoved anchor on each side of a move keeps everything
+  outside it as recorded. Every render starts from the original take (the map keeps the original sources' ids,
+  which are also the region's master sources), never from an earlier render. Spans that play at speed 1
+  (unmoved, or moved by a whole number of samples) are copied sample for sample from the original; only
+  stretched spans come from RubberBand, joined with 4 ms linear crossfades placed inside the stretched span.
+  RubberBand alone is not enough: measured on the Hollow vocal, its keyframe map re-synthesises every sample,
+  moved or not (`hypnomix/tests/warp/setmapping_check.py`). Limits: speed 0.25x..4x per segment; the original
+  must be at the session rate; a render is a full-length copy of the original (the same length, so start/length
+  stay valid); renders are never deleted automatically. The map is saved in the region's XML
+  (`<WarpMap original-sources="..."><Anchor natural="..." source="..."/>`, both in original-source frames), so
+  it survives save/load, undo, moves, trims, splits and copies. Test: `hypnomix/tests/warp/warp_test.py`.
 - Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
 
 ## Bulk MIDI JSON Notes

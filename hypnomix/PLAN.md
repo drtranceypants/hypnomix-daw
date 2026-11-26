@@ -17,6 +17,9 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
 - **MCP**: Ardour 9.9's MCP HTTP surface (`libs/surfaces/mcp_http`, Preferences → Control Surfaces → MCPHttp,
   `http://127.0.0.1:4820/mcp`) lets Claude or the app's Assistant drive transport, tracks, regions, plug-ins,
   sends and markers.
+- **Warp maps, phase A** (branch `warp`, `hypnomix/WARP.md`): Live's warp markers on audio regions, rendered
+  offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
+  `region_clear_warp`.
 
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).

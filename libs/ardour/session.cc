@@ -7206,6 +7206,18 @@ Session::source_search_path (DataType type) const
 	}
 
 	if (type == DataType::AUDIO) {
+		/* Hypnomix: warp renders (ARDOUR::RegionWarp) live in audiofiles/warped/ */
+		std::vector<std::string> warped;
+		for (Searchpath::const_iterator i = sp.begin (); i != sp.end (); ++i) {
+			const string w = Glib::build_filename (*i, X_("warped"));
+			if (Glib::file_test (w, Glib::FILE_TEST_IS_DIR)) {
+				warped.push_back (w);
+			}
+		}
+		for (std::vector<std::string>::const_iterator i = warped.begin (); i != warped.end (); ++i) {
+			sp.push_back (*i);
+		}
+
 		const string sound_path_2X = _session_dir->sound_path_2X();
 		if (Glib::file_test (sound_path_2X, Glib::FILE_TEST_EXISTS|Glib::FILE_TEST_IS_DIR)) {
 			if (find (sp.begin(), sp.end(), sound_path_2X) == sp.end()) {
