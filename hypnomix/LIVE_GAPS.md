@@ -63,6 +63,8 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 3. **Take playlists and comping** (#3, M-L). One playlist per take, `comp_range` (copy range + crossfades) in C++
    and as an EditorAction Lua, record passes into new take playlists, MCP `playlist_*`/`comp_range`, hypnomix
    model reads takes. Keeps the native-comp rule: fixes stay clip edits on the comp regions.
+   *Built on branch `takes` (C++ `ARDOUR::TakeComp` + MCP; no EditorAction Lua yet); hypnomix `daw-takes` reads
+   take playlists as `Track.take_lanes` and the DAW view has take lanes with drag-to-comp.*
 4. **.als → Hypnomix session importer** (#21, #19, L). hypnomix `als2ardour` on top of `project/als.py` and steps
    1-3 (gain, fades, envelopes, warp markers, take lanes, groups, tempo, sends). Unknown devices listed, never
    guessed. Test on Hollow and one more real set; compare a render of both.

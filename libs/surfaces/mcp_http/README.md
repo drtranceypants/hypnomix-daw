@@ -121,6 +121,7 @@ The server applies port changes immediately after committing the setting.
 - `region/normalize`
 - `region/get_peaks`, `region/set_fades`, `region/set_envelope`, `region/mute`, `region/remove` (Hypnomix)
 - `region/get_warp`, `region/set_warp`, `region/clear_warp` (Hypnomix warp maps)
+- `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range` (Hypnomix takes and comping, below)
 
 ## MIDI Regions and Notes
 - `midi_region/add`
@@ -189,6 +190,25 @@ Notes:
   (`<WarpMap original-sources="..."><Anchor natural="..." source="..."/>`, both in original-source frames), so
   it survives save/load, undo, moves, trims, splits and copies. Test: `hypnomix/tests/warp/warp_test.py`.
 - Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
+
+## Hypnomix takes and comping
+
+Live-like take lanes on Ardour playlists (`libs/ardour/take_comp.cc`, `ardour/take_comp.h`). A track's takes are
+its playlists named `<track>.take N` (orig track id = the track); the track plays its comp, its active playlist,
+which is never a take. Each recording pass lands on the comp (as in Ardour) and a copy goes into a new take playlist
+(session option `hx-record-takes`, default on; not when the track is auditioning a take).
+
+| tool | what it does | undo |
+|---|---|---|
+| `playlist_list {track_id, include_regions?}` | every playlist of the track: `id`, `name`, `active`, `isTake`, `take` (N or null), `regionCount`, `startSamples`/`endSamples` (and `regions`) | read only |
+| `playlist_new {track_id, name?, copy_active?, select?}` | no name: the next take `<track>.take N`; a name: a plain playlist. `copy_active` starts it as a copy of what the track plays; `select` makes it active. An empty take is saved with the session and keeps its number after a reopen; an empty plain playlist that is not active is not saved (as in Ardour) | not undoable (Ardour keeps playlists until a cleanup) |
+| `playlist_select {track_id, playlist_id \| name}` | the track plays that playlist (audition a take; select the comp again). Refused while recording | not undoable |
+| `take_list {track_id, include_regions? (true)}` | `comp` (the active playlist, or null while a take is auditioned), `takes` in take order, each region with `positionSamples`, `lengthSamples`, `startSamples`, `layer`, `gainDb`, fades and `sourceName`; `auditioning`, `recordTakes`, `sampleRate` | read only |
+| `comp_range {track_id, take \| take_playlist_id, start_sample+end_sample \| start+end (s), xfade_ms? (10, 0..500), shape?, comp_playlist_id?}` | copies the range from the take onto the comp: the take plays alone on [start + x/2, end - x/2); the comp is untouched before start - x/2 and from end + x/2; each join is an x-long crossfade (`shape`, default linear) centred on start and on end, made by the upper take piece's fade over the comp below. Comp regions inside the range are removed, those across a join trimmed to end (or start) 64 samples past the far side of the crossfade, with a 64-sample fade there where the take already plays at full level, so the join is exactly the take's fade (a comp region that ends inside a join is lengthened when its file allows; a region across both joins is split, the right part at the same layer). Take pieces keep their gain, envelope and fades and play the take's own sources. Returns `joins`, `addedRegionIds`, `removedRegionIds`, `trimmedRegionIds`. The range must be at least x long | one step ("comp range") |
+
+Test: `hypnomix/tests/takes/takes_test.py` (three takes of the Hollow vocal stem at 0 / -3 / -6 dB over a -12 dB comp;
+regions and a bounce checked exactly, crossfades where asked, undo/redo, refusals, save and reopen with empty takes on two tracks; `--copy SESSION`
+for a real session, `--record` for a recording pass on the Dummy backend).
 
 ## Bulk MIDI JSON Notes
 

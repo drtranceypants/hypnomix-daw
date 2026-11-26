@@ -51,6 +51,7 @@
 #include "ardour/session.h"
 #include "ardour/session_playlists.h"
 #include "ardour/smf_source.h"
+#include "ardour/take_comp.h"
 #include "ardour/track.h"
 #include "ardour/triggerbox.h"
 #include "ardour/types_convert.h"
@@ -1291,6 +1292,7 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 
 	const samplepos_t preroll_off = _session.preroll_record_trim_len ();
 	samplecnt_t buffer_position = afs->last_capture_start_sample ();
+	std::vector<std::shared_ptr<Region> > captured;
 	CaptureInfos::const_iterator ci;
 
 	int cnt = 0;
@@ -1330,6 +1332,7 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 		region->set_meter (Temporal::TempoMap::use()->meter_at (p));
 		pl->add_region (region, p, 1, RecNonLayered == rmode);
 		pl->set_layer (region, DBL_MAX);
+		captured.push_back (region);
 
 		buffer_position += (*ci)->samples;
 	}
@@ -1337,6 +1340,11 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 	pl->thaw ();
 	pl->set_capture_insertion_in_progress (false);
 	_session.add_command (new StatefulDiffCommand (pl));
+
+	/* Hypnomix: the pass also becomes a new take playlist (the comp keeps it too, as in Live) */
+	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
+		TakeComp::record_take (_session, self, captured);
+	}
 }
 
 void

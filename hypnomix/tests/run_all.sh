@@ -27,6 +27,7 @@ run engine_smoke env PORT=4921 TMPDIR="$SCR/smoke" bash -c 'mkdir -p "$TMPDIR" &
 run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
 run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
+run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Hollow" --record
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

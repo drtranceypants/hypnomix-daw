@@ -20,6 +20,7 @@
  * with this program; if not, write to the Free Software Foundation, Inc.,
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
+#include <set>
 #include <vector>
 
 #include "pbd/compose.h"
@@ -30,6 +31,7 @@
 #include "ardour/playlist.h"
 #include "ardour/playlist_factory.h"
 #include "ardour/session_playlists.h"
+#include "ardour/take_comp.h"
 #include "ardour/track.h"
 
 #include "pbd/i18n.h"
@@ -457,10 +459,19 @@ SessionPlaylists::add_state (XMLNode* node, bool save_template, bool include_unu
 	IDSortedList id_sorted_unused_playlists;
 	get_id_sorted_playlists (unused_playlists, id_sorted_unused_playlists);
 
+	/* tracks that still play a playlist: the orig track ids of the used playlists */
+	std::set<PBD::ID> live_tracks;
+	for (auto const& p : playlists) {
+		live_tracks.insert (p->get_orig_track_id ());
+	}
+
 	for (IDSortedList::iterator i = id_sorted_unused_playlists.begin ();
 	     i != id_sorted_unused_playlists.end (); ++i) {
 		if (!(*i)->hidden()) {
-			if (!(*i)->empty()) {
+			/* Hypnomix: an empty take playlist ("<track>.take N", see take_comp.h) of a track that is still in the
+			 * session is kept, so the track's takes and their numbers survive a reopen; other empty unused
+			 * playlists are dropped as in Ardour */
+			if (!(*i)->empty() || (TakeComp::is_take (*i) && live_tracks.find ((*i)->get_orig_track_id ()) != live_tracks.end ())) {
 				try {
 					if (save_template) {
 						child->add_child_nocopy ((*i)->get_template());
