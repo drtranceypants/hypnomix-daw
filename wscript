@@ -403,6 +403,7 @@ children = [
         # frontends
         'gtk2_ardour',
         'headless',
+        'hypnomix/engine',
         'luasession',
         'session_utils',
         # shared helper binaries (plugin-scanner, exec-wrapper)

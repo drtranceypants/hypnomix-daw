@@ -40,7 +40,9 @@ The hypnomix web app becomes the whole interface, and Ardour's engine runs under
 - **Order of work**: a transport bar and mixer on MCP first (no timeline), then the arrangement (waveforms from
   Ardour's peak files, regions, fades, automation), devices and plug-in windows, then clips. The GTK windows go
   once the web UI does all of it.
-- **Engine**: start with `hardour` (Ardour's headless build) plus the surfaces; if MCP latency hurts meters
+- **Engine**: `hypnomix-engine` (`hypnomix/engine/`, in the bundle as `Contents/MacOS/hypnomix-engine`):
+  Ardour's engine with no GUI, MCP and WebSockets surfaces on, a READY/ERROR line protocol for the app's
+  supervisor; tested by `hypnomix/tests/engine_smoke.sh` (Dummy backend). If MCP latency hurts meters
   and waveforms, add a small dedicated WebSocket surface for meters and the playhead.
 
 ## Two downloads

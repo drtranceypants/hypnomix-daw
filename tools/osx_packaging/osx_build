@@ -521,6 +521,32 @@ if test -x $BUILD_ROOT/luasession/luasession; then
 	HAVE_SESSION_UTILS=true
 fi
 
+# Hypnomix engine: Ardour's engine with no GUI, driven over MCP (hypnomix/engine).
+# The binary lives in lib/ like the session utils; Contents/MacOS/hypnomix-engine
+# sets the bundle paths and execs it (same pid, so a supervisor can signal it).
+HAVE_HYPNOMIX_ENGINE=false
+if test -x $BUILD_ROOT/hypnomix/engine/hypnomix-engine; then
+	cp $BUILD_ROOT/hypnomix/engine/hypnomix-engine $Frameworks/hypnomix-engine
+	if test x$STRIP = xall ; then
+		strip -s $Frameworks/hypnomix-engine
+	fi
+	cat > ${APPROOT}/MacOS/hypnomix-engine << EOF
+#!/bin/sh
+BIN_DIR=\$(dirname "\$0")
+BUNDLE_DIR=\$(cd "\$BIN_DIR/.." && pwd)
+export ARDOUR_DATA_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_CONFIG_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_INSTANT_XML_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_DLL_PATH="\$BUNDLE_DIR/lib"
+export LADSPA_PATH="\$BUNDLE_DIR/Plugins"\${LADSPA_PATH:+:\$LADSPA_PATH}
+export VAMP_PATH="\$BUNDLE_DIR/lib"\${VAMP_PATH:+:\$VAMP_PATH}
+export SUIL_MODULE_DIR="\$BUNDLE_DIR/lib"
+exec "\$BUNDLE_DIR/lib/hypnomix-engine" "\$@"
+EOF
+	chmod +x ${APPROOT}/MacOS/hypnomix-engine
+	HAVE_HYPNOMIX_ENGINE=true
+fi
+
 # dynamically loaded NSS/SSL libs
 nsslibs="libsoftokn3.dylib libnsspem.dylib libnssckbi.dylib libfreebl3.dylib libnssdbm3.dylib libplds4.dylib"
 for nsslib in $nsslibs; do
@@ -626,6 +652,10 @@ if test "$HAVE_SESSION_UTILS" = true ; then
 		BN=$(basename $file)
 		executables="$executables ../lib/${BN}"
 	done
+fi
+
+if test "$HAVE_HYPNOMIX_ENGINE" = true ; then
+	executables="$executables ../lib/hypnomix-engine"
 fi
 
 if test -f "$Frameworks/ardour-vst-scanner"; then
@@ -1006,6 +1036,9 @@ if test -n "${APPLE_DEVELOPER_ID_FOR_APPLICATION}"; then
 	find ${PRODUCT_PKG_DIR}/${APPROOT}/lib -type f -print0 | xargs -0 -I {} -P 7 codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" "{}"
 
 	find ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS -name "${lower_case_appname}${major_version}-*" -print0 | xargs -0 -I {} -P 7 codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" "{}"
+	if test -f ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/hypnomix-engine ; then
+		codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/hypnomix-engine
+	fi
 
 	if test x$WITH_HARVID != x ; then
 		codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/ffmpeg_harvid

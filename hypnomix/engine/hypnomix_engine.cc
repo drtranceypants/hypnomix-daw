@@ -1,0 +1,829 @@
+/*
+ * Hypnomix engine: Ardour's engine with no GUI, driven over MCP.
+ *
+ * Copyright (C) 2026 Hypnomix contributors
+ * Based on headless/load_session.cc (hardour),
+ * Copyright (C) 2014-2019 Paul Davis, Robin Gareus.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program; if not, write to the Free Software Foundation, Inc.,
+ * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+
+/* What this program does (see hypnomix/engine/README.md):
+ *
+ *  - starts an audio backend (CoreAudio by default on macOS, "None (Dummy)" for tests)
+ *  - loads a session, or creates it with --new (optionally from --template)
+ *  - activates the MCP HTTP surface (and the WebSockets surface) without the GTK GUI
+ *  - runs a main-thread event loop so surfaces can queue work onto it
+ *  - never rolls on load, never saves unless asked (MCP session/save, or --save-on-exit)
+ *  - prints machine-readable lines on stdout for a supervisor:
+ *      HYPNOMIX-ENGINE READY port=<n> ws=<0|1> backend="..." rate=<sr> session="<dir>" snapshot="<name>" new=<0|1> pid=<pid>
+ *      HYPNOMIX-ENGINE ERROR <message>
+ *      HYPNOMIX-ENGINE SAVED snapshot="<name>"
+ *      HYPNOMIX-ENGINE STOPPED
+ *    Everything else (Ardour's log) goes to stderr.
+ */
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <getopt.h>
+#include <iostream>
+#include <string>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <glibmm.h>
+
+#include "pbd/abstract_ui.h"
+#include "pbd/basename.h"
+#include "pbd/debug.h"
+#include "pbd/error.h"
+#include "pbd/failed_constructor.h"
+#include "pbd/receiver.h"
+#include "pbd/transmitter.h"
+#include "pbd/xml++.h"
+
+#include "ardour/ardour.h"
+#include "ardour/audioengine.h"
+#include "ardour/audio_backend.h"
+#include "ardour/control_protocol_manager.h"
+#include "ardour/filename_extensions.h"
+#include "ardour/revision.h"
+#include "ardour/session.h"
+#include "ardour/template_utils.h"
+#include "ardour/types.h"
+
+#include "control_protocol/control_protocol.h"
+
+#include "pbd/abstract_ui.inc.cc" // instantiate AbstractUI<BaseUI::BaseRequestObject>
+
+using namespace std;
+using namespace ARDOUR;
+using namespace PBD;
+
+static const char* localedir = LOCALEDIR;
+
+static const char* const MCP_SURFACE_NAME = "MCP HTTP Server (Experimental)";
+static const char* const WS_SURFACE_NAME  = "WebSockets Server (Experimental)";
+
+/* temporarily required due to some code design confusion (as in headless/misc.cc) */
+#include "ardour/vst_types.h"
+int  vstfx_init (void*) { return 0; }
+void vstfx_exit () {}
+void vstfx_destroy_editor (VSTState*) {}
+
+/* ****************************************************************************
+ * supervisor protocol (stdout)
+ */
+
+static string
+quote (string const& s)
+{
+	string r = "\"";
+	for (char c : s) {
+		if (c == '"' || c == '\\') {
+			r += '\\';
+			r += c;
+		} else if (c == '\n') {
+			r += "\\n";
+		} else {
+			r += c;
+		}
+	}
+	return r + "\"";
+}
+
+static void
+say (string const& line)
+{
+	/* one line, flushed, so a supervisor reading a pipe sees it at once */
+	fprintf (stdout, "HYPNOMIX-ENGINE %s\n", line.c_str ());
+	fflush (stdout);
+}
+
+static void
+fail (string const& msg, int code = EXIT_FAILURE)
+{
+	string m = msg;
+	for (auto& c : m) {
+		if (c == '\n') {
+			c = ' ';
+		}
+	}
+	say ("ERROR " + m);
+	/* _exit, not exit: once the backend and session exist, exit()'s static
+	 * destructors race the audio threads (SIGABRT on a destroyed mutex). */
+	std::cout.flush ();
+	std::cerr.flush ();
+	fflush (stdout);
+	::_exit (code);
+}
+
+/* Ardour's log goes to stderr, stdout stays for the protocol lines. */
+class EngineLog : public Receiver
+{
+protected:
+	void receive (Transmitter::Channel chn, const char* str)
+	{
+		const char* prefix = "";
+		switch (chn) {
+			case Transmitter::Debug:
+				return;
+			case Transmitter::Info:
+				if (!verbose) {
+					return;
+				}
+				prefix = "[INFO]: ";
+				break;
+			case Transmitter::Warning:
+				prefix = "[WARNING]: ";
+				break;
+			case Transmitter::Error:
+				prefix = "[ERROR]: ";
+				break;
+			case Transmitter::Fatal:
+				prefix = "[FATAL]: ";
+				break;
+			case Transmitter::Throw:
+				abort ();
+		}
+		std::cerr << prefix << str << std::endl;
+		if (chn == Transmitter::Fatal) {
+			say (string ("ERROR fatal: ") + str);
+			::_exit (9);
+		}
+	}
+
+public:
+	bool verbose = false;
+};
+
+static EngineLog engine_log;
+
+/* ****************************************************************************
+ * main-thread event loop
+ *
+ * Surfaces created on the main thread remember its event loop and queue work
+ * onto it (MCP does this for plug-in construction on macOS). Requests from
+ * other threads wake the default Glib main context, which main() runs.
+ */
+
+class EngineUI : public AbstractUI<BaseUI::BaseRequestObject>
+{
+public:
+	EngineUI ()
+		: AbstractUI<BaseUI::BaseRequestObject> ("hypnomix-engine")
+	{
+		_run_loop_thread = PBD::Thread::self ();
+		set_event_loop_for_thread (this);
+		m_context   = Glib::MainContext::get_default ();
+		_main_loop  = Glib::MainLoop::create (m_context);
+		attach_request_source ();
+	}
+
+	void run_main () { _main_loop->run (); }
+	void quit_main () { _main_loop->quit (); }
+
+protected:
+	void do_request (BaseUI::BaseRequestObject* req)
+	{
+		if (req->type == CallSlot) {
+			call_slot (MISSING_INVALIDATOR, req->the_slot);
+		} else if (req->type == Quit) {
+			quit_main ();
+		}
+	}
+};
+
+/* ****************************************************************************
+ * shutdown
+ */
+
+static volatile sig_atomic_t quit_requested = 0;
+static volatile sig_atomic_t quit_signal    = 0;
+static std::atomic<bool>     engine_halted_flag (false);
+static string                halt_reason;
+
+static void
+on_signal (int sig)
+{
+	quit_signal    = sig;
+	quit_requested = 1;
+}
+
+static void
+on_engine_halted (const char* reason)
+{
+	halt_reason = (reason && strlen (reason)) ? reason : "";
+	engine_halted_flag.store (true);
+	quit_requested = 1;
+}
+
+static void
+on_access_action (std::string const& group, std::string const& item)
+{
+	/* a surface asked to quit (e.g. MCP/OSC "Common/Quit") */
+	if (group == "Common" && item == "Quit") {
+		quit_requested = 1;
+	}
+}
+
+/* ****************************************************************************
+ * ports
+ */
+
+static bool port_accepts (uint16_t port);
+
+/* Is anyone listening on 127.0.0.1:port? A plain bind() test is wrong both ways:
+ * it fails for a port in TIME_WAIT after our own last run, and with SO_REUSEADDR
+ * it can succeed next to a wildcard listener. A listener answers connect(). */
+static bool
+port_is_free (uint16_t port)
+{
+	return !port_accepts (port);
+}
+
+static bool
+port_accepts (uint16_t port)
+{
+	int fd = socket (AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) {
+		return false;
+	}
+	struct sockaddr_in a;
+	memset (&a, 0, sizeof (a));
+	a.sin_family      = AF_INET;
+	a.sin_port        = htons (port);
+	a.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+	bool ok           = (::connect (fd, (struct sockaddr*)&a, sizeof (a)) == 0);
+	::close (fd);
+	return ok;
+}
+
+/* ****************************************************************************
+ * surfaces
+ */
+
+static ControlProtocolInfo*
+find_protocol (string const& name)
+{
+	for (auto* cpi : ControlProtocolManager::instance ().control_protocol_infos ()) {
+		if (cpi->name == name) {
+			return cpi;
+		}
+	}
+	return 0;
+}
+
+/* (Re)start a surface with our settings, whatever the user's config or the
+ * session's saved surface state said. */
+static bool
+activate_surface (string const& name, int port)
+{
+	ControlProtocolManager& cpm = ControlProtocolManager::instance ();
+	ControlProtocolInfo*    cpi = find_protocol (name);
+	if (!cpi) {
+		return false;
+	}
+	XMLNode* node = new XMLNode (("Protocol"));
+	node->set_property (("name"), name);
+	node->set_property (("active"), true);
+	node->set_property (("config"), string ());
+	node->set_property (("feedback"), false);
+	if (port > 0) {
+		node->set_property (("port"), (uint32_t)port);
+		node->set_property (("debug-level"), (int32_t)0);
+	}
+	delete cpi->state;
+	cpi->state = node;
+
+	if (cpi->protocol) {
+		/* Already running (the user's config or the session asked for it):
+		 * reconfigure in place. Deactivating would unload the surface's
+		 * module, which is only safe while nothing it created is alive. */
+		if (cpi->protocol->set_state (*node, Stateful::loading_state_version)) {
+			return false;
+		}
+		if (!cpi->protocol->active () && cpi->protocol->set_active (true)) {
+			return false;
+		}
+		return cpi->active ();
+	}
+
+	if (cpm.activate (*cpi, string ())) {
+		return false;
+	}
+	return cpi->active ();
+}
+
+/* Stop the MCP server (join its thread) while this thread keeps running the
+ * main loop. MCP may be blocked waiting for the main loop (a plug-in it queued
+ * there, see handle_plugin_tool_call); joining its thread from here without
+ * draining the loop would deadlock. The protocol object and its module stay
+ * loaded (see the note at the end of main). */
+static void
+stop_mcp_draining_main_loop ()
+{
+	ControlProtocolInfo* cpi = find_protocol (MCP_SURFACE_NAME);
+	if (!cpi || !cpi->protocol || !cpi->protocol->active ()) {
+		return;
+	}
+	ControlProtocol*  cp = cpi->protocol;
+	std::atomic<bool> done (false);
+	std::thread       t ([cp, &done] () {
+		cp->set_active (false);
+		done.store (true);
+	});
+	Glib::RefPtr<Glib::MainContext> ctx = Glib::MainContext::get_default ();
+	while (!done.load ()) {
+		while (ctx->iteration (false)) { }
+		Glib::usleep (5000);
+	}
+	t.join ();
+	while (ctx->iteration (false)) { }
+}
+
+static void
+deactivate_surface (string const& name)
+{
+	ControlProtocolInfo* cpi = find_protocol (name);
+	if (cpi && cpi->protocol) {
+		ControlProtocolManager::instance ().deactivate (*cpi);
+	}
+}
+
+/* ****************************************************************************
+ * options
+ */
+
+struct Options {
+	string backend;
+	string device;
+	string input_device;
+	string output_device;
+	string client_name;
+	string tmpl;
+	uint32_t rate      = 0; /* 0: session's rate, or 48000 for a new session */
+	uint32_t buffer    = 0; /* 0: backend default */
+	int      port      = 4820;
+	bool     websockets = true;
+	bool     create    = false;
+	bool     save_on_exit = false;
+	bool     hw_opt    = true;
+	string   dir;
+	string   snapshot;
+};
+
+static void
+print_version ()
+{
+	cout << "hypnomix-engine " << VERSIONSTRING << " (Ardour engine " << ARDOUR::revision << ")" << endl;
+}
+
+static void
+print_help ()
+{
+	cout << "Usage: hypnomix-engine [OPTIONS] SESSION_DIR [SNAPSHOT]\n"
+	     << "       hypnomix-engine [OPTIONS] SESSION_DIR/SNAPSHOT.ardour\n\n"
+	     << "Runs the Hypnomix (Ardour) engine with no GUI, controlled over MCP HTTP.\n\n"
+	     << "  SESSION_DIR                 session folder\n"
+	     << "  SNAPSHOT                    snapshot name without .ardour (default: the folder's name)\n\n"
+	     << "  -b, --backend <name>        audio backend (default: "
+#ifdef __APPLE__
+	     << "\"CoreAudio\""
+#else
+	     << "\"JACK/Pipewire\""
+#endif
+	     << "; tests: \"None (Dummy)\")\n"
+	     << "  -d, --device <name>         audio device (input and output)\n"
+	     << "      --input-device <name>   input device only\n"
+	     << "      --output-device <name>  output device only\n"
+	     << "  -r, --rate <hz>             sample rate (new sessions; default 48000)\n"
+	     << "  -B, --buffer <frames>       buffer size\n"
+	     << "  -n, --new                   create the session if it does not exist\n"
+	     << "  -t, --template <path|name>  session template for --new\n"
+	     << "  -p, --port <n>              MCP HTTP port (default 4820)\n"
+	     << "      --no-websockets         do not start the WebSockets surface (port 3818)\n"
+	     << "      --save-on-exit          save the session when stopped by SIGTERM/SIGINT\n"
+	     << "  -c, --name <name>           backend client name (default hypnomix)\n"
+	     << "  -D, --debug <flags>         Ardour debug flags (\"-D list\" lists them)\n"
+	     << "  -O, --no-hw-optimizations   disable hardware-specific optimizations\n"
+	     << "  -V, --verbose               log Ardour's info messages to stderr\n"
+	     << "  -v, --version               print the version\n"
+	     << "  -h, --help                  print this message\n\n"
+	     << "stdout carries only these lines:\n"
+	     << "  HYPNOMIX-ENGINE READY port=... ws=... backend=\"...\" rate=... session=\"...\" snapshot=\"...\" new=... pid=...\n"
+	     << "  HYPNOMIX-ENGINE ERROR <message>\n"
+	     << "  HYPNOMIX-ENGINE SAVED snapshot=\"...\"\n"
+	     << "  HYPNOMIX-ENGINE STOPPED\n";
+}
+
+/* strict unsigned number: the whole argument, or exit 2 */
+static long
+parse_number (const char* opt, const char* arg)
+{
+	char* end = 0;
+	errno     = 0;
+	long v    = strtol (arg, &end, 10);
+	if (errno || !end || end == arg || *end != '\0' || v < 0) {
+		print_help ();
+		fail (string ("bad number for ") + opt + ": " + quote (arg), 2);
+	}
+	return v;
+}
+
+enum {
+	OPT_INPUT_DEVICE = 1000,
+	OPT_OUTPUT_DEVICE,
+	OPT_NO_WS,
+	OPT_SAVE_ON_EXIT,
+};
+
+static void
+parse_options (int argc, char* argv[], Options& o)
+{
+	const char* optstring = "b:d:r:B:nt:p:c:D:OVvh";
+
+	/* clang-format off */
+	const struct option longopts[] = {
+		{ "backend",             required_argument, 0, 'b' },
+		{ "device",              required_argument, 0, 'd' },
+		{ "input-device",        required_argument, 0, OPT_INPUT_DEVICE },
+		{ "output-device",       required_argument, 0, OPT_OUTPUT_DEVICE },
+		{ "rate",                required_argument, 0, 'r' },
+		{ "buffer",              required_argument, 0, 'B' },
+		{ "new",                 no_argument,       0, 'n' },
+		{ "template",            required_argument, 0, 't' },
+		{ "port",                required_argument, 0, 'p' },
+		{ "no-websockets",       no_argument,       0, OPT_NO_WS },
+		{ "save-on-exit",        no_argument,       0, OPT_SAVE_ON_EXIT },
+		{ "name",                required_argument, 0, 'c' },
+		{ "debug",               required_argument, 0, 'D' },
+		{ "no-hw-optimizations", no_argument,       0, 'O' },
+		{ "verbose",             no_argument,       0, 'V' },
+		{ "version",             no_argument,       0, 'v' },
+		{ "help",                no_argument,       0, 'h' },
+		{ 0, 0, 0, 0 }
+	};
+	/* clang-format on */
+
+#ifdef __APPLE__
+	o.backend = "CoreAudio";
+#else
+	o.backend = "JACK/Pipewire";
+#endif
+	o.client_name = "hypnomix";
+
+	int c;
+	while ((c = getopt_long (argc, argv, optstring, longopts, (int*)0)) != EOF) {
+		switch (c) {
+			case 'b': o.backend = optarg; break;
+			case 'd': o.device = optarg; break;
+			case OPT_INPUT_DEVICE: o.input_device = optarg; break;
+			case OPT_OUTPUT_DEVICE: o.output_device = optarg; break;
+			case 'r': o.rate = (uint32_t)std::min (parse_number ("--rate", optarg), 1L << 30); break;
+			case 'B': o.buffer = (uint32_t)std::min (parse_number ("--buffer", optarg), 1L << 30); break;
+			case 'n': o.create = true; break;
+			case 't': o.tmpl = optarg; break;
+			case 'p': o.port = (int)std::min (parse_number ("--port", optarg), 1L << 20); break;
+			case OPT_NO_WS: o.websockets = false; break;
+			case OPT_SAVE_ON_EXIT: o.save_on_exit = true; break;
+			case 'c': o.client_name = optarg; break;
+			case 'D':
+				if (PBD::parse_debug_options (optarg)) {
+					exit (EXIT_SUCCESS);
+				}
+				break;
+			case 'O': o.hw_opt = false; break;
+			case 'V': engine_log.verbose = true; break;
+			case 'v': print_version (); exit (EXIT_SUCCESS);
+			case 'h': print_help (); exit (EXIT_SUCCESS);
+			default:
+				print_help ();
+				fail ("bad option (see --help)", 2);
+		}
+	}
+
+	if (optind >= argc) {
+		print_help ();
+		fail ("missing SESSION_DIR", 2);
+	}
+
+	o.dir = argv[optind];
+	if (optind + 1 < argc) {
+		o.snapshot = argv[optind + 1];
+	}
+	if (optind + 2 < argc) {
+		fail ("too many arguments (see --help)", 2);
+	}
+
+	if (o.port < 1 || o.port > 65535) {
+		fail ("--port must be 1..65535", 2);
+	}
+	if (o.rate != 0 && (o.rate < 8000 || o.rate > 768000)) {
+		fail ("--rate out of range", 2);
+	}
+	if (!o.tmpl.empty () && !o.create) {
+		fail ("--template needs --new", 2);
+	}
+}
+
+/* ****************************************************************************
+ * engine and session
+ */
+
+static void
+start_backend (Options const& o, uint32_t rate)
+{
+	AudioEngine* engine = AudioEngine::instance ();
+
+	if (!engine->set_backend (o.backend, o.client_name, "")) {
+		string avail;
+		for (auto const* b : engine->available_backends ()) {
+			avail += (avail.empty () ? "" : ", ") + string ("\"") + b->name + "\"";
+		}
+		fail ("cannot use backend " + quote (o.backend) + " (available: " + avail + ")");
+	}
+
+	std::shared_ptr<AudioBackend> be = engine->current_backend ();
+	if (!be) {
+		fail ("no backend");
+	}
+
+	/* enumerating also lets backends pick their default devices */
+	if (be->use_separate_input_and_output_devices ()) {
+		(void)be->enumerate_input_devices ();
+		(void)be->enumerate_output_devices ();
+	} else {
+		(void)be->enumerate_devices ();
+	}
+
+	if (!o.device.empty ()) {
+		if (be->set_device_name (o.device)) {
+			fail ("cannot use device " + quote (o.device));
+		}
+	}
+	if (!o.input_device.empty () && be->set_input_device_name (o.input_device)) {
+		fail ("cannot use input device " + quote (o.input_device));
+	}
+	if (!o.output_device.empty () && be->set_output_device_name (o.output_device)) {
+		fail ("cannot use output device " + quote (o.output_device));
+	}
+	if (o.device.empty () && !be->use_separate_input_and_output_devices () && be->device_name ().empty ()) {
+		std::vector<AudioBackend::DeviceStatus> devs = be->enumerate_devices ();
+		for (auto const& d : devs) {
+			if (d.available) {
+				be->set_device_name (d.name);
+				break;
+			}
+		}
+	}
+
+	if (engine->set_sample_rate (rate)) {
+		fail ("cannot set sample rate " + std::to_string (rate));
+	}
+	if (o.buffer && engine->set_buffer_size (o.buffer)) {
+		fail ("cannot set buffer size " + std::to_string (o.buffer));
+	}
+
+	if (engine->start () != 0) {
+		fail ("cannot start the audio engine (backend " + quote (o.backend) + ")");
+	}
+}
+
+static string
+resolve_template (string const& t)
+{
+	if (t.empty ()) {
+		return t;
+	}
+	if (Glib::file_test (t, Glib::FILE_TEST_EXISTS)) {
+		return t;
+	}
+	string in_user = Glib::build_filename (ARDOUR::user_template_directory (), t);
+	if (Glib::file_test (in_user, Glib::FILE_TEST_EXISTS)) {
+		return in_user;
+	}
+	fail ("template not found: " + quote (t));
+	return t;
+}
+
+int
+main (int argc, char* argv[])
+{
+	setvbuf (stdout, 0, _IOLBF, 0);
+
+	Options o;
+	parse_options (argc, argv, o);
+
+	/* a state file given instead of a folder: /path/Song/Song.ardour */
+	if (o.snapshot.empty () && o.dir.size () > strlen (statefile_suffix) && o.dir.substr (o.dir.size () - strlen (statefile_suffix)) == statefile_suffix && Glib::file_test (o.dir, Glib::FILE_TEST_IS_REGULAR)) {
+		o.snapshot = PBD::basename_nosuffix (o.dir);
+		o.dir      = Glib::path_get_dirname (o.dir);
+	}
+
+	/* absolute session path: surfaces and the supervisor both see it */
+	if (!Glib::path_is_absolute (o.dir)) {
+		o.dir = Glib::build_filename (Glib::get_current_dir (), o.dir);
+	}
+	while (o.dir.size () > 1 && o.dir[o.dir.size () - 1] == '/') {
+		o.dir.erase (o.dir.size () - 1);
+	}
+	if (o.snapshot.empty ()) {
+		o.snapshot = PBD::basename_nosuffix (o.dir);
+	}
+	if (o.snapshot.size () > strlen (statefile_suffix) && o.snapshot.substr (o.snapshot.size () - strlen (statefile_suffix)) == statefile_suffix) {
+		o.snapshot = o.snapshot.substr (0, o.snapshot.size () - strlen (statefile_suffix));
+	}
+
+	const string statefile = Glib::build_filename (o.dir, o.snapshot + statefile_suffix);
+	const bool   exists    = Glib::file_test (statefile, Glib::FILE_TEST_EXISTS);
+	const bool   is_new    = !exists;
+
+	if (!exists && !o.create) {
+		fail ("session not found: " + quote (statefile) + " (use --new to create it)");
+	}
+	if (exists && !o.tmpl.empty ()) {
+		fail ("session exists; --template only applies to a new session");
+	}
+
+	/* fail early and clearly if something else (e.g. the GUI) owns the MCP port */
+	if (!port_is_free ((uint16_t)o.port)) {
+		fail ("MCP port " + std::to_string (o.port) + " is already in use");
+	}
+	if (o.websockets && !port_is_free (3818)) {
+		std::cerr << "[WARNING]: WebSockets port 3818 is in use; continuing without WebSockets" << std::endl;
+		o.websockets = false;
+	}
+
+	const string tmpl = resolve_template (o.tmpl);
+
+	if (!ARDOUR::init (o.hw_opt, localedir)) {
+		fail ("Ardour failed to initialize");
+	}
+
+	engine_log.listen_to (warning);
+	engine_log.listen_to (error);
+	engine_log.listen_to (fatal);
+	engine_log.listen_to (info);
+
+	EngineUI* ui = new EngineUI ();
+	SessionEvent::create_per_thread_pool ("hypnomix-engine", 512);
+
+	uint32_t rate = o.rate;
+	if (exists) {
+		float        sr = 0;
+		SampleFormat sf;
+		string       pv;
+		if (Session::get_info_from_path (statefile, sr, sf, pv) != 0) {
+			/* minimal or hand-written state files may lack the sample format;
+			 * the sample rate is all the engine needs here */
+			if (sr <= 0) {
+				fail ("cannot read session: " + quote (statefile));
+			}
+			std::cerr << "[WARNING]: incomplete session header in " << statefile << "; using its sample rate " << sr << std::endl;
+		}
+		if (o.rate && o.rate != (uint32_t)sr) {
+			std::cerr << "[WARNING]: --rate " << o.rate << " ignored; the session runs at " << sr << std::endl;
+		}
+		rate = (uint32_t)sr;
+	} else if (rate == 0) {
+		rate = 48000;
+	}
+
+	start_backend (o, rate);
+
+	Session* s = 0;
+	try {
+		if (is_new) {
+			BusProfile bus_profile;
+			bus_profile.master_out_channels = 2;
+			s = new Session (*AudioEngine::instance (), o.dir, o.snapshot, &bus_profile, tmpl, false, rate);
+		} else {
+			s = new Session (*AudioEngine::instance (), o.dir, o.snapshot);
+		}
+	} catch (failed_constructor& e) {
+		fail (string ("cannot ") + (is_new ? "create" : "load") + " session " + quote (statefile) + ": " + e.what ());
+	} catch (AudioEngine::PortRegistrationFailure& e) {
+		fail (string ("port registration failed: ") + e.what ());
+	} catch (std::exception& e) {
+		fail (string ("exception: ") + e.what ());
+	} catch (...) {
+		fail ("unknown exception while opening the session");
+	}
+	if (!s) {
+		fail ("no session");
+	}
+
+	AudioEngine::instance ()->set_session (s);
+
+	PBD::ScopedConnectionList con;
+	BasicUI::AccessAction.connect_same_thread (con, std::bind (&on_access_action, std::placeholders::_1, std::placeholders::_2));
+	AudioEngine::instance ()->Halted.connect_same_thread (con, std::bind (&on_engine_halted, std::placeholders::_1));
+
+	signal (SIGINT, on_signal);
+	signal (SIGTERM, on_signal);
+	signal (SIGHUP, on_signal);
+	signal (SIGPIPE, SIG_IGN);
+
+	/* never roll on load, whatever the session asked for */
+	if (s->transport_rolling ()) {
+		s->request_stop ();
+	}
+
+	/* surfaces: MCP (required) and WebSockets (optional) */
+	if (!activate_surface (MCP_SURFACE_NAME, o.port)) {
+		fail ("MCP HTTP surface failed to start on port " + std::to_string (o.port));
+	}
+	bool ws = false;
+	if (o.websockets) {
+		ws = activate_surface (WS_SURFACE_NAME, 0);
+		if (!ws) {
+			std::cerr << "[WARNING]: WebSockets surface did not start" << std::endl;
+			deactivate_surface (WS_SURFACE_NAME);
+		}
+	}
+
+	/* wait until MCP accepts connections (it binds in its own thread) */
+	bool listening = false;
+	for (int i = 0; i < 100 && !listening; ++i) {
+		/* let queued main-loop work run while waiting */
+		while (Glib::MainContext::get_default ()->iteration (false)) { }
+		listening = port_accepts ((uint16_t)o.port);
+		if (!listening) {
+			Glib::usleep (50000);
+		}
+	}
+	if (!listening) {
+		fail ("MCP HTTP surface is not accepting connections on port " + std::to_string (o.port));
+	}
+
+	say ("READY port=" + std::to_string (o.port) + " ws=" + (ws ? "1" : "0") + " backend=" + quote (o.backend) + " rate=" + std::to_string (s->nominal_sample_rate ()) + " session=" + quote (o.dir) + " snapshot=" + quote (o.snapshot) + " new=" + (is_new ? "1" : "0") + " pid=" + std::to_string ((long)getpid ()));
+
+	/* poll the quit flag from the main loop (signal handlers only set it) */
+	Glib::signal_timeout ().connect ([ui] () {
+		if (quit_requested) {
+			ui->quit_main ();
+			return false;
+		}
+		return true;
+	}, 100);
+
+	ui->run_main ();
+
+	if (engine_halted_flag.load ()) {
+		say ("ERROR audio engine halted" + (halt_reason.empty () ? string () : ": " + halt_reason));
+	}
+
+	int rv = EXIT_SUCCESS;
+	if (o.save_on_exit && !engine_halted_flag.load ()) {
+		if (s->save_state ("") == 0) {
+			say ("SAVED snapshot=" + quote (o.snapshot));
+		} else {
+			say ("ERROR save failed");
+			rv = EXIT_FAILURE;
+		}
+	}
+
+	con.drop_connections ();
+
+	/* MCP requests still in flight may be waiting on the main loop, which no
+	 * longer runs: drain it while the MCP server thread is stopped. */
+	stop_mcp_draining_main_loop ();
+
+	/* Do not deactivate the surfaces here: deactivation unloads a surface's
+	 * module, and objects it created (e.g. a plug-in added over MCP, whose
+	 * shared_ptr control block lives in that module) are still owned by the
+	 * session. Session::destroy() drops the protocols first, without
+	 * unloading; ARDOUR::cleanup() unloads the modules after the session is gone. */
+
+	AudioEngine::instance ()->remove_session ();
+	delete s;
+	AudioEngine::instance ()->stop ();
+
+	ARDOUR::cleanup ();
+	delete ui;
+
+	say ("STOPPED");
+	return engine_halted_flag.load () ? 3 : rv;
+}
