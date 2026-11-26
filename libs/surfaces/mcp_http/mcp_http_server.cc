@@ -73,6 +73,7 @@
 #include "ardour/filename_extensions.h"
 #include "ardour/import_status.h"
 #include "ardour/meter.h"
+#include "ardour/operations.h"
 #include "ardour/smf_source.h"
 #include "ardour/source_factory.h"
 #include "ardour/utils.h"
@@ -3060,9 +3061,14 @@ typedef ARDOUR::samplecnt_t samplecnt_t;
 struct HxUiCall {
 	std::mutex              m;
 	std::condition_variable cv;
-	bool                    done = false;
+	bool                    done      = false;
+	bool                    abandoned = false; /* the waiter gave up: do not run (the session may be gone) */
 	std::string             result;
 };
+
+/* set by MCPHttpServer::stop () before it joins the service thread (on the UI thread),
+ * so service-thread waits on the UI thread give up instead of stalling the join */
+static std::atomic<bool> hx_stopping (false);
 
 static std::string
 hx_guarded (const std::string& id, const std::function<std::string ()>& fn)
@@ -3086,6 +3092,12 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 	std::shared_ptr<HxUiCall> call (new HxUiCall);
 
 	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [call, id, fn] () {
+		{
+			std::lock_guard<std::mutex> lk (call->m);
+			if (call->abandoned) {
+				return;
+			}
+		}
 		std::string r = hx_guarded (id, fn);
 		{
 			std::lock_guard<std::mutex> lk (call->m);
@@ -3100,8 +3112,13 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 	}
 
 	std::unique_lock<std::mutex> lk (call->m);
-	if (!call->cv.wait_for (lk, std::chrono::milliseconds (timeout_ms), [&call] { return call->done; })) {
-		return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog); the change may still be applied");
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	while (!call->done) {
+		if (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline) {
+			call->abandoned = true;
+			return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog, or the session is closing); the change was not applied unless it had already started");
+		}
+		call->cv.wait_for (lk, std::chrono::milliseconds (100));
 	}
 	return call->result;
 }
@@ -3383,7 +3400,9 @@ hx_session_import_audio (ARDOUR::Session& session, PBD::EventLoop* loop, const p
 			}
 
 			if (!in_cmd) {
-				s.begin_reversible_command ("import audio");
+				/* Operations::insert_file (as the editor's import) also makes the session
+				 * range grow to cover the new regions */
+				s.begin_reversible_command (Operations::insert_file);
 				in_cmd = true;
 			}
 			std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
@@ -3430,7 +3449,7 @@ hx_session_import_audio (ARDOUR::Session& session, PBD::EventLoop* loop, const p
 
 		std::ostringstream st;
 		st << "{\"mode\":\"" << mode << "\",\"imported\":[" << items.str () << "],\"failed\":" << json_string_array (fail)
-		   << ",\"undoable\":\"the playlist edits are one undo step (import audio); new tracks are not removed by undo\"}";
+		   << ",\"undoable\":\"the playlist edits are one undo step (insert file); new tracks are not removed by undo\"}";
 		return hx_result (id, string_compose ("Imported %1 file(s)", n_ok), st.str ());
 	});
 }
@@ -3459,8 +3478,12 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 	if (start < 0 || start >= rlen) {
 		return jsonrpc_error (id, -32602, "start_samples must be inside the region (0 .. length-1)");
 	}
+	/* compare as doubles first: a huge length_samples overflows start + cnt */
+	if (len_opt && (*len_opt < 1 || *len_opt > (double) (rlen - start))) {
+		return jsonrpc_error (id, -32602, "length_samples must be > 0 and end inside the region");
+	}
 	samplecnt_t cnt = len_opt ? (samplecnt_t) llround (*len_opt) : (rlen - start);
-	if (cnt <= 0 || start + cnt > rlen) {
+	if (cnt <= 0 || cnt > rlen - start) {
 		return jsonrpc_error (id, -32602, "length_samples must be > 0 and end inside the region");
 	}
 
@@ -3469,6 +3492,9 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 	if (width) {
 		if (*width < 1) {
 			return jsonrpc_error (id, -32602, "width_px must be >= 1");
+		}
+		if (*width > 40000) {
+			return jsonrpc_error (id, -32602, "Too many peaks requested (max 40000 per call)");
 		}
 		npeaks            = (samplecnt_t) llround (*width);
 		samples_per_pixel = (double) cnt / (double) npeaks;
@@ -3479,8 +3505,8 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 		samples_per_pixel = *spp;
 		npeaks            = (samplecnt_t) std::ceil ((double) cnt / samples_per_pixel);
 	}
-	if (npeaks > 100000) {
-		return jsonrpc_error (id, -32602, "Too many peaks requested (max 100000 per call)");
+	if (npeaks > 40000) {
+		return jsonrpc_error (id, -32602, "Too many peaks requested (max 40000 per call)");
 	}
 	if (samples_per_pixel < 1.0) {
 		samples_per_pixel = 1.0;
@@ -3494,6 +3520,11 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 		}
 		c0 = (uint32_t) *chan;
 		c1 = c0 + 1;
+	}
+	/* the HTTP layer cuts responses over ~2 MiB (one lws_write), so keep the
+	 * JSON well under that: at most 40000 [min,max] pairs over all channels (the text mirror doubles the size) */
+	if (npeaks * (samplecnt_t) (c1 - c0) > 40000) {
+		return jsonrpc_error (id, -32602, string_compose ("Too many peaks requested: width x channels must be <= 40000 (here %1 x %2); ask for one channel or a sub-range", npeaks, c1 - c0));
 	}
 
 	std::vector<ARDOUR::PeakData> buf (npeaks);
@@ -3786,7 +3817,7 @@ hx_region_set_envelope (ARDOUR::Session& session, PBD::EventLoop* loop, const pt
 		return jsonrpc_error (id, -32602, err);
 	}
 	const pt::ptree* pn = hx_arg_node (root, { "points" });
-	if (!pn) {
+	if (!pn || (pn->empty () && !pn->data ().empty ())) { /* missing, or a scalar instead of an array */
 		return jsonrpc_error (id, -32602, "Missing points ([[t_samples, gain], ...], t relative to the region start, gain linear 0..2; [] resets)");
 	}
 	std::vector<std::pair<samplepos_t, double>> pts;
@@ -4160,7 +4191,7 @@ hx_export_tick (PBD::EventLoop* loop)
 	{
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		job = hx_export_active;
-		if (!job || job->finish_queued) {
+		if (!job || job->finish_queued || !job->session) {
 			return;
 		}
 		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
@@ -4171,7 +4202,15 @@ hx_export_tick (PBD::EventLoop* loop)
 	}
 
 	std::function<void ()> finish = [job] () {
-		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		ARDOUR::Session* sess;
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			sess = job->session; /* null once hx_export_forget () ran: the session may be gone */
+		}
+		if (!sess) {
+			return;
+		}
+		std::shared_ptr<ARDOUR::ExportStatus> st = sess->get_export_status ();
 		st->finish (ARDOUR::TRS_UI);
 
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
@@ -4371,7 +4410,7 @@ hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt:
 		return r;
 	}
 	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds ((long long)std::min (*wait_ms, 600000.0));
-	while (std::chrono::steady_clock::now () < deadline) {
+	while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
 		hx_export_tick (loop);
 		{
 			std::lock_guard<std::mutex> lk (hx_export_mutex);
@@ -4443,6 +4482,25 @@ hx_session_list_snapshots (ARDOUR::Session& session, const std::string& id)
 	}
 	st << "]}";
 	return hx_result (id, string_compose ("%1 snapshot(s)", snaps.size ()), st.str ());
+}
+
+/* MCPHttpServer::stop (), after the service thread has gone: the session this
+ * server belongs to is closing, so no job may touch it again (the job tables are
+ * static and outlive the server) */
+static void
+hx_export_forget ()
+{
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	for (auto& j : hx_export_jobs) {
+		if (j.second->state == "running") {
+			j.second->state    = "failed";
+			j.second->error    = "The MCP server stopped (session closed?) before the export finished";
+			j.second->finished = std::chrono::steady_clock::now ();
+		}
+		j.second->session = 0;
+		j.second->manager.reset ();
+	}
+	hx_export_active.reset ();
 }
 
 static bool
@@ -4548,11 +4606,14 @@ MCPHttpServer::stop ()
 	}
 
 	_running = false;
+	hx_stopping.store (true); /* Hypnomix: service-thread waits on this (UI) thread give up */
 	lws_cancel_service (_context);
 
 	if (_service_thread.joinable ()) {
 		_service_thread.join ();
 	}
+	hx_export_forget ();
+	hx_stopping.store (false);
 
 	lws_context_destroy (_context);
 	_context = 0;

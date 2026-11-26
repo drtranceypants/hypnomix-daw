@@ -3695,7 +3695,7 @@ R"mcp(
     {
       "name": "region_get_peaks",
       "title": "Region Peaks",
-      "description": "Min/max peak pairs of an audio region for drawing its waveform, read from the session's peak files. Give width_px (number of pixels to fill) or samples_per_pixel. Values are linear (-1..1) with the region gain applied, without fades or envelope. Error -32002 means the peak file is still being built (just after import): retry.",
+      "description": "Min/max peak pairs of an audio region for drawing its waveform, read from the session's peak files. Give width_px (number of pixels to fill) or samples_per_pixel. Values are linear (-1..1) with the region gain applied, without fades or envelope. Error -32002 means the peak file is still being built (just after import): retry. At most 40000 [min,max] pairs per call over all returned channels (width x channels); ask for one channel or a sub-range for more.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3706,7 +3706,7 @@ R"mcp(
           "width_px": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 100000
+            "maximum": 40000
           },
           "samples_per_pixel": {
             "type": "number",
