@@ -3626,6 +3626,566 @@ R"mcp(
         },
         "additionalProperties": true
       }
+    },
+    {
+      "name": "session_import_audio",
+      "title": "Import Audio",
+      "description": "Import audio files into the session (copied into the session's sound folder and sample-rate converted, like the editor's Import). Default: one new audio track per file, named after the file (or names[i]). mode \"to_track\" puts the files one after another on an existing audio track. Blocks until the copy is done. The playlist edits are one undo step; new tracks are not removed by undo.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Absolute paths of audio files (wav, aiff, flac, mp3 if supported)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new_tracks",
+              "to_track"
+            ],
+            "default": "new_tracks"
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "position_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Timeline position for the first region (default 0)"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track names for new tracks, in the order of paths"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "imported",
+          "failed"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "imported": {
+            "type": "array"
+          },
+          "failed": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_get_peaks",
+      "title": "Region Peaks",
+      "description": "Min/max peak pairs of an audio region for drawing its waveform, read from the session's peak files. Give width_px (number of pixels to fill) or samples_per_pixel. Values are linear (-1..1) with the region gain applied, without fades or envelope. Error -32002 means the peak file is still being built (just after import): retry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "width_px": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "samples_per_pixel": {
+            "type": "number",
+            "minimum": 1
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "One channel (default: all channels)"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Offset from the region start (default 0)"
+          },
+          "length_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Default: to the region end"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "samplesPerPixel",
+          "channels"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "samplesPerPixel": {
+            "type": "number"
+          },
+          "npeaks": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "integer"
+                },
+                "peaks": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "meters_get",
+      "title": "Meters",
+      "description": "Per-route meter levels at each route's meter point (post-fader by default) plus master, in dBFS (null = silence). peakDb falls off like the mixer meters; maxPeakDb holds the highest peak. rmsDb is given when the route's meter type computes RMS (K-meter / RMS+Peak); ensure_rms:true switches routes to the RMS+Peak meter type so it does. Live LUFS is not available (loudness is null). Cheap: fine to poll at 10-20 Hz.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "route_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Default: all tracks and buses"
+          },
+          "ensure_rms": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "routes",
+          "master"
+        ],
+        "properties": {
+          "sample": {
+            "type": "integer"
+          },
+          "rolling": {
+            "type": "boolean"
+          },
+          "routes": {
+            "type": "array"
+          },
+          "master": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loudness": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_set_fades",
+      "title": "Set Region Fades",
+      "description": "Set an audio region's fade-in and/or fade-out length (samples; 0 turns the fade off) and shape. Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "fade_in_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fade_out_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ],
+            "description": "Both fades"
+          },
+          "shape_in": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ]
+          },
+          "shape_out": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ]
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_set_envelope",
+      "title": "Set Region Envelope",
+      "description": "Replace an audio region's gain envelope. points: [[t_samples, gain], ...] with t relative to the region start (0..length) and gain linear 0..2 (1 = 0 dB). An empty array resets the envelope (flat, inactive). Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "required": [
+          "region_id",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_mute",
+      "title": "Mute Region",
+      "description": "Mute or unmute a region (muted defaults to true). Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "muted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_remove",
+      "title": "Remove Region",
+      "description": "Remove a region from its playlist (the timeline). The source audio stays in the session. Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_set_color",
+      "title": "Set Track Color",
+      "description": "Set a track or bus colour. Not undoable (Ardour keeps colours out of the undo history).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$",
+            "description": "#rrggbb"
+          }
+        },
+        "required": [
+          "track_id",
+          "color"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_reorder",
+      "title": "Reorder Tracks",
+      "description": "Change track/bus order. Either track_id + index (0-based position among tracks and buses, master excluded) or order (route ids top to bottom; routes not listed keep their order after them). Not undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_remove",
+      "title": "Remove Track",
+      "description": "Remove a track or bus (not master/monitor). This CANNOT be undone: ask the person first, then pass confirm:true. Save a snapshot first if in doubt.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be true"
+          }
+        },
+        "required": [
+          "track_id",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_export_mix",
+      "title": "Export Mix",
+      "description": "Bounce the master bus to a WAV file (faster than realtime, freewheeling). Returns a job id at once; poll export_status {job_id} until state is done or failed. Or pass wait_ms to block up to that long. Range defaults to the session range. The finished job includes peak, true peak and integrated loudness of the bounce. Only one export runs at a time; transport is stopped while it runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute output path ending in .wav (the folder must exist; an existing file is replaced)"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "wav"
+            ],
+            "default": "wav"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ],
+            "default": 24,
+            "description": "32 = float"
+          },
+          "normalize": {
+            "type": "boolean",
+            "default": false
+          },
+          "normalize_dbfs": {
+            "type": "number",
+            "maximum": 0,
+            "minimum": -60,
+            "default": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "Block up to this long for the bounce to finish"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "analysis": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "export_status",
+      "title": "Export Status",
+      "description": "State of a session_export_mix job (running/done/failed, progress 0..1, analysis when done). Without job_id, lists every job since the session was opened.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_list_snapshots",
+      "title": "List Snapshots",
+      "description": "List the session's snapshots (.ardour files in the session folder) and which one is open. Opening another snapshot from MCP is not supported: it reloads the session and this server with it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "current",
+          "snapshots"
+        ],
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "snapshots": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
     }
   ]
 }

@@ -33,6 +33,15 @@
 #include <thread>
 #include <vector>
 
+#include <functional>
+#include <limits>
+
+#include <glib/gstdio.h>
+#include <glibmm/fileutils.h>
+#include <glibmm/miscutils.h>
+
+#include "pbd/compose.h"
+
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
@@ -48,6 +57,25 @@
 #include "pbd/xml++.h"
 
 #include "ardour/amp.h"
+#include "ardour/audio_track.h"
+#include "ardour/audiofilesource.h"
+#include "ardour/automation_list.h"
+#include "ardour/export_analysis.h"
+#include "ardour/export_channel_configuration.h"
+#include "ardour/export_filename.h"
+#include "ardour/export_format_specification.h"
+#include "ardour/export_handler.h"
+#include "ardour/export_preset.h"
+#include "ardour/export_profile_manager.h"
+#include "ardour/export_status.h"
+#include "ardour/export_timespan.h"
+#include "ardour/file_source.h"
+#include "ardour/filename_extensions.h"
+#include "ardour/import_status.h"
+#include "ardour/meter.h"
+#include "ardour/smf_source.h"
+#include "ardour/source_factory.h"
+#include "ardour/utils.h"
 #include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
 #include "ardour/dB.h"
@@ -232,7 +260,9 @@ canonical_tool_name (std::string tool_name)
 		"region",
 		"plugin",
 		"midi_region",
-		"midi_note"
+		"midi_note",
+		"meters",
+		"export"
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -3008,6 +3038,1453 @@ region_info_json (
 	return ss.str ();
 }
 
+/* ------------------------------------------------------------------------
+ * Hypnomix: tools for the web UI and the Assistant
+ * (session/import_audio, region/get_peaks, meters/get, region/set_fades,
+ *  region/set_envelope, region/mute, region/remove, track/set_color,
+ *  track/reorder, track/remove, session/export_mix, export/status,
+ *  session/list_snapshots).
+ *
+ * Threading: libwebsockets runs every request on the MCP service thread. Anything
+ * that changes the session (adds tracks, edits playlists, undo history, removes
+ * routes, starts an export) is handed to the session's UI event loop with
+ * hx_run_on_ui () and the service thread waits for the answer, so these edits
+ * happen on the same thread as the editor's own. Read-only tools (peaks,
+ * meters, snapshot list, export status) run on the service thread, the way the
+ * GTK waveform and meter threads read the same data. Without an event loop
+ * (headless) the work runs inline.
+ * ------------------------------------------------------------------------ */
+
+typedef ARDOUR::samplecnt_t samplecnt_t;
+
+struct HxUiCall {
+	std::mutex              m;
+	std::condition_variable cv;
+	bool                    done = false;
+	std::string             result;
+};
+
+static std::string
+hx_guarded (const std::string& id, const std::function<std::string ()>& fn)
+{
+	try {
+		return fn ();
+	} catch (std::exception const& e) {
+		return jsonrpc_error (id, -32603, std::string ("Internal error: ") + e.what ());
+	} catch (...) {
+		return jsonrpc_error (id, -32603, "Internal error");
+	}
+}
+
+static std::string
+hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::function<std::string ()> fn)
+{
+	if (!loop) {
+		return hx_guarded (id, fn);
+	}
+
+	std::shared_ptr<HxUiCall> call (new HxUiCall);
+
+	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [call, id, fn] () {
+		std::string r = hx_guarded (id, fn);
+		{
+			std::lock_guard<std::mutex> lk (call->m);
+			call->result = r;
+			call->done   = true;
+		}
+		call->cv.notify_all ();
+	});
+
+	if (!queued) {
+		return hx_guarded (id, fn);
+	}
+
+	std::unique_lock<std::mutex> lk (call->m);
+	if (!call->cv.wait_for (lk, std::chrono::milliseconds (timeout_ms), [&call] { return call->done; })) {
+		return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog); the change may still be applied");
+	}
+	return call->result;
+}
+
+static std::string
+hx_result (const std::string& id, const std::string& text, const std::string& structured)
+{
+	return jsonrpc_result (id, std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"") + json_escape (text) + "\"}],\"structuredContent\":" + structured + "}");
+}
+
+static const pt::ptree*
+hx_arg_node (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return 0;
+	}
+	for (const char* k : keys) {
+		pt::ptree::const_assoc_iterator it = args->find (k);
+		if (it != args->not_found ()) {
+			return &it->second;
+		}
+	}
+	return 0;
+}
+
+static std::optional<std::string>
+hx_arg_string (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n || !n->empty ()) {
+		return std::nullopt;
+	}
+	return n->data ();
+}
+
+/* false if the argument is present but not a finite number */
+static bool
+hx_arg_number (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<double>& out)
+{
+	out = std::nullopt;
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n) {
+		return true;
+	}
+	if (!n->empty ()) {
+		return false;
+	}
+	const std::string& s = n->data ();
+	if (s.empty () || s == "null") {
+		return true;
+	}
+	char*        end = 0;
+	const double v   = std::strtod (s.c_str (), &end);
+	if (!end || *end != '\0' || !std::isfinite (v)) {
+		return false;
+	}
+	out = v;
+	return true;
+}
+
+static bool
+hx_arg_bool (const pt::ptree& root, std::initializer_list<const char*> keys, bool dflt)
+{
+	std::optional<std::string> s = hx_arg_string (root, keys);
+	if (!s) {
+		return dflt;
+	}
+	if (*s == "true" || *s == "1") {
+		return true;
+	}
+	if (*s == "false" || *s == "0") {
+		return false;
+	}
+	return dflt;
+}
+
+static std::string
+hx_db_json (float db)
+{
+	if (!std::isfinite (db) || db < -192.f) {
+		return "null";
+	}
+	char buf[32];
+	snprintf (buf, sizeof (buf), "%.2f", db);
+	return buf;
+}
+
+static std::shared_ptr<ARDOUR::AudioRegion>
+hx_audio_region (const pt::ptree& root, std::string& err)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || rid->empty ()) {
+		err = "Missing region_id";
+		return std::shared_ptr<ARDOUR::AudioRegion> ();
+	}
+	std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (*rid);
+	if (!r) {
+		err = "Region not found";
+		return std::shared_ptr<ARDOUR::AudioRegion> ();
+	}
+	std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+	if (!ar) {
+		err = "Region is not an audio region";
+	}
+	return ar;
+}
+
+static std::string
+hx_route_id_arg (const pt::ptree& root)
+{
+	std::optional<std::string> s = hx_arg_string (root, { "track_id", "trackId", "id" });
+	return s ? *s : std::string ();
+}
+
+/* ---- session/import_audio -------------------------------------------- */
+
+static std::string
+hx_session_import_audio (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const pt::ptree* pn = hx_arg_node (root, { "paths" });
+	if (!pn || pn->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing paths (an array of absolute audio file paths)");
+	}
+
+	std::vector<std::string> paths;
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		paths.push_back (i->second.data ());
+	}
+
+	std::vector<std::string> names;
+	if (const pt::ptree* nn = hx_arg_node (root, { "names" })) {
+		for (pt::ptree::const_iterator i = nn->begin (); i != nn->end (); ++i) {
+			names.push_back (i->second.data ());
+		}
+	}
+
+	const std::string mode = hx_arg_string (root, { "mode" }).value_or ("new_tracks");
+	if (mode != "new_tracks" && mode != "to_track") {
+		return jsonrpc_error (id, -32602, "mode must be \"new_tracks\" or \"to_track\"");
+	}
+
+	const std::string track_id = hx_route_id_arg (root);
+	if (mode == "to_track") {
+		if (track_id.empty ()) {
+			return jsonrpc_error (id, -32602, "mode \"to_track\" needs track_id");
+		}
+		if (!std::dynamic_pointer_cast<ARDOUR::AudioTrack> (route_by_mcp_id (session, track_id))) {
+			return jsonrpc_error (id, -32602, "track_id is not an audio track in this session");
+		}
+	}
+
+	std::optional<double> pos_opt;
+	if (!hx_arg_number (root, { "position_samples", "positionSamples" }, pos_opt) || (pos_opt && *pos_opt < 0)) {
+		return jsonrpc_error (id, -32602, "position_samples must be a number >= 0");
+	}
+	const samplepos_t position = pos_opt ? (samplepos_t) llround (*pos_opt) : 0;
+
+	for (std::vector<std::string>::const_iterator p = paths.begin (); p != paths.end (); ++p) {
+		if (p->empty () || !Glib::path_is_absolute (*p)) {
+			return jsonrpc_error (id, -32602, std::string ("Not an absolute path: ") + *p);
+		}
+		if (!Glib::file_test (*p, Glib::FILE_TEST_IS_REGULAR)) {
+			return jsonrpc_error (id, -32602, std::string ("File not found: ") + *p);
+		}
+		if (ARDOUR::SMFSource::safe_midi_file_extension (*p)) {
+			return jsonrpc_error (id, -32602, std::string ("MIDI files are not handled by session_import_audio: ") + *p);
+		}
+	}
+
+	/* 1. copy (and sample-rate convert) each file into the session's sound folder,
+	 * off the UI thread, as the editor's import thread does. One file per call so
+	 * each file's channel sources stay together. */
+	std::vector<ARDOUR::SourceList> per_file;
+	std::vector<std::string>        failed;
+	{
+		ARDOUR::Session::StateProtector sp (&session);
+		for (std::vector<std::string>::const_iterator p = paths.begin (); p != paths.end (); ++p) {
+			ARDOUR::ImportStatus status;
+			status.paths.push_back (*p);
+			status.current                 = 1;
+			status.total                   = 1;
+			status.quality                 = ARDOUR::SrcBest;
+			status.freeze                  = false;
+			status.replace_existing_source = false;
+			status.split_midi_channels     = false;
+			status.import_markers          = false;
+			status.midi_track_name_source  = ARDOUR::SMFTrackNumber;
+			status.all_done                = false;
+			status.done                    = false;
+			status.cancel                  = false;
+
+			session.import_files (status);
+
+			ARDOUR::SourceList srcs;
+			if (!status.cancel) {
+				for (ARDOUR::SourceList::const_iterator s = status.sources.begin (); s != status.sources.end (); ++s) {
+					if (std::dynamic_pointer_cast<ARDOUR::AudioSource> (*s) && !(*s)->empty ()) {
+						srcs.push_back (*s);
+					}
+				}
+			}
+			if (srcs.empty ()) {
+				failed.push_back (*p);
+			}
+			per_file.push_back (srcs);
+		}
+	}
+
+	if (failed.size () == paths.size ()) {
+		return jsonrpc_error (id, -32000, "Import failed for every file (unreadable or unsupported audio)");
+	}
+
+	/* 2. make regions and tracks on the UI thread, as one undo step for the playlist edits */
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, paths, names, mode, track_id, position, per_file, failed] () -> std::string {
+		ARDOUR::Session& s = *sess;
+
+		std::shared_ptr<ARDOUR::AudioTrack> target;
+		if (mode == "to_track") {
+			target = std::dynamic_pointer_cast<ARDOUR::AudioTrack> (route_by_mcp_id (s, track_id));
+			if (!target) {
+				return jsonrpc_error (id, -32602, "track_id is not an audio track in this session");
+			}
+		}
+
+		std::ostringstream items;
+		std::vector<std::string> fail = failed;
+		samplepos_t pos       = position;
+		bool        in_cmd    = false;
+		int         n_ok      = 0;
+
+		for (size_t i = 0; i < paths.size (); ++i) {
+			const ARDOUR::SourceList& srcs = per_file[i];
+			if (srcs.empty ()) {
+				continue;
+			}
+
+			std::string region_name = ARDOUR::region_name_from_path (paths[i], srcs.size () > 1, false);
+			while (ARDOUR::RegionFactory::region_by_name (region_name)) {
+				region_name = ARDOUR::bump_name_once (region_name, '.');
+			}
+
+			PBD::PropertyList plist;
+			plist.add (ARDOUR::Properties::start, Temporal::timepos_t (Temporal::AudioTime));
+			plist.add (ARDOUR::Properties::length, srcs[0]->length ());
+			plist.add (ARDOUR::Properties::name, region_name);
+			plist.add (ARDOUR::Properties::layer, 0);
+			plist.add (ARDOUR::Properties::whole_file, true);
+			plist.add (ARDOUR::Properties::external, true);
+			plist.add (ARDOUR::Properties::opaque, true);
+
+			std::shared_ptr<ARDOUR::Region> whole = ARDOUR::RegionFactory::create (srcs, plist);
+			if (!whole) {
+				fail.push_back (paths[i]);
+				continue;
+			}
+			std::shared_ptr<ARDOUR::Region> region (ARDOUR::RegionFactory::create (whole, whole->derive_properties ()));
+
+			std::shared_ptr<ARDOUR::AudioTrack> track = target;
+			if (!track) {
+				const uint32_t in_chans  = srcs.size ();
+				uint32_t       out_chans = in_chans;
+				if ((ARDOUR::Config->get_output_auto_connect () & ARDOUR::AutoConnectMaster) && s.master_out ()) {
+					out_chans = s.master_out ()->n_inputs ().n_audio ();
+				}
+				ARDOUR::AudioTrackList at (s.new_audio_track (in_chans, out_chans, std::shared_ptr<ARDOUR::RouteGroup> (), 1, std::string (),
+				                                              ARDOUR::PresentationInfo::max_order, ARDOUR::Normal, true, false));
+				if (at.empty ()) {
+					fail.push_back (paths[i]);
+					continue;
+				}
+				track = at.front ();
+				if (ARDOUR::Config->get_strict_io ()) {
+					track->set_strict_io (true);
+				}
+				std::string tname = (i < names.size () && !names[i].empty ()) ? names[i] : std::string (PBD::basename_nosuffix (paths[i]));
+				track->set_name (tname);
+			}
+
+			if (!in_cmd) {
+				s.begin_reversible_command ("import audio");
+				in_cmd = true;
+			}
+			std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
+			pl->clear_changes ();
+			pl->add_region (region, Temporal::timepos_t (pos));
+			s.add_command (new PBD::StatefulDiffCommand (pl));
+
+			if (n_ok++) {
+				items << ",";
+			}
+			items << "{\"path\":\"" << json_escape (paths[i]) << "\""
+			      << ",\"trackId\":\"" << json_escape (track->id ().to_s ()) << "\""
+			      << ",\"trackName\":\"" << json_escape (track->name ()) << "\""
+			      << ",\"newTrack\":" << (target ? "false" : "true")
+			      << ",\"regionId\":\"" << json_escape (region->id ().to_s ()) << "\""
+			      << ",\"regionName\":\"" << json_escape (region->name ()) << "\""
+			      << ",\"positionSample\":" << region->position_sample ()
+			      << ",\"lengthSamples\":" << region->length_samples ()
+			      << ",\"channels\":" << srcs.size () << ",\"sourceFiles\":[";
+			for (size_t k = 0; k < srcs.size (); ++k) {
+				std::shared_ptr<ARDOUR::FileSource> fs = std::dynamic_pointer_cast<ARDOUR::FileSource> (srcs[k]);
+				items << (k ? "," : "") << "\"" << json_escape (fs ? std::string (fs->path ()) : std::string (srcs[k]->name ())) << "\"";
+			}
+			items << "]}";
+
+			if (target) {
+				pos += region->length_samples ();
+			}
+		}
+
+		if (in_cmd) {
+			s.commit_reversible_command ();
+		}
+
+		for (size_t i = 0; i < per_file.size (); ++i) {
+			for (ARDOUR::SourceList::const_iterator x = per_file[i].begin (); x != per_file[i].end (); ++x) {
+				ARDOUR::SourceFactory::setup_peakfile (*x, true);
+			}
+		}
+
+		if (n_ok == 0) {
+			return jsonrpc_error (id, -32000, "Import failed: no regions could be created");
+		}
+
+		std::ostringstream st;
+		st << "{\"mode\":\"" << mode << "\",\"imported\":[" << items.str () << "],\"failed\":" << json_string_array (fail)
+		   << ",\"undoable\":\"the playlist edits are one undo step (import audio); new tracks are not removed by undo\"}";
+		return hx_result (id, string_compose ("Imported %1 file(s)", n_ok), st.str ());
+	});
+}
+
+/* ---- region/get_peaks ------------------------------------------------- */
+
+static std::string
+hx_region_get_peaks (const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+
+	std::optional<double> width, spp, chan, start_opt, len_opt;
+	if (!hx_arg_number (root, { "width_px", "widthPx" }, width) || !hx_arg_number (root, { "samples_per_pixel", "samplesPerPixel" }, spp) || !hx_arg_number (root, { "channel" }, chan) || !hx_arg_number (root, { "start_samples", "startSamples" }, start_opt) || !hx_arg_number (root, { "length_samples", "lengthSamples" }, len_opt)) {
+		return jsonrpc_error (id, -32602, "width_px, samples_per_pixel, channel, start_samples and length_samples must be numbers");
+	}
+	if (!width && !spp) {
+		return jsonrpc_error (id, -32602, "Provide width_px or samples_per_pixel");
+	}
+
+	const samplecnt_t rlen  = ar->length_samples ();
+	const samplecnt_t start = start_opt ? (samplecnt_t) llround (*start_opt) : 0;
+	if (start < 0 || start >= rlen) {
+		return jsonrpc_error (id, -32602, "start_samples must be inside the region (0 .. length-1)");
+	}
+	samplecnt_t cnt = len_opt ? (samplecnt_t) llround (*len_opt) : (rlen - start);
+	if (cnt <= 0 || start + cnt > rlen) {
+		return jsonrpc_error (id, -32602, "length_samples must be > 0 and end inside the region");
+	}
+
+	double      samples_per_pixel;
+	samplecnt_t npeaks;
+	if (width) {
+		if (*width < 1) {
+			return jsonrpc_error (id, -32602, "width_px must be >= 1");
+		}
+		npeaks            = (samplecnt_t) llround (*width);
+		samples_per_pixel = (double) cnt / (double) npeaks;
+	} else {
+		if (*spp < 1) {
+			return jsonrpc_error (id, -32602, "samples_per_pixel must be >= 1");
+		}
+		samples_per_pixel = *spp;
+		npeaks            = (samplecnt_t) std::ceil ((double) cnt / samples_per_pixel);
+	}
+	if (npeaks > 100000) {
+		return jsonrpc_error (id, -32602, "Too many peaks requested (max 100000 per call)");
+	}
+	if (samples_per_pixel < 1.0) {
+		samples_per_pixel = 1.0;
+	}
+
+	const uint32_t nchan = ar->n_channels ();
+	uint32_t       c0 = 0, c1 = nchan;
+	if (chan) {
+		if (*chan < 0 || *chan >= nchan) {
+			return jsonrpc_error (id, -32602, string_compose ("channel must be 0 .. %1", nchan - 1));
+		}
+		c0 = (uint32_t) *chan;
+		c1 = c0 + 1;
+	}
+
+	std::vector<ARDOUR::PeakData> buf (npeaks);
+	std::ostringstream            st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"channelsInRegion\":" << nchan
+	   << ",\"startSamples\":" << start
+	   << ",\"lengthSamples\":" << cnt
+	   << ",\"samplesPerPixel\":" << samples_per_pixel
+	   << ",\"npeaks\":" << npeaks
+	   << ",\"includesRegionGain\":true,\"includesFadesAndEnvelope\":false"
+	   << ",\"channels\":[";
+
+	char num[48];
+	for (uint32_t c = c0; c < c1; ++c) {
+		std::fill (buf.begin (), buf.end (), ARDOUR::PeakData ());
+		const samplecnt_t got = ar->read_peaks (buf.data (), npeaks, ar->start_sample () + start, cnt, c, samples_per_pixel);
+		if (got <= 0) {
+			return jsonrpc_error (id, -32002, "Peaks are not ready for this region yet (the peak file is still being built); try again shortly");
+		}
+		st << (c > c0 ? "," : "") << "{\"channel\":" << c << ",\"peaks\":[";
+		for (samplecnt_t k = 0; k < got; ++k) {
+			snprintf (num, sizeof (num), "%s[%.4f,%.4f]", k ? "," : "", buf[k].min, buf[k].max);
+			st << num;
+		}
+		st << "]}";
+	}
+	st << "]}";
+	return hx_result (id, "Region peaks", st.str ());
+}
+
+/* ---- meters/get -------------------------------------------------------- */
+
+static const char*
+hx_meter_point_string (ARDOUR::MeterPoint mp)
+{
+	switch (mp) {
+		case ARDOUR::MeterInput: return "input";
+		case ARDOUR::MeterPreFader: return "pre_fader";
+		case ARDOUR::MeterPostFader: return "post_fader";
+		case ARDOUR::MeterOutput: return "output";
+		case ARDOUR::MeterCustom: return "custom";
+	}
+	return "unknown";
+}
+
+static bool
+hx_meter_has_rms (ARDOUR::MeterType t)
+{
+	return (t & (ARDOUR::MeterKrms | ARDOUR::MeterK20 | ARDOUR::MeterK14 | ARDOUR::MeterK12)) != 0;
+}
+
+static std::string
+hx_route_meter_json (const std::shared_ptr<ARDOUR::Route>& route)
+{
+	std::shared_ptr<ARDOUR::PeakMeter> meter = route->peak_meter ();
+	std::ostringstream                 ss;
+	ss << "{\"id\":\"" << json_escape (route->id ().to_s ()) << "\",\"name\":\"" << json_escape (route->name ()) << "\"";
+	if (!meter) {
+		ss << ",\"channels\":[]}";
+		return ss.str ();
+	}
+	const ARDOUR::MeterType type    = meter->meter_type ();
+	const bool              has_rms = hx_meter_has_rms (type);
+	const uint32_t          n_midi  = meter->input_streams ().n_midi ();
+	const uint32_t          n_audio = meter->input_streams ().n_audio ();
+
+	ss << ",\"meterPoint\":\"" << hx_meter_point_string (route->meter_point ()) << "\""
+	   << ",\"meterType\":\"" << json_escape (enum_2_string (type)) << "\""
+	   << ",\"rmsAvailable\":" << (has_rms ? "true" : "false");
+
+	float peak_all = -std::numeric_limits<float>::infinity ();
+	float max_all  = -std::numeric_limits<float>::infinity ();
+	float rms_all  = -std::numeric_limits<float>::infinity ();
+	ss << ",\"channels\":[";
+	for (uint32_t c = 0; c < n_audio; ++c) {
+		const float pk = meter->meter_level (n_midi + c, ARDOUR::MeterPeak);
+		const float mx = meter->meter_level (n_midi + c, ARDOUR::MeterMaxPeak);
+		peak_all       = std::max (peak_all, pk);
+		max_all        = std::max (max_all, mx);
+		ss << (c ? "," : "") << "{\"peakDb\":" << hx_db_json (pk) << ",\"maxPeakDb\":" << hx_db_json (mx);
+		if (has_rms) {
+			const float r = meter->meter_level (n_midi + c, ARDOUR::MeterKrms);
+			rms_all       = std::max (rms_all, r);
+			ss << ",\"rmsDb\":" << hx_db_json (r);
+		} else {
+			ss << ",\"rmsDb\":null";
+		}
+		ss << "}";
+	}
+	ss << "],\"peakDb\":" << hx_db_json (peak_all) << ",\"maxPeakDb\":" << hx_db_json (max_all)
+	   << ",\"rmsDb\":" << (has_rms ? hx_db_json (rms_all) : std::string ("null")) << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_meters_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+	std::vector<std::string>                    missing;
+
+	if (const pt::ptree* ids = hx_arg_node (root, { "route_ids", "routeIds" })) {
+		for (pt::ptree::const_iterator i = ids->begin (); i != ids->end (); ++i) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, i->second.data ());
+			if (r) {
+				routes.push_back (r);
+			} else {
+				missing.push_back (i->second.data ());
+			}
+		}
+	} else {
+		std::shared_ptr<ARDOUR::RouteList const> rl = session.get_routes ();
+		for (ARDOUR::RouteList::const_iterator i = rl->begin (); i != rl->end (); ++i) {
+			if ((*i)->is_master () || (*i)->is_monitor () || (*i)->is_auditioner () || (*i)->is_surround_master ()) {
+				continue;
+			}
+			routes.push_back (*i);
+		}
+		std::sort (routes.begin (), routes.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+			return a->presentation_info ().order () < b->presentation_info ().order ();
+		});
+	}
+
+	if (hx_arg_bool (root, { "ensure_rms", "ensureRms" }, false)) {
+		std::vector<std::shared_ptr<ARDOUR::Route>> all = routes;
+		if (session.master_out ()) {
+			all.push_back (session.master_out ());
+		}
+		std::string r = hx_run_on_ui (loop, id, 5000, [all, id] () -> std::string {
+			for (auto const& rt : all) {
+				if (rt->peak_meter () && !hx_meter_has_rms (rt->meter_type ())) {
+					rt->set_meter_type (ARDOUR::MeterKrms);
+				}
+			}
+			return std::string ();
+		});
+		if (!r.empty ()) {
+			return r;
+		}
+	}
+
+	std::ostringstream st;
+	st << "{\"sample\":" << session.transport_sample ()
+	   << ",\"rolling\":" << (session.transport_rolling () ? "true" : "false")
+	   << ",\"routes\":[";
+	for (size_t i = 0; i < routes.size (); ++i) {
+		st << (i ? "," : "") << hx_route_meter_json (routes[i]);
+	}
+	st << "],\"master\":";
+	if (session.master_out ()) {
+		st << hx_route_meter_json (session.master_out ());
+	} else {
+		st << "null";
+	}
+	st << ",\"loudness\":null"
+	   << ",\"loudnessNote\":\"Live momentary/short-term LUFS is not metered by the engine; session_export_mix reports integrated loudness and true peak of a bounce\""
+	   << ",\"missing\":" << json_string_array (missing) << "}";
+	return hx_result (id, "Meters", st.str ());
+}
+
+/* ---- region/set_fades, set_envelope, mute, remove ---------------------- */
+
+static bool
+hx_fade_shape (const std::string& s, ARDOUR::FadeShape& shape)
+{
+	if (s == "linear") {
+		shape = ARDOUR::FadeLinear;
+	} else if (s == "fast") {
+		shape = ARDOUR::FadeFast;
+	} else if (s == "slow") {
+		shape = ARDOUR::FadeSlow;
+	} else if (s == "constant_power" || s == "constantPower") {
+		shape = ARDOUR::FadeConstantPower;
+	} else if (s == "symmetric") {
+		shape = ARDOUR::FadeSymmetric;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_fades_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	std::ostringstream ss;
+	ss << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"lengthSamples\":" << ar->length_samples ()
+	   << ",\"fadeIn\":{\"lengthSamples\":" << ar->fade_in_length ().samples () << ",\"active\":" << (ar->fade_in_active () ? "true" : "false") << "}"
+	   << ",\"fadeOut\":{\"lengthSamples\":" << ar->fade_out_length ().samples () << ",\"active\":" << (ar->fade_out_active () ? "true" : "false") << "}}";
+	return ss.str ();
+}
+
+static std::string
+hx_region_set_fades (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> fin, fout;
+	if (!hx_arg_number (root, { "fade_in_samples", "fadeInSamples" }, fin) || !hx_arg_number (root, { "fade_out_samples", "fadeOutSamples" }, fout)) {
+		return jsonrpc_error (id, -32602, "fade_in_samples and fade_out_samples must be numbers");
+	}
+	std::optional<std::string> shape_s     = hx_arg_string (root, { "shape" });
+	std::optional<std::string> shape_in_s  = hx_arg_string (root, { "shape_in", "shapeIn" });
+	std::optional<std::string> shape_out_s = hx_arg_string (root, { "shape_out", "shapeOut" });
+	if (!shape_in_s) {
+		shape_in_s = shape_s;
+	}
+	if (!shape_out_s) {
+		shape_out_s = shape_s;
+	}
+	ARDOUR::FadeShape shape_in = ARDOUR::FadeLinear, shape_out = ARDOUR::FadeLinear;
+	if ((shape_in_s && !hx_fade_shape (*shape_in_s, shape_in)) || (shape_out_s && !hx_fade_shape (*shape_out_s, shape_out))) {
+		return jsonrpc_error (id, -32602, "shape must be one of linear, fast, slow, constant_power, symmetric");
+	}
+	if (!fin && !fout && !shape_in_s && !shape_out_s) {
+		return jsonrpc_error (id, -32602, "Provide fade_in_samples, fade_out_samples and/or shape");
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, fin, fout, shape_in_s, shape_out_s, shape_in, shape_out] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const samplecnt_t len = ar->length_samples ();
+		if ((fin && (*fin < 0 || *fin > len)) || (fout && (*fout < 0 || *fout > len))) {
+			return jsonrpc_error (id, -32602, "Fade lengths must be between 0 and the region length");
+		}
+
+		sess->begin_reversible_command ("set region fades");
+		ar->clear_changes ();
+
+		if (fin || shape_in_s) {
+			std::shared_ptr<ARDOUR::AutomationList> al = ar->fade_in ();
+			XMLNode&                                before = al->get_state ();
+			const samplecnt_t                       l      = fin ? (samplecnt_t) llround (*fin) : ar->fade_in_length ().samples ();
+			if (shape_in_s) {
+				ar->set_fade_in (shape_in, std::max<samplecnt_t> (l, 1));
+			} else {
+				ar->set_fade_in_length (std::max<samplecnt_t> (l, 1));
+			}
+			ar->set_fade_in_active (l > 0);
+			XMLNode& after = ar->fade_in ()->get_state ();
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*ar->fade_in ().get (), &before, &after));
+		}
+		if (fout || shape_out_s) {
+			std::shared_ptr<ARDOUR::AutomationList> al = ar->fade_out ();
+			XMLNode&                                before = al->get_state ();
+			const samplecnt_t                       l      = fout ? (samplecnt_t) llround (*fout) : ar->fade_out_length ().samples ();
+			if (shape_out_s) {
+				ar->set_fade_out (shape_out, std::max<samplecnt_t> (l, 1));
+			} else {
+				ar->set_fade_out_length (std::max<samplecnt_t> (l, 1));
+			}
+			ar->set_fade_out_active (l > 0);
+			XMLNode& after = ar->fade_out ()->get_state ();
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*ar->fade_out ().get (), &before, &after));
+		}
+		sess->add_command (new PBD::StatefulDiffCommand (ar));
+		sess->commit_reversible_command ();
+
+		return hx_result (id, "Region fades set", hx_fades_json (ar));
+	});
+}
+
+static std::string
+hx_envelope_points_json (const std::shared_ptr<ARDOUR::AutomationList>& env)
+{
+	std::ostringstream ss;
+	ss << "[";
+	bool first = true;
+	for (Evoral::ControlList::const_iterator i = env->begin (); i != env->end (); ++i) {
+		ss << (first ? "" : ",") << "[" << (*i)->when.samples () << "," << (*i)->value << "]";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_region_set_envelope (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar0 = hx_audio_region (root, err);
+	if (!ar0) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const pt::ptree* pn = hx_arg_node (root, { "points" });
+	if (!pn) {
+		return jsonrpc_error (id, -32602, "Missing points ([[t_samples, gain], ...], t relative to the region start, gain linear 0..2; [] resets)");
+	}
+	std::vector<std::pair<samplepos_t, double>> pts;
+	const samplecnt_t                            len = ar0->length_samples ();
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		std::vector<double> v;
+		for (pt::ptree::const_iterator j = i->second.begin (); j != i->second.end (); ++j) {
+			char*        end = 0;
+			const double d   = std::strtod (j->second.data ().c_str (), &end);
+			if (!end || *end != '\0' || !std::isfinite (d)) {
+				return jsonrpc_error (id, -32602, "Each point must be [t_samples, gain] with numbers");
+			}
+			v.push_back (d);
+		}
+		if (v.size () != 2) {
+			return jsonrpc_error (id, -32602, "Each point must be [t_samples, gain]");
+		}
+		if (v[0] < 0 || v[0] > len) {
+			return jsonrpc_error (id, -32602, "Point time must be between 0 and the region length");
+		}
+		if (v[1] < 0 || v[1] > 2.0) {
+			return jsonrpc_error (id, -32602, "Point gain must be linear 0 .. 2 (+6 dB)");
+		}
+		pts.push_back (std::make_pair ((samplepos_t) llround (v[0]), v[1]));
+	}
+	std::stable_sort (pts.begin (), pts.end (), [] (std::pair<samplepos_t, double> const& a, std::pair<samplepos_t, double> const& b) { return a.first < b.first; });
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, pts] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::AutomationList> env = ar->envelope ();
+		sess->begin_reversible_command ("set region envelope");
+		ar->clear_changes ();
+		XMLNode& before = env->get_state ();
+		if (pts.empty ()) {
+			ar->set_default_envelope ();
+		} else {
+			env->freeze ();
+			env->clear ();
+			for (auto const& p : pts) {
+				env->fast_simple_add (Temporal::timepos_t (p.first), p.second);
+			}
+			env->thaw ();
+		}
+		ar->set_envelope_active (!pts.empty ());
+		XMLNode& after = env->get_state ();
+		sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*env.get (), &before, &after));
+		sess->add_command (new PBD::StatefulDiffCommand (ar));
+		sess->commit_reversible_command ();
+
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+		   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false")
+		   << ",\"points\":" << hx_envelope_points_json (env) << "}";
+		return hx_result (id, pts.empty () ? "Region envelope reset" : "Region envelope set", st.str ());
+	});
+}
+
+static std::string
+hx_region_mute (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || !region_by_mcp_id (*rid)) {
+		return jsonrpc_error (id, -32602, rid ? "Region not found" : "Missing region_id");
+	}
+	const bool       muted = hx_arg_bool (root, { "muted", "mute" }, true);
+	ARDOUR::Session* sess  = &session;
+	const std::string region_id = *rid;
+	return hx_run_on_ui (loop, id, 10000, [sess, region_id, muted, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (region_id);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Region not found");
+		}
+		const bool changed = r->muted () != muted;
+		if (changed) {
+			sess->begin_reversible_command (muted ? "mute region" : "unmute region");
+			r->clear_changes ();
+			r->set_muted (muted);
+			sess->add_command (new PBD::StatefulDiffCommand (r));
+			sess->commit_reversible_command ();
+		}
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (r->id ().to_s ()) << "\",\"muted\":" << (r->muted () ? "true" : "false")
+		   << ",\"changed\":" << (changed ? "true" : "false") << "}";
+		return hx_result (id, r->muted () ? "Region muted" : "Region unmuted", st.str ());
+	});
+}
+
+static std::string
+hx_region_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || !region_by_mcp_id (*rid)) {
+		return jsonrpc_error (id, -32602, rid ? "Region not found" : "Missing region_id");
+	}
+	ARDOUR::Session*  sess      = &session;
+	const std::string region_id = *rid;
+	return hx_run_on_ui (loop, id, 10000, [sess, region_id, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (region_id);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Region not found");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = r->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32000, "Region is not on a playlist");
+		}
+		const std::string name = r->name ();
+		sess->begin_reversible_command ("remove region");
+		pl->clear_changes ();
+		pl->remove_region (r);
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		sess->commit_reversible_command ();
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (region_id) << "\",\"name\":\"" << json_escape (name) << "\",\"playlistId\":\""
+		   << json_escape (pl->id ().to_s ()) << "\",\"removed\":true,\"undoable\":true}";
+		return hx_result (id, "Region removed", st.str ());
+	});
+}
+
+/* ---- track/set_color, reorder, remove ---------------------------------- */
+
+static bool
+hx_parse_color (std::string s, uint32_t& rgba)
+{
+	if (!s.empty () && s[0] == '#') {
+		s = s.substr (1);
+	}
+	if (s.size () != 6) {
+		return false;
+	}
+	for (char c : s) {
+		if (!std::isxdigit ((unsigned char)c)) {
+			return false;
+		}
+	}
+	rgba = ((uint32_t)std::strtoul (s.c_str (), 0, 16) << 8) | 0xff;
+	return true;
+}
+
+static std::string
+hx_color_string (uint32_t rgba)
+{
+	char buf[16];
+	snprintf (buf, sizeof (buf), "#%06x", (unsigned)((rgba >> 8) & 0xffffff));
+	return buf;
+}
+
+static std::string
+hx_track_set_color (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	if (rid.empty () || !route_by_mcp_id (session, rid)) {
+		return jsonrpc_error (id, -32602, rid.empty () ? "Missing track_id" : "Route not found");
+	}
+	uint32_t rgba = 0;
+	if (!hx_parse_color (hx_arg_string (root, { "color" }).value_or (""), rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, rgba, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Route not found");
+		}
+		const uint32_t old = r->presentation_info ().color ();
+		r->presentation_info ().set_color (rgba);
+		std::ostringstream st;
+		st << "{\"id\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"previousColor\":\"" << hx_color_string (old) << "\",\"color\":\"" << hx_color_string (r->presentation_info ().color ()) << "\""
+		   << ",\"undoable\":false}";
+		return hx_result (id, "Track color set", st.str ());
+	});
+}
+
+static std::vector<std::shared_ptr<ARDOUR::Route>>
+hx_ordered_routes (ARDOUR::Session& session)
+{
+	std::vector<std::shared_ptr<ARDOUR::Route>> v;
+	std::shared_ptr<ARDOUR::RouteList const>   rl = session.get_routes ();
+	for (ARDOUR::RouteList::const_iterator i = rl->begin (); i != rl->end (); ++i) {
+		if ((*i)->is_singleton () || (*i)->is_auditioner ()) {
+			continue;
+		}
+		v.push_back (*i);
+	}
+	std::stable_sort (v.begin (), v.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+		return a->presentation_info ().order () < b->presentation_info ().order ();
+	});
+	return v;
+}
+
+static std::string
+hx_track_reorder (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string     rid = hx_route_id_arg (root);
+	std::optional<double> index;
+	if (!hx_arg_number (root, { "index", "position" }, index)) {
+		return jsonrpc_error (id, -32602, "index must be a number");
+	}
+	std::vector<std::string> order;
+	if (const pt::ptree* on = hx_arg_node (root, { "order" })) {
+		for (pt::ptree::const_iterator i = on->begin (); i != on->end (); ++i) {
+			order.push_back (i->second.data ());
+		}
+	}
+	if (order.empty () && (rid.empty () || !index)) {
+		return jsonrpc_error (id, -32602, "Provide track_id + index (0-based), or order (array of route ids, top to bottom)");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, index, order, id] () -> std::string {
+		std::vector<std::shared_ptr<ARDOUR::Route>> cur = hx_ordered_routes (*sess);
+		std::vector<std::shared_ptr<ARDOUR::Route>> next;
+
+		if (!order.empty ()) {
+			for (auto const& oid : order) {
+				std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, oid);
+				if (!r || std::find (cur.begin (), cur.end (), r) == cur.end ()) {
+					return jsonrpc_error (id, -32602, std::string ("order has an unknown or non-reorderable route id: ") + oid);
+				}
+				if (std::find (next.begin (), next.end (), r) != next.end ()) {
+					return jsonrpc_error (id, -32602, std::string ("order lists a route twice: ") + oid);
+				}
+				next.push_back (r);
+			}
+			/* routes not named keep their relative order, after the named ones */
+			for (auto const& r : cur) {
+				if (std::find (next.begin (), next.end (), r) == next.end ()) {
+					next.push_back (r);
+				}
+			}
+		} else {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+			std::vector<std::shared_ptr<ARDOUR::Route>>::iterator it = std::find (cur.begin (), cur.end (), r);
+			if (!r || it == cur.end ()) {
+				return jsonrpc_error (id, -32602, "Route not found (or it is the master/monitor bus, which cannot be reordered)");
+			}
+			cur.erase (it);
+			long idx = std::lround (*index);
+			if (idx < 0) {
+				idx = 0;
+			}
+			if (idx > (long)cur.size ()) {
+				idx = cur.size ();
+			}
+			next = cur;
+			next.insert (next.begin () + idx, r);
+		}
+
+		{
+			ARDOUR::PresentationInfo::ChangeSuspender cs;
+			ARDOUR::PresentationInfo::order_t         o = 0;
+			for (auto const& r : next) {
+				r->set_presentation_order (o++);
+			}
+		}
+
+		std::ostringstream st;
+		st << "{\"order\":[";
+		for (size_t i = 0; i < next.size (); ++i) {
+			st << (i ? "," : "") << "{\"id\":\"" << json_escape (next[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (next[i]->name ())
+			   << "\",\"presentationOrder\":" << next[i]->presentation_info ().order () << "}";
+		}
+		st << "],\"undoable\":false}";
+		return hx_result (id, "Tracks reordered", st.str ());
+	});
+}
+
+static std::string
+hx_track_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	std::shared_ptr<ARDOUR::Route> r0 = route_by_mcp_id (session, rid);
+	if (rid.empty () || !r0) {
+		return jsonrpc_error (id, -32602, rid.empty () ? "Missing track_id" : "Route not found");
+	}
+	if (r0->is_singleton () || r0->is_auditioner ()) {
+		return jsonrpc_error (id, -32602, "The master and monitor buses cannot be removed");
+	}
+	r0.reset ();
+	if (!hx_arg_bool (root, { "confirm" }, false)) {
+		return jsonrpc_error (id, -32602, "Removing a track cannot be undone: pass confirm:true (after asking the person), and save a snapshot first if in doubt");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, rid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Route not found");
+		}
+		const std::string name = r->name ();
+		sess->remove_route (r);
+		r.reset ();
+		std::ostringstream st;
+		st << "{\"id\":\"" << json_escape (rid) << "\",\"name\":\"" << json_escape (name) << "\",\"removed\":"
+		   << (route_by_mcp_id (*sess, rid) ? "false" : "true") << ",\"undoable\":false}";
+		return hx_result (id, "Track removed", st.str ());
+	});
+}
+
+/* ---- session/export_mix + export/status -------------------------------- */
+
+struct HxExportJob {
+	std::string      id;
+	std::string      state; /* running, done, failed */
+	std::string      requested_path;
+	std::string      produced_path;
+	std::string      error;
+	samplepos_t      start = 0;
+	samplepos_t      end   = 0;
+	ARDOUR::Session* session = 0;
+	bool             finish_queued = false;
+	bool             have_analysis = false;
+	float            peak_db = 0, truepeak_db = 0, lufs = 0, lra = 0;
+	bool             have_loudness = false, have_dbtp = false;
+	std::chrono::steady_clock::time_point started, finished;
+	std::shared_ptr<ARDOUR::ExportProfileManager> manager;
+};
+
+static std::mutex                                          hx_export_mutex;
+static std::map<std::string, std::shared_ptr<HxExportJob>> hx_export_jobs;
+static std::shared_ptr<HxExportJob>                        hx_export_active;
+static unsigned                                            hx_export_counter = 0;
+
+static std::string
+hx_export_job_json (const std::shared_ptr<HxExportJob>& job)
+{
+	/* caller holds hx_export_mutex */
+	std::ostringstream ss;
+	ss << "{\"jobId\":\"" << json_escape (job->id) << "\",\"state\":\"" << job->state << "\""
+	   << ",\"path\":\"" << json_escape (job->requested_path) << "\""
+	   << ",\"startSample\":" << job->start << ",\"endSample\":" << job->end;
+	if (job->state == "running" && job->session) {
+		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		double p = 0;
+		if (st && st->total_samples > 0) {
+			p = std::min (1.0, (double)st->processed_samples / (double)st->total_samples);
+		}
+		ss << ",\"progress\":" << p;
+	} else {
+		ss << ",\"progress\":" << (job->state == "done" ? 1 : 0);
+	}
+	const auto until   = (job->state == "running") ? std::chrono::steady_clock::now () : job->finished;
+	const double secs  = std::chrono::duration<double> (until - job->started).count ();
+	ss << ",\"elapsedSeconds\":" << secs;
+	if (!job->error.empty ()) {
+		ss << ",\"error\":\"" << json_escape (job->error) << "\"";
+	}
+	if (job->have_analysis) {
+		ss << ",\"analysis\":{\"peakDb\":" << hx_db_json (job->peak_db)
+		   << ",\"truePeakDb\":" << (job->have_dbtp ? hx_db_json (job->truepeak_db) : std::string ("null"))
+		   << ",\"integratedLufs\":" << ((job->have_loudness && job->lufs > -180) ? hx_db_json (job->lufs) : std::string ("null"))
+		   << ",\"loudnessRangeLu\":" << (job->have_loudness ? hx_db_json (job->lra) : std::string ("null")) << "}";
+	} else {
+		ss << ",\"analysis\":null";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+/* service thread, after every lws_service (): once the engine has finished the
+ * bounce, hand the export's finish () to the UI thread (as the export dialog does) */
+static void
+hx_export_tick (PBD::EventLoop* loop)
+{
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+		if (!job || job->finish_queued) {
+			return;
+		}
+		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		if (st->running ()) {
+			return;
+		}
+		job->finish_queued = true;
+	}
+
+	std::function<void ()> finish = [job] () {
+		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		st->finish (ARDOUR::TRS_UI);
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->finished = std::chrono::steady_clock::now ();
+		if (!st->result_map.empty ()) {
+			ARDOUR::ExportAnalysisPtr a = st->result_map.begin ()->second;
+			if (a) {
+				job->have_analysis = true;
+				job->peak_db       = accurate_coefficient_to_dB (a->peak);
+				job->truepeak_db   = accurate_coefficient_to_dB (a->truepeak);
+				job->lufs          = a->integrated_loudness;
+				job->lra           = a->loudness_range;
+				job->have_loudness = a->have_loudness;
+				job->have_dbtp     = a->have_dbtp;
+			}
+		}
+		if (st->aborted () || st->errors ()) {
+			job->state = "failed";
+			job->error = st->errors () ? "The export reported errors (see the session log)" : "The export was aborted";
+		} else if (!Glib::file_test (job->produced_path, Glib::FILE_TEST_IS_REGULAR)) {
+			job->state = "failed";
+			job->error = std::string ("The export finished but the file is missing: ") + job->produced_path;
+		} else {
+			if (job->produced_path != job->requested_path) {
+				::g_unlink (job->requested_path.c_str ());
+				if (::g_rename (job->produced_path.c_str (), job->requested_path.c_str ()) != 0) {
+					job->state = "failed";
+					job->error = std::string ("Exported to ") + job->produced_path + " but could not rename it to the requested path";
+				}
+			}
+			if (job->state != "failed") {
+				job->state = "done";
+			}
+		}
+		job->manager.reset ();
+		hx_export_active.reset ();
+	};
+
+	if (!loop || !loop->call_slot (MISSING_INVALIDATOR, finish)) {
+		finish ();
+	}
+}
+
+static std::string
+hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string path = hx_arg_string (root, { "path" }).value_or ("");
+	if (path.empty () || !Glib::path_is_absolute (path)) {
+		return jsonrpc_error (id, -32602, "path must be an absolute file path ending in .wav");
+	}
+	const std::string format = hx_arg_string (root, { "format" }).value_or ("wav");
+	if (format != "wav") {
+		return jsonrpc_error (id, -32602, "Only format \"wav\" is supported");
+	}
+	if (path.size () < 5 || lower_ascii (path.substr (path.size () - 4)) != ".wav") {
+		return jsonrpc_error (id, -32602, "path must end in .wav");
+	}
+	const std::string folder = Glib::path_get_dirname (path);
+	if (!Glib::file_test (folder, Glib::FILE_TEST_IS_DIR)) {
+		return jsonrpc_error (id, -32602, std::string ("Folder does not exist: ") + folder);
+	}
+
+	std::optional<double> s_opt, e_opt, bits_opt, ndb_opt, wait_ms;
+	if (!hx_arg_number (root, { "start_samples", "startSamples" }, s_opt) || !hx_arg_number (root, { "end_samples", "endSamples" }, e_opt) || !hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) || !hx_arg_number (root, { "normalize_dbfs", "normalizeDbfs" }, ndb_opt) || !hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms)) {
+		return jsonrpc_error (id, -32602, "start_samples, end_samples, bit_depth, normalize_dbfs and wait_ms must be numbers");
+	}
+	const int bits = bits_opt ? (int)*bits_opt : 24;
+	if (bits != 16 && bits != 24 && bits != 32) {
+		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32 (32 = float)");
+	}
+	const bool  normalize = hx_arg_bool (root, { "normalize" }, false);
+	const float norm_dbfs = ndb_opt ? (float)*ndb_opt : 0.f;
+	if (norm_dbfs > 0.f || norm_dbfs < -60.f) {
+		return jsonrpc_error (id, -32602, "normalize_dbfs must be between -60 and 0");
+	}
+
+	samplepos_t start = 0, end = 0;
+	if (s_opt || e_opt) {
+		if (!s_opt || !e_opt) {
+			return jsonrpc_error (id, -32602, "Give both start_samples and end_samples, or neither (session range)");
+		}
+		start = (samplepos_t)llround (*s_opt);
+		end   = (samplepos_t)llround (*e_opt);
+	} else if (ARDOUR::Location* srl = session.locations ()->session_range_location ()) {
+		start = srl->start_sample ();
+		end   = srl->end_sample ();
+	}
+	if (start < 0 || end <= start) {
+		return jsonrpc_error (id, -32602, "Nothing to export: set start_samples/end_samples (end > start), or give the session a range");
+	}
+
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			return jsonrpc_error (id, -32003, std::string ("An export is already running: ") + hx_export_active->id);
+		}
+	}
+
+	ARDOUR::Session* sess   = &session;
+	const std::string name  = PBD::basename_nosuffix (path);
+	std::string       r = hx_run_on_ui (loop, id, 30000, [sess, id, path, folder, name, start, end, bits, normalize, norm_dbfs] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.get_export_status ()->running ()) {
+			return jsonrpc_error (id, -32003, "The session is already exporting");
+		}
+		if (!s.master_out ()) {
+			return jsonrpc_error (id, -32000, "The session has no master bus");
+		}
+
+		std::shared_ptr<HxExportJob> job (new HxExportJob);
+		job->session        = sess;
+		job->requested_path = path;
+		job->start          = start;
+		job->end            = end;
+		job->manager.reset (new ARDOUR::ExportProfileManager (s, ARDOUR::ExportProfileManager::RangeExport));
+
+		ARDOUR::ExportProfileManager& mgr = *job->manager;
+		ARDOUR::ExportPresetPtr       wav;
+		for (auto const& p : mgr.get_presets ()) {
+			if (p->id ().to_s () == "75969a1c-3133-4694-864b-a1fa50e43348") { /* share/export/wav.preset */
+				wav = p;
+			}
+		}
+		if (!wav) {
+			return jsonrpc_error (id, -32000, "The WAV export preset (wav.preset) is not installed");
+		}
+		mgr.load_preset (wav);
+
+		auto cc = mgr.get_channel_configs ();
+		if (cc.empty () || cc.front ()->config->get_n_chans () == 0) {
+			return jsonrpc_error (id, -32000, "No master-bus channels to export");
+		}
+
+		std::shared_ptr<ARDOUR::ExportHandler> handler = s.get_export_handler ();
+		auto ts = mgr.get_timespans ();
+		if (ts.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no timespan state)");
+		}
+		if (ts.front ()->timespans->empty ()) {
+			ts.front ()->timespans->push_back (handler->add_timespan ());
+		}
+		ARDOUR::ExportTimespanPtr span = ts.front ()->timespans->front ();
+		span->set_name (name);
+		span->set_realtime (false);
+		span->set_range (start, end);
+
+		auto fms = mgr.get_formats ();
+		auto fns = mgr.get_filenames ();
+		if (fms.empty () || fns.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no format or filename)");
+		}
+		for (auto const& fm : fms) {
+			std::shared_ptr<ARDOUR::ExportFormatSpecification> f = fm->format;
+			f->set_sample_format (bits == 16 ? ARDOUR::ExportFormatBase::SF_16 : bits == 24 ? ARDOUR::ExportFormatBase::SF_24 : ARDOUR::ExportFormatBase::SF_Float);
+			f->set_dither_type (bits == 16 ? ARDOUR::ExportFormatBase::D_Shaped : ARDOUR::ExportFormatBase::D_None);
+			f->set_normalize (normalize);
+			f->set_normalize_loudness (false);
+			f->set_normalize_dbfs (norm_dbfs);
+			f->set_analyse (true);
+			f->set_tag (false);
+		}
+		for (auto const& fn : fns) {
+			fn->filename->set_folder (folder);
+			fn->filename->set_timespan (span);
+		}
+		job->produced_path = fns.front ()->filename->get_path (fms.front ()->format);
+
+		mgr.prepare_for_export ();
+		try {
+			if (0 != handler->do_export ()) {
+				return jsonrpc_error (id, -32000, "The engine refused to start the export (is the audio engine running?)");
+			}
+		} catch (std::exception& e) {
+			return jsonrpc_error (id, -32000, std::string ("Export initialization failed: ") + e.what ());
+		}
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->id      = string_compose ("export-%1", ++hx_export_counter);
+		job->state   = "running";
+		job->started = std::chrono::steady_clock::now ();
+		hx_export_jobs[job->id] = job;
+		hx_export_active        = job;
+		return hx_result (id, "Export started", hx_export_job_json (job));
+	});
+
+	if (!wait_ms || *wait_ms <= 0 || r.find ("\"error\"") != std::string::npos) {
+		return r;
+	}
+
+	/* optional blocking: poll until done or the wait runs out */
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+	}
+	if (!job) {
+		return r;
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds ((long long)std::min (*wait_ms, 600000.0));
+	while (std::chrono::steady_clock::now () < deadline) {
+		hx_export_tick (loop);
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			if (job->state != "running") {
+				return hx_result (id, job->state == "done" ? "Export finished" : "Export failed", hx_export_job_json (job));
+			}
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (50));
+	}
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	return hx_result (id, "Export still running (poll export_status)", hx_export_job_json (job));
+}
+
+static std::string
+hx_export_status (const pt::ptree& root, const std::string& id)
+{
+	const std::string jid = hx_arg_string (root, { "job_id", "jobId" }).value_or ("");
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	if (jid.empty ()) {
+		std::ostringstream st;
+		st << "{\"jobs\":[";
+		bool first = true;
+		for (auto const& j : hx_export_jobs) {
+			st << (first ? "" : ",") << hx_export_job_json (j.second);
+			first = false;
+		}
+		st << "]}";
+		return hx_result (id, "Export jobs", st.str ());
+	}
+	auto it = hx_export_jobs.find (jid);
+	if (it == hx_export_jobs.end ()) {
+		return jsonrpc_error (id, -32602, "Unknown job_id");
+	}
+	return hx_result (id, std::string ("Export ") + it->second->state, hx_export_job_json (it->second));
+}
+
+/* ---- session/list_snapshots ------------------------------------------- */
+
+static std::string
+hx_session_list_snapshots (ARDOUR::Session& session, const std::string& id)
+{
+	std::vector<std::string> snaps;
+	try {
+		Glib::Dir dir (session.path ());
+		for (Glib::DirIterator i = dir.begin (); i != dir.end (); ++i) {
+			const std::string f = *i;
+			const std::string suffix (ARDOUR::statefile_suffix);
+			if (f.size () > suffix.size () && f.compare (f.size () - suffix.size (), suffix.size (), suffix) == 0 && f[0] != '.') {
+				snaps.push_back (f.substr (0, f.size () - suffix.size ()));
+			}
+		}
+	} catch (Glib::Error const& e) {
+		return jsonrpc_error (id, -32000, std::string ("Cannot read the session folder: ") + e.what ());
+	}
+	std::sort (snaps.begin (), snaps.end ());
+
+	std::ostringstream st;
+	st << "{\"sessionName\":\"" << json_escape (session.name ()) << "\",\"current\":\"" << json_escape (session.snap_name ()) << "\""
+	   << ",\"folder\":\"" << json_escape (session.path ()) << "\",\"dirty\":" << (session.dirty () ? "true" : "false") << ",\"snapshots\":[";
+	for (size_t i = 0; i < snaps.size (); ++i) {
+		const std::string file = Glib::build_filename (session.path (), snaps[i] + ARDOUR::statefile_suffix);
+		GStatBuf          sb;
+		long long         mtime = 0;
+		if (g_stat (file.c_str (), &sb) == 0) {
+			mtime = (long long)sb.st_mtime;
+		}
+		st << (i ? "," : "") << "{\"name\":\"" << json_escape (snaps[i]) << "\",\"file\":\"" << json_escape (file) << "\""
+		   << ",\"current\":" << (snaps[i] == session.snap_name () ? "true" : "false") << ",\"modified\":" << mtime << "}";
+	}
+	st << "]}";
+	return hx_result (id, string_compose ("%1 snapshot(s)", snaps.size ()), st.str ());
+}
+
+static bool
+dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "session/import_audio") {
+		response = hx_session_import_audio (session, loop, root, id);
+	} else if (tool_name == "region/get_peaks") {
+		response = hx_region_get_peaks (root, id);
+	} else if (tool_name == "meters/get") {
+		response = hx_meters_get (session, loop, root, id);
+	} else if (tool_name == "region/set_fades") {
+		response = hx_region_set_fades (session, loop, root, id);
+	} else if (tool_name == "region/set_envelope") {
+		response = hx_region_set_envelope (session, loop, root, id);
+	} else if (tool_name == "region/mute") {
+		response = hx_region_mute (session, loop, root, id);
+	} else if (tool_name == "region/remove") {
+		response = hx_region_remove (session, loop, root, id);
+	} else if (tool_name == "track/set_color") {
+		response = hx_track_set_color (session, loop, root, id);
+	} else if (tool_name == "track/reorder") {
+		response = hx_track_reorder (session, loop, root, id);
+	} else if (tool_name == "track/remove") {
+		response = hx_track_remove (session, loop, root, id);
+	} else if (tool_name == "session/export_mix") {
+		response = hx_session_export_mix (session, loop, root, id);
+	} else if (tool_name == "export/status") {
+		response = hx_export_status (root, id);
+	} else if (tool_name == "session/list_snapshots") {
+		response = hx_session_list_snapshots (session, id);
+	} else if (tool_name == "session/open_snapshot") {
+		response = jsonrpc_error (id, -32601,
+		                          "session_open_snapshot is not available: switching snapshots closes and reloads the session, which "
+		                          "destroys this MCP server mid-request. Use session_list_snapshots, then open the snapshot from the app "
+		                          "(or relaunch Hypnomix with that .ardour file).");
+	} else {
+		return false;
+	}
+	return true;
+}
+
 } // namespace
 
 MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug_level, PBD::EventLoop* event_loop)
@@ -3111,6 +4588,7 @@ MCPHttpServer::run ()
 
 	while (_running) {
 		lws_service (_context, 100);
+		hx_export_tick (_event_loop); /* Hypnomix: finish a bounce once the engine is done */
 	}
 }
 
@@ -8117,6 +9595,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string plugin_tool_response;
 		if (dispatch_plugin_tool_call (_session, _event_loop, tool_name, root, id, plugin_tool_response)) {
 			return plugin_tool_response;
+		}
+
+		std::string hypnomix_tool_response;
+		if (dispatch_hypnomix_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_tool_response)) {
+			return hypnomix_tool_response;
 		}
 
 		std::string midi_region_tool_response;
