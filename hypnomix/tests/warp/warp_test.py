@@ -208,11 +208,12 @@ try:
     O = load(g["playingSources"])
     check("original sources reported", [s["id"] for s in g["originalSources"]] == orig_ids)
 
-    # Seen 2026-11-26: in a NEW session's first engine run every bounce (warped or not) comes out shifted by
-    # ~1040 samples; after save + reopen bounces are sample-exact. Not caused by warping (an unwarped bounce
-    # shows it too), so the warped bounce here is only compared with an unwarped one from the same run.
+    # Until 2026-11-26 a NEW session's first engine run bounced ~1040 samples late (a connection callback that
+    # arrived after the track was renamed made the master's inputs count as externally connected; fixed in
+    # PortManager::connect_callback / Port::recount_connections). Every bounce must now be sample-exact.
     lag_first = bounce_vs(O, "bounce-first.wav")
-    print(f"INFO first bounce of the session (unwarped): lag {lag_first[0]} samples, correlation {lag_first[1]:.5f}")
+    check("first bounce of a new session is sample-exact", lag_first[0] == 0 and lag_first[1] > 0.999,
+          f"lag {lag_first[0]} samples, correlation {lag_first[1]:.5f}")
 
     # 2. move a phrase 30 ms later
     A1 = [{"source_time": 11.0, "timeline_time": 11.0}, {"source_time": 12.10, "timeline_time": 12.13},
@@ -337,8 +338,8 @@ try:
     # the bounce's own alignment is checked against an unwarped bounce after region_clear_warp below)
     must("track_set_mute", {"id": btrack, "value": True})
     lag_w = bounce_vs(W2, "bounce-warped.wav")
-    check("bounce of the warped track is the render, aligned like an unwarped bounce in the same run", lag_w[1] > 0.95 and lag_w[0] == lag_first[0],
-          f"best lag {lag_w[0]} samples (unwarped bounce {lag_first[0]}), correlation {lag_w[1]:.5f}")
+    check("bounce of the warped track is the render, sample-exact", lag_w[1] > 0.95 and lag_w[0] == 0,
+          f"best lag {lag_w[0]} samples, correlation {lag_w[1]:.5f}")
     must("track_set_mute", {"id": btrack, "value": False})
 
     # bad maps are refused and change nothing

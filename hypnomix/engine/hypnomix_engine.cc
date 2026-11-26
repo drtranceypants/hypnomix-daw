@@ -37,12 +37,16 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <getopt.h>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -418,7 +422,8 @@ print_help ()
 	     << "\"JACK/Pipewire\""
 #endif
 	     << "; tests: \"None (Dummy)\")\n"
-	     << "  -d, --device <name>         audio device (input and output)\n"
+	     << "  -d, --device <name>         audio device (input and output; CoreAudio default:\n"
+	     << "                              the system's default output, no input)\n"
 	     << "      --input-device <name>   input device only\n"
 	     << "      --output-device <name>  output device only\n"
 	     << "  -r, --rate <hz>             sample rate (new sessions; default 48000)\n"
@@ -578,11 +583,38 @@ start_backend (Options const& o, uint32_t rate)
 	}
 
 	/* enumerating also lets backends pick their default devices */
+	std::vector<AudioBackend::DeviceStatus> in_devs, out_devs;
 	if (be->use_separate_input_and_output_devices ()) {
-		(void)be->enumerate_input_devices ();
-		(void)be->enumerate_output_devices ();
+		in_devs  = be->enumerate_input_devices ();
+		out_devs = be->enumerate_output_devices ();
 	} else {
-		(void)be->enumerate_devices ();
+		in_devs = out_devs = be->enumerate_devices ();
+	}
+
+	/* A name the backend does not list would otherwise only fail later, as
+	 * "cannot set sample rate" (CoreAudio accepts any name). */
+	auto check_device = [] (std::vector<AudioBackend::DeviceStatus> const& devs, string const& name, string const& what) {
+		string avail;
+		for (auto const& d : devs) {
+			if (d.name == name) {
+				return;
+			}
+			if (avail.find (quote (d.name)) == string::npos) {
+				avail += (avail.empty () ? "" : ", ") + quote (d.name);
+			}
+		}
+		fail ("no " + what + " named " + quote (name) + " (available: " + avail + ")");
+	};
+	if (!o.device.empty ()) {
+		std::vector<AudioBackend::DeviceStatus> all = out_devs;
+		all.insert (all.end (), in_devs.begin (), in_devs.end ());
+		check_device (all, o.device, "audio device");
+	}
+	if (!o.input_device.empty ()) {
+		check_device (in_devs, o.input_device, "input device");
+	}
+	if (!o.output_device.empty ()) {
+		check_device (out_devs, o.output_device, "output device");
 	}
 
 	if (!o.device.empty ()) {
@@ -613,8 +645,55 @@ start_backend (Options const& o, uint32_t rate)
 		fail ("cannot set buffer size " + std::to_string (o.buffer));
 	}
 
-	if (engine->start () != 0) {
-		fail ("cannot start the audio engine (backend " + quote (o.backend) + ")");
+	if (be->use_separate_input_and_output_devices ()) {
+		std::cerr << "[INFO]: audio devices: input " << quote (be->input_device_name ()) << ", output " << quote (be->output_device_name ()) << std::endl;
+	} else if (!be->device_name ().empty ()) {
+		std::cerr << "[INFO]: audio device " << quote (be->device_name ()) << std::endl;
+	}
+
+	/* A device that never answers can block the backend's start for ever (CoreAudio
+	 * inside pcm_start). The CoreAudio backend gives up by itself after
+	 * HYPNOMIX_COREAUDIO_START_TIMEOUT (default 20 s); this watchdog covers any
+	 * other place a start can block: after HYPNOMIX_ENGINE_START_TIMEOUT seconds
+	 * (default 45) it prints an ERROR line and exits. Not for the Dummy backend
+	 * (tests), which has no device and may only be slow under load. */
+	double watchdog_s = 45.0;
+	if (const char* t = getenv ("HYPNOMIX_ENGINE_START_TIMEOUT")) {
+		if (atof (t) > 0) {
+			watchdog_s = atof (t);
+		}
+	}
+	struct StartWatch {
+		std::mutex              m;
+		std::condition_variable cv;
+		bool                    done = false;
+	};
+	std::shared_ptr<StartWatch> watch (new StartWatch);
+	const string                backend_name = o.backend;
+	if (backend_name.find ("Dummy") != string::npos) {
+		watch->done = true; /* no device to wait for: never time out a slow start under load */
+	}
+	std::thread ([watch, watchdog_s, backend_name] () {
+		std::unique_lock<std::mutex> lk (watch->m);
+		if (!watch->cv.wait_for (lk, std::chrono::duration<double> (watchdog_s), [watch] { return watch->done; })) {
+			char secs[32];
+			snprintf (secs, sizeof (secs), "%g", watchdog_s);
+			fail ("cannot start the audio engine (backend " + quote (backend_name) + "): the audio device did not answer within " + secs + " s");
+		}
+	}).detach ();
+
+	const int rv = engine->start ();
+	{
+		std::lock_guard<std::mutex> lk (watch->m);
+		watch->done = true;
+		watch->cv.notify_all ();
+	}
+	if (rv != 0) {
+		string why;
+		if (be->use_separate_input_and_output_devices ()) {
+			why = ", input " + quote (be->input_device_name ()) + ", output " + quote (be->output_device_name ());
+		}
+		fail ("cannot start the audio engine (backend " + quote (o.backend) + why + ")");
 	}
 }
 

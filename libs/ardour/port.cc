@@ -256,6 +256,38 @@ Port::decrement_external_connections ()
 	}
 }
 
+/* Hypnomix: the backend reports connections asynchronously (Dummy, CoreAudio:
+ * queued until the next process cycle) under the port names they had when
+ * they were made. When a port is renamed in between (a new track is created
+ * as "Audio 1", auto-connected to the master and then renamed), the
+ * incremental counting in PortManager::connect_callback cannot find the port
+ * and counted the master's input as externally connected. An externally
+ * connected input is read (and resampled) at cycle start, before the tracks
+ * feeding it have run, so everything on the master came one cycle (plus the
+ * resampler's latency) late: the 1040-sample bounce offset of new sessions.
+ * Counting from the backend's actual connections is right whatever names
+ * a late callback carries. */
+void
+Port::recount_connections ()
+{
+	if (!_port_handle) {
+		return;
+	}
+	std::vector<std::string> c;
+	port_engine.get_connections (_port_handle, c);
+	uint32_t ext = 0;
+	uint32_t in  = 0;
+	for (auto const& pn : c) {
+		if (AudioEngine::instance ()->port_is_mine (pn)) {
+			++in;
+		} else {
+			++ext;
+		}
+	}
+	_externally_connected = ext;
+	_internally_connected = in;
+}
+
 void
 Port::increment_internal_connections ()
 {
@@ -808,6 +840,9 @@ Port::set_name (std::string const & n)
 	if (r == 0) {
 		AudioEngine::instance()->port_renamed (_name, n);
 		_name = n;
+		/* Hypnomix: connection callbacks still queued under the old name
+		 * will not find this port; count what it is connected to now. */
+		recount_connections ();
 	}
 
 

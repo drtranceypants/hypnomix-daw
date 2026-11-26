@@ -325,6 +325,8 @@ class CoreAudioBackend : public AudioBackend, public PortEngineSharedImpl {
 	bool  _active_ca; /* is running, process thread */
 	bool  _active_fw; /* is running, process thread */
 	bool  _preinit;
+	bool  _pcmio_wedged; /* Hypnomix: a pcm_start () never returned (see pcm_start_with_timeout) */
+	int   pcm_start_with_timeout (uint32_t device_in, uint32_t device_out);
 	bool  _freewheeling;
 	bool  _freewheel;
 	bool  _freewheel_ack;

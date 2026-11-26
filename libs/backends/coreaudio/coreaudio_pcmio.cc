@@ -529,6 +529,8 @@ CoreAudioPCM::discover()
 	_input_devices.clear();
 	_output_devices.clear();
 	_duplex_devices.clear();
+	_default_input_name.clear ();
+	_default_output_name.clear ();
 
 	err = GetHardwarePropertyInfoWrapper (kAudioHardwarePropertyDevices, &size);
 
@@ -586,6 +588,29 @@ CoreAudioPCM::discover()
 			if (outputChannelCount > 0 && inputChannelCount > 0) {
 				_duplex_devices.insert (std::pair<size_t, std::string> (idx, dn));
 			}
+		}
+	}
+
+	/* Hypnomix: remember the system's default devices, so that the backend can
+	 * start on them rather than on whichever device happens to be listed first
+	 * (often a virtual loopback driver). */
+	for (int pass = 0; pass < 2; ++pass) {
+		const bool    input = (pass == 0);
+		AudioDeviceID def   = kAudioObjectUnknown;
+		UInt32        dsize = sizeof (AudioDeviceID);
+		if (GetHardwarePropertyWrapper (input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice, &dsize, &def) != kAudioHardwareNoError || def == kAudioObjectUnknown) {
+			continue;
+		}
+		std::map<size_t, std::string> const& list = input ? _input_devices : _output_devices;
+		for (size_t idx = 0; idx < _n_devices; ++idx) {
+			if (_device_ids[idx] != def) {
+				continue;
+			}
+			std::map<size_t, std::string>::const_iterator i = list.find (idx);
+			if (i != list.end ()) {
+				(input ? _default_input_name : _default_output_name) = i->second;
+			}
+			break;
 		}
 	}
 	pthread_mutex_unlock (&_discovery_lock);

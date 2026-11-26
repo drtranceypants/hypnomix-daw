@@ -994,24 +994,16 @@ PortManager::connect_callback (const string& a, const string& b, bool conn)
 		port_b = x->second;
 	}
 
-	if (conn) {
-		if (port_a && !port_b) {
-			port_a->increment_external_connections ();
-		} else if (port_b && !port_a) {
-			port_b->increment_external_connections ();
-		} else if (port_a && port_b) {
-			port_a->increment_internal_connections ();
-			port_a->increment_internal_connections ();
-		}
-	} else {
-		if (port_a && !port_b) {
-			port_a->decrement_external_connections ();
-		} else if (port_b && !port_a) {
-			port_b->decrement_external_connections ();
-		} else if (port_a && port_b) {
-			port_a->decrement_internal_connections ();
-			port_a->decrement_internal_connections ();
-		}
+	/* Hypnomix: count from the backend's connections instead of
+	 * incrementing by the reported names; see Port::recount_connections ().
+	 * A late callback can name a port that has since been renamed: it is
+	 * then not found here (and the other port was counted as externally
+	 * connected), or a newer port now has that name. */
+	if (port_a) {
+		port_a->recount_connections ();
+	}
+	if (port_b) {
+		port_b->recount_connections ();
 	}
 
 	if (!port_a && !port_b && Config->get_restore_hardware_connections () && !AudioEngine::instance ()->is_jack ()) {
