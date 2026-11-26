@@ -45,7 +45,8 @@ Run it from the build tree with `hypnomix/engine/engine-dev`; in the app bundle 
 `Contents/MacOS/hypnomix-engine` (a small script that sets the bundle paths and execs `Contents/lib/hypnomix-engine`).
 
 Test: `hypnomix/tests/engine_smoke.sh` (Dummy backend: create, MCP calls with curl, save, SIGTERM,
-reopen, persistence, no save unless asked, `--save-on-exit`, SIGINT, error lines).
+reopen, persistence, no save unless asked, `--save-on-exit`, SIGINT, SIGTERM while plug-in adds are
+in flight, bad numeric options, error lines).
 
 Notes:
 
@@ -56,3 +57,8 @@ Notes:
   to stderr when 4820 is taken, and is harmless otherwise.
 - The WebSockets surface (upstream code) listens on all interfaces on port 3818, not only localhost.
   Use `--no-websockets` until it is limited to 127.0.0.1 like MCP.
+- Nothing stops two engines (or the GUI and an engine) from opening the same session at once; the
+  supervisor must make sure only one process owns a session.
+- The engine does not watch its parent: if the supervisor dies without signalling it, the engine
+  keeps running. A SIGTERM that arrives while the session is still loading (before READY) kills it
+  with the default action (status 143, no STOPPED line).

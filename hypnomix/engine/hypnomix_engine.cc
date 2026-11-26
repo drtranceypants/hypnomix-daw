@@ -35,6 +35,7 @@
  *    Everything else (Ardour's log) goes to stderr.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -43,6 +44,7 @@
 #include <getopt.h>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -129,7 +131,12 @@ fail (string const& msg, int code = EXIT_FAILURE)
 		}
 	}
 	say ("ERROR " + m);
-	::exit (code);
+	/* _exit, not exit: once the backend and session exist, exit()'s static
+	 * destructors race the audio threads (SIGABRT on a destroyed mutex). */
+	std::cout.flush ();
+	std::cerr.flush ();
+	fflush (stdout);
+	::_exit (code);
 }
 
 /* Ardour's log goes to stderr, stdout stays for the protocol lines. */
@@ -163,7 +170,7 @@ protected:
 		std::cerr << prefix << str << std::endl;
 		if (chn == Transmitter::Fatal) {
 			say (string ("ERROR fatal: ") + str);
-			::exit (9);
+			::_exit (9);
 		}
 	}
 
@@ -329,6 +336,33 @@ activate_surface (string const& name, int port)
 	return cpi->active ();
 }
 
+/* Stop the MCP server (join its thread) while this thread keeps running the
+ * main loop. MCP may be blocked waiting for the main loop (a plug-in it queued
+ * there, see handle_plugin_tool_call); joining its thread from here without
+ * draining the loop would deadlock. The protocol object and its module stay
+ * loaded (see the note at the end of main). */
+static void
+stop_mcp_draining_main_loop ()
+{
+	ControlProtocolInfo* cpi = find_protocol (MCP_SURFACE_NAME);
+	if (!cpi || !cpi->protocol || !cpi->protocol->active ()) {
+		return;
+	}
+	ControlProtocol*  cp = cpi->protocol;
+	std::atomic<bool> done (false);
+	std::thread       t ([cp, &done] () {
+		cp->set_active (false);
+		done.store (true);
+	});
+	Glib::RefPtr<Glib::MainContext> ctx = Glib::MainContext::get_default ();
+	while (!done.load ()) {
+		while (ctx->iteration (false)) { }
+		Glib::usleep (5000);
+	}
+	t.join ();
+	while (ctx->iteration (false)) { }
+}
+
 static void
 deactivate_surface (string const& name)
 {
@@ -404,6 +438,20 @@ print_help ()
 	     << "  HYPNOMIX-ENGINE STOPPED\n";
 }
 
+/* strict unsigned number: the whole argument, or exit 2 */
+static long
+parse_number (const char* opt, const char* arg)
+{
+	char* end = 0;
+	errno     = 0;
+	long v    = strtol (arg, &end, 10);
+	if (errno || !end || end == arg || *end != '\0' || v < 0) {
+		print_help ();
+		fail (string ("bad number for ") + opt + ": " + quote (arg), 2);
+	}
+	return v;
+}
+
 enum {
 	OPT_INPUT_DEVICE = 1000,
 	OPT_OUTPUT_DEVICE,
@@ -453,11 +501,11 @@ parse_options (int argc, char* argv[], Options& o)
 			case 'd': o.device = optarg; break;
 			case OPT_INPUT_DEVICE: o.input_device = optarg; break;
 			case OPT_OUTPUT_DEVICE: o.output_device = optarg; break;
-			case 'r': o.rate = (uint32_t)atoi (optarg); break;
-			case 'B': o.buffer = (uint32_t)atoi (optarg); break;
+			case 'r': o.rate = (uint32_t)std::min (parse_number ("--rate", optarg), 1L << 30); break;
+			case 'B': o.buffer = (uint32_t)std::min (parse_number ("--buffer", optarg), 1L << 30); break;
 			case 'n': o.create = true; break;
 			case 't': o.tmpl = optarg; break;
-			case 'p': o.port = atoi (optarg); break;
+			case 'p': o.port = (int)std::min (parse_number ("--port", optarg), 1L << 20); break;
 			case OPT_NO_WS: o.websockets = false; break;
 			case OPT_SAVE_ON_EXIT: o.save_on_exit = true; break;
 			case 'c': o.client_name = optarg; break;
@@ -758,6 +806,10 @@ main (int argc, char* argv[])
 	}
 
 	con.drop_connections ();
+
+	/* MCP requests still in flight may be waiting on the main loop, which no
+	 * longer runs: drain it while the MCP server thread is stopped. */
+	stop_mcp_draining_main_loop ();
 
 	/* Do not deactivate the surfaces here: deactivation unloads a surface's
 	 * module, and objects it created (e.g. a plug-in added over MCP, whose

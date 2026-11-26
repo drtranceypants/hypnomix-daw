@@ -201,5 +201,26 @@ else
 	bad "SIGINT run: READY line"
 fi
 
+# --- 6. SIGTERM while plug-in adds are waiting on the main loop must not hang ------------------
+# (MCP builds plug-ins on the engine's main loop; stopping MCP must keep that loop draining)
+if start_engine race --save-on-exit "$SESSION"; then
+	aid="$(tool tracks_list | json '[x["id"] for x in t["tracks"] if x["name"]=="Smoke Audio"][0]')"
+	( while true; do tool plugin_add_by_plugin_id "{\"id\":\"$aid\",\"pluginId\":\"lv2:urn:ardour:a-comp\"}" > /dev/null & sleep 0.02; done ) &
+	HAM=$!
+	sleep 1.5
+	stop_engine race; rc=$?
+	kill $HAM 2>/dev/null; pkill -P $HAM 2>/dev/null; wait $HAM 2>/dev/null
+	check "SIGTERM during plug-in adds: exits 0, no hang (got $rc)" [ $rc -eq 0 ]
+	check "SIGTERM during plug-in adds: STOPPED line" grep -q '^HYPNOMIX-ENGINE STOPPED' "$WORK/race.out"
+else
+	bad "race run: READY line"
+fi
+
+# --- 7. bad numbers are rejected (exit 2), not read as 0 or a prefix -------------------------------
+"$ENGINE" --backend "$BACKEND" --port "${PORT}x" --no-websockets "$SESSION" > "$WORK/badnum.out" 2> /dev/null
+rc=$?
+check "--port ${PORT}x: exit 2 (got $rc)" [ $rc -eq 2 ]
+check "--port ${PORT}x: ERROR bad number" grep -q '^HYPNOMIX-ENGINE ERROR bad number for --port' "$WORK/badnum.out"
+
 echo "# $PASSES passed, $FAILS failed"
 [ $FAILS -eq 0 ]
