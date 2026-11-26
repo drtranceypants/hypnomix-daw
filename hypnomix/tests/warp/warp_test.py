@@ -30,8 +30,8 @@ TOP = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
 ap.add_argument("--port", type=int, default=4893)
-ap.add_argument("--session", default="/Users/nicholasbradfield/hypnomix-daw/test-sessions/warp/Hollow")
-ap.add_argument("--stem", default="/Users/nicholasbradfield/ai-producer/stems/Hollow/Vocals.wav")
+ap.add_argument("--session", default=os.path.expanduser("~/hypnomix-daw/test-sessions/warp/Hollow"))
+ap.add_argument("--stem", default=os.path.expanduser("~/ai-producer/stems/Hollow/Vocals.wav"))
 a = ap.parse_args()
 
 SR = 44100

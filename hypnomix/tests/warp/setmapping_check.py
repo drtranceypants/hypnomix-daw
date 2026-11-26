@@ -16,8 +16,8 @@ import numpy as np
 import soundfile as sf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STEM = sys.argv[1] if len(sys.argv) > 1 else "/Users/nicholasbradfield/ai-producer/stems/Hollow/Vocals.wav"
-WORK = sys.argv[2] if len(sys.argv) > 2 else "/Users/nicholasbradfield/hypnomix-daw/test-sessions/warp/setmapping"
+STEM = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/ai-producer/stems/Hollow/Vocals.wav")
+WORK = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/hypnomix-daw/test-sessions/warp/setmapping")
 os.makedirs(WORK, exist_ok=True)
 exe = os.path.join(WORK, "setmapping_check")
 subprocess.check_call(["c++", "-std=c++17", "-O2", os.path.join(HERE, "setmapping_check.cc"), "-I/opt/homebrew/include",

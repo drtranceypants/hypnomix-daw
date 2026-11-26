@@ -54,7 +54,7 @@ natural - region start); `source` is the original frame that plays there.
 
 The session's audio search path now includes `audiofiles/warped/` so renders are found on reload.
 
-## Why the copy splice (the "Not verified" question in LIVE_GAPS.md)
+## Why the copy stitch (the "Not verified" question in LIVE_GAPS.md)
 
 Confirmed by test, `hypnomix/tests/warp/setmapping_check.py` (the same calls as `LuaAPI::Rubberband::set_mapping`
 / `process`, Homebrew RubberBand 4.0.0, 10 s of the Hollow vocal, a phrase moved 30 ms, ratio 1):
@@ -67,7 +67,7 @@ identical, for every engine, even with an identity-only map:
 | R2 percussive (what LuaAPI gives for `percussive=false`: the flag is inverted) | 2.6e-2 | 7.6e-1 | 32.63 ms |
 | R3 finer | 1.1e-2 | 2.2e-1 (identity map: 8.2e-6) | 30.07 ms |
 
-So the original must be spliced back outside the stretched spans (done), and R3 is the engine to use (R2 lands
+So the original must be stitched back outside the stretched spans (done), and R3 is the engine to use (R2 lands
 2.5-3 ms late). Also found: `LuaAPI::Rubberband::retrieve` stops when `available()` returns 0; with R2 that
 drops the tail (437165 of 441000 samples here). The warp render drains until `available()` returns -1.
 

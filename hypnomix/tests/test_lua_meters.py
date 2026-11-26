@@ -17,7 +17,7 @@ import numpy as np
 from scipy.signal import lfilter
 
 TREE = Path(os.environ.get("HM_TREE", Path(__file__).resolve().parents[2]))
-BUNDLE = Path(os.environ.get("HM_BUNDLE", "/Users/nicholasbradfield/hypnomix-daw/dist/Hypnomix.app/Contents"))
+BUNDLE = Path(os.environ.get("HM_BUNDLE", "~/hypnomix-daw/dist/Hypnomix.app/Contents")).expanduser()
 SR = 48000
 AMP = np.float32(0.12589)                      # the Dummy backend's -18 dBFS sines
 

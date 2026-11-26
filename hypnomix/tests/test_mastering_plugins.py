@@ -18,7 +18,7 @@ from scipy.signal import lfilter, resample_poly, butter, sosfilt
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lv2host  # noqa: E402
 
-HYPNOMIX = Path(os.environ.get("HM_HYPNOMIX", "/Users/nicholasbradfield/hypnomix"))
+HYPNOMIX = Path(os.environ.get("HM_HYPNOMIX", "~/hypnomix")).expanduser()
 if (HYPNOMIX / "hypnomix" / "core" / "dsp.py").exists():
     sys.path.insert(0, str(HYPNOMIX))
 try:
@@ -26,8 +26,8 @@ try:
 except Exception:  # pragma: no cover
     dsp = None
 
-STEMS = Path("/Users/nicholasbradfield/ai-producer/stems/Hollow")
-MASTER = Path("/Users/nicholasbradfield/Desktop/Hollow (remix final).wav")
+STEMS = Path("~/ai-producer/stems/Hollow").expanduser()
+MASTER = Path("~/Desktop/Hollow (remix final).wav").expanduser()
 
 
 def db(x):

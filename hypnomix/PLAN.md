@@ -68,3 +68,6 @@ the same updater and the same virus-scanned release process. The full download c
 - Warp: `warp_test.py` "bounce after clear is the original" failed once under load (correlation 0.33, lag 0) and
   passed 47/47 twice when run alone. Likely an export started right after `region_clear_warp` reading stale disk
   buffers: make the export wait for the butler to refill (or re-locate) after a playlist change.
+- Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
+  history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
+  `banned_in`); upstream Ardour lines are left as they are.

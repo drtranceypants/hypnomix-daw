@@ -2,7 +2,7 @@
 
 Research only (2026-11-26). Nothing here is built yet. Evidence comes from reading code, not memory:
 
-- **How the user works**: the hypnomix toolkit (`/Users/nicholasbradfield/hypnomix`, origin/main `fdf669e`):
+- **How the user works**: the hypnomix toolkit (`~/hypnomix`, origin/main `fdf669e`):
   `AGENTS.md`, `docs/LIVE.md`, `docs/ALIGN.md`, `docs/TEMPO.md`, `docs/LESSONS.md`, `docs/WORKFLOW.md`, the
   `hypnomix/session/*` and `hypnomix/engineer/*` docstrings, plus the user's standing rules (native comps, gentle
   tuning, stack alignment by warp markers, smooth automation, always group, human feel).
@@ -49,7 +49,7 @@ P1 = they use it on every song, P2 = they use it sometimes, P3 = nice to have.
 The order follows what blocks this user from moving a song off Live, then what they touch on every song.
 Every step lands with its MCP tools (`libs/surfaces/mcp_http`, documented in `tools_json.inc` and `README.md`),
 its hypnomix reader/writer, and a test on a copy of the Hollow stems session under
-`/Users/nicholasbradfield/hypnomix-daw/test-sessions/`.
+`~/hypnomix-daw/test-sessions/`.
 
 1. **Merge the Ardour writer and add the missing basic MCP tools** (#4, #5, #13, S-M). Merge hypnomix
    `review/ardour-write` (347a01c). Add MCP `region_set_envelope`, `region_set_fades`, `automation_list/get/write`
@@ -88,7 +88,7 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 
 This is a reading of code and docs. Nothing above was built or run. Two claims to confirm by test before
 building on them: that `LuaAPI::Rubberband::set_mapping` keeps unmoved spans close enough to bit-identical
-(it re-synthesises the whole region, so step 2 must splice the original back outside moved spans, as `tune`
+(it re-synthesises the whole region, so step 2 must stitch the original back outside moved spans, as `tune`
 does), and that a-comp's sidechain port is reachable through `PluginInsert`'s sidechain pins for every plug-in
 format the user's free plug-ins come in.
 

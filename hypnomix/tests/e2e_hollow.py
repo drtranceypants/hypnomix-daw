@@ -54,8 +54,8 @@ class MCP:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stems", default="/Users/nicholasbradfield/ai-producer/stems/Hollow")
-    ap.add_argument("--out", default="/Users/nicholasbradfield/hypnomix-daw/test-sessions/e2e")
+    ap.add_argument("--stems", default=os.path.expanduser("~/ai-producer/stems/Hollow"))
+    ap.add_argument("--out", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e"))
     ap.add_argument("--backend", default="None (Dummy)")
     ap.add_argument("--port", type=int, default=4911)
     ap.add_argument("--engine", default=str(TOP / "hypnomix" / "engine" / "engine-dev"))

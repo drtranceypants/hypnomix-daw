@@ -160,6 +160,6 @@ backend (sine inputs) and checks the readings against a numpy port of the hypnom
 rebuild, Match target, Bass Mono and the true peak, and reports the CPU:
 
 ```
-/Users/nicholasbradfield/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py              # dist bundle's interpreter
-HM_LUA=build /Users/nicholasbradfield/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py # this tree's build
+~/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py              # dist bundle's interpreter
+HM_LUA=build ~/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py # this tree's build
 ```

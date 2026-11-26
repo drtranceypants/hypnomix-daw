@@ -4,7 +4,7 @@
 # Prints one summary line per suite and exits with the number of failed suites.
 cd "$(dirname "$0")/../.." || exit 1
 TOP=$(pwd)
-PY=${PY:-/Users/nicholasbradfield/hypnomix/.venv/bin/python}
+PY=${PY:-$HOME/hypnomix/.venv/bin/python}
 SCR=${1:-$(mktemp -d)}
 mkdir -p "$SCR"
 fails=0
@@ -34,7 +34,7 @@ mcp_tools () {
 	hypnomix/engine/engine-dev --new --backend "None (Dummy)" --port 4925 --no-websockets --parent-pid $$ "$s" Smoke > "$SCR/mcp-engine.out" 2>&1 &
 	local pid=$!
 	for _ in $(seq 1 120); do grep -q "HYPNOMIX-ENGINE READY" "$SCR/mcp-engine.out" && break; sleep 0.5; done
-	MCP_URL=http://127.0.0.1:4925/mcp bash hypnomix/tests/mcp_tools_smoke.sh /Users/nicholasbradfield/ai-producer/stems/Hollow "$SCR/mcp-out"
+	MCP_URL=http://127.0.0.1:4925/mcp bash hypnomix/tests/mcp_tools_smoke.sh $HOME/ai-producer/stems/Hollow "$SCR/mcp-out"
 	local rc=$?
 	kill $pid 2>/dev/null; wait $pid 2>/dev/null
 	return $rc
