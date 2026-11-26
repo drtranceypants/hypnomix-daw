@@ -18,6 +18,9 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `http://127.0.0.1:4820/mcp`) lets Claude or the app's Assistant drive transport, tracks, regions, plug-ins,
   sends and markers.
 
+- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
+  hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
