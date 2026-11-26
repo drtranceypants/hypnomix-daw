@@ -106,7 +106,7 @@ the same updater and the same virus-scanned release process. The full download c
   (3/4 of a cycle on physical outputs) once the master is connected after the import, while the session's
   first latency pass ran before. Reproduce: `test-sessions/engine-fork/lagprobe.py DIR PORT a b` (prints each
   bounce's lag; always -1040 in a fresh session), and `test-sessions/engine-fork/loadloop.sh RUNS PARALLEL HOGS
-  LABEL` (warp_test under CPU hogs; logs in `test-sessions/engine-fork/LABEL/`, earlier runs: load1-6, final1-4).
+  LABEL` (warp_test under CPU hogs; logs in `test-sessions/engine-fork/LABEL/`; kept: proof10, final4).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
