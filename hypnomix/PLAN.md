@@ -117,6 +117,12 @@ the same updater and the same virus-scanned release process. The full download c
   45 s), so a device that does not answer ends in `HYPNOMIX-ENGINE ERROR cannot start the audio engine ...`.
   The app's workaround (passing `--output-device` and `--input-device None`) is no longer needed, though
   harmless. A stale notification of the engine's own rate change no longer halts it.
+  Checked 2026-11-26: a device name the backend does not list now fails at once (`no output device named
+  ... (available: ...)`) instead of later as "cannot set sample rate"; `engine_smoke.sh` checks it.
+- Fixed (2026-11-26): `connect_callback` (now reading the ports' backend connection sets for
+  `Port::recount_connections`) ran in the process thread outside the process lock, while those sets change
+  under it (`BackendPort::store_connection`). `process_connection_queue_locked` now try-locks the process
+  lock and leaves the queue for the next cycle when it is held.
 - Not fixed: on CoreAudio, when another program holds the device at a different rate (this Mac's speakers
   went back to 48 kHz after the engine set 44.1 kHz for a 44.1 kHz session), the engine halts with "Sample Rate
   Changed" (or refuses the session: "sample rate does not match"), as Ardour does. Seen in about 1 run in 3 when

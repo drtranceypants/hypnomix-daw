@@ -107,6 +107,12 @@ check "missing session without --new exits non-zero" [ $rc -ne 0 ]
 check "missing session prints HYPNOMIX-ENGINE ERROR" grep -q '^HYPNOMIX-ENGINE ERROR session not found' "$WORK/missing.out"
 check "missing session creates nothing" [ ! -e "$WORK/Missing" ]
 
+# a device the backend does not list: a clear ERROR line naming it (not "cannot set sample rate")
+"$ENGINE" --backend "$BACKEND" --port "$PORT" --no-websockets --device "No Such Device" --new "$WORK/NoDev" > "$WORK/nodev.out" 2> "$WORK/nodev.err"
+rc=$?
+check "unknown --device exits non-zero" [ $rc -ne 0 ]
+check "unknown --device prints ERROR no audio device named ..." grep -q '^HYPNOMIX-ENGINE ERROR no audio device named "No Such Device" (available: ' "$WORK/nodev.out"
+
 # --- 2. create a new session -------------------------------------------------------
 if start_engine new --new "$SESSION"; then ok "new session: READY line"; else
 	bad "new session: READY line"; cat "$WORK/new.out" "$WORK/new.err" | tail -40; exit 1; fi

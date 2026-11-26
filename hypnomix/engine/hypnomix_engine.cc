@@ -583,11 +583,38 @@ start_backend (Options const& o, uint32_t rate)
 	}
 
 	/* enumerating also lets backends pick their default devices */
+	std::vector<AudioBackend::DeviceStatus> in_devs, out_devs;
 	if (be->use_separate_input_and_output_devices ()) {
-		(void)be->enumerate_input_devices ();
-		(void)be->enumerate_output_devices ();
+		in_devs  = be->enumerate_input_devices ();
+		out_devs = be->enumerate_output_devices ();
 	} else {
-		(void)be->enumerate_devices ();
+		in_devs = out_devs = be->enumerate_devices ();
+	}
+
+	/* A name the backend does not list would otherwise only fail later, as
+	 * "cannot set sample rate" (CoreAudio accepts any name). */
+	auto check_device = [] (std::vector<AudioBackend::DeviceStatus> const& devs, string const& name, string const& what) {
+		string avail;
+		for (auto const& d : devs) {
+			if (d.name == name) {
+				return;
+			}
+			if (avail.find (quote (d.name)) == string::npos) {
+				avail += (avail.empty () ? "" : ", ") + quote (d.name);
+			}
+		}
+		fail ("no " + what + " named " + quote (name) + " (available: " + avail + ")");
+	};
+	if (!o.device.empty ()) {
+		std::vector<AudioBackend::DeviceStatus> all = out_devs;
+		all.insert (all.end (), in_devs.begin (), in_devs.end ());
+		check_device (all, o.device, "audio device");
+	}
+	if (!o.input_device.empty ()) {
+		check_device (in_devs, o.input_device, "input device");
+	}
+	if (!o.output_device.empty ()) {
+		check_device (out_devs, o.output_device, "output device");
 	}
 
 	if (!o.device.empty ()) {

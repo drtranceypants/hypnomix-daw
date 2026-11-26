@@ -29,7 +29,8 @@ What it does:
   the start cleanly with `HYPNOMIX-ENGINE ERROR cannot start the audio engine ...` instead of hanging:
   CoreAudio gives up after `HYPNOMIX_COREAUDIO_START_TIMEOUT` seconds (default 20), and the engine itself
   after `HYPNOMIX_ENGINE_START_TIMEOUT` (default 45) wherever else a start blocks.
-  (`HYPNOMIX_COREAUDIO_SIMULATE_HANG=1` makes the CoreAudio start block, for tests.);
+  (`HYPNOMIX_COREAUDIO_SIMULATE_HANG=1` makes the CoreAudio start block, for tests.) A device name the
+  backend does not list fails at once with `HYPNOMIX-ENGINE ERROR no output device named ... (available: ...)`;
 - (re)starts the MCP HTTP surface on `--port`, and the WebSockets surface, whatever the user's
   config or the session's saved surface state said; other surfaces follow the user's config as in the GUI;
 - runs a main-thread event loop, so surfaces can queue work on it (MCP builds plug-ins there on macOS);
