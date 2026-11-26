@@ -63,6 +63,7 @@
 #include "pbd/transmitter.h"
 #include "pbd/xml++.h"
 
+#include "ardour/audiofilesource.h"
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
 #include "ardour/audio_backend.h"
@@ -686,6 +687,11 @@ main (int argc, char* argv[])
 	if (!ARDOUR::init (o.hw_opt, localedir)) {
 		fail ("Ardour failed to initialize");
 	}
+
+	/* the GUI turns these on at startup (ardour_ui.cc); without them no peak file is ever built, and every
+	 * waveform a client asks for (region_get_peaks) comes back as silence */
+	ARDOUR::AudioFileSource::set_build_peakfiles (true);
+	ARDOUR::AudioFileSource::set_build_missing_peakfiles (true);
 
 	engine_log.listen_to (warning);
 	engine_log.listen_to (error);

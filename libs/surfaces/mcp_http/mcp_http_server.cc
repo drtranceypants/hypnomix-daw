@@ -3548,6 +3548,15 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 	   << ",\"includesRegionGain\":true,\"includesFadesAndEnvelope\":false"
 	   << ",\"channels\":[";
 
+	/* while a peak file is still being built, read_peaks () returns zeros, not an error: a fresh import would
+	 * draw as silence. Say "not ready" instead, so clients retry. */
+	for (uint32_t c = c0; c < c1; ++c) {
+		std::shared_ptr<ARDOUR::AudioSource> src = ar->audio_source (c);
+		if (src && !src->peaks_built ()) {
+			return jsonrpc_error (id, -32002, "Peaks are not ready for this region yet (the peak file is still being built); try again shortly");
+		}
+	}
+
 	char num[48];
 	for (uint32_t c = c0; c < c1; ++c) {
 		std::fill (buf.begin (), buf.end (), ARDOUR::PeakData ());

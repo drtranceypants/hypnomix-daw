@@ -1,0 +1,48 @@
+#!/bin/bash
+# Every Hypnomix fork test, on the build in this tree. Each test gets its own port and scratch folder.
+#   hypnomix/tests/run_all.sh [SCRATCH_DIR]
+# Prints one summary line per suite and exits with the number of failed suites.
+cd "$(dirname "$0")/../.." || exit 1
+TOP=$(pwd)
+PY=${PY:-/Users/nicholasbradfield/hypnomix/.venv/bin/python}
+SCR=${1:-$(mktemp -d)}
+mkdir -p "$SCR"
+fails=0
+summary=()
+
+run () {   # name, command...
+	local name=$1; shift
+	local log="$SCR/$name.log"
+	echo "== $name"
+	if "$@" > "$log" 2>&1; then
+		summary+=("PASS $name")
+	else
+		summary+=("FAIL $name (see $log)")
+		fails=$((fails + 1))
+	fi
+	tail -3 "$log" | sed 's/^/   /'
+}
+
+run engine_smoke env PORT=4921 TMPDIR="$SCR/smoke" bash -c 'mkdir -p "$TMPDIR" && bash hypnomix/tests/engine_smoke.sh'
+run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
+run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
+run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
+
+# MCP tools smoke: needs a running engine on a throwaway session
+mcp_tools () {
+	local s="$SCR/mcp"; rm -rf "$s"; mkdir -p "$SCR/mcp-out"
+	hypnomix/engine/engine-dev --new --backend "None (Dummy)" --port 4925 --no-websockets --parent-pid $$ "$s" Smoke > "$SCR/mcp-engine.out" 2>&1 &
+	local pid=$!
+	for _ in $(seq 1 120); do grep -q "HYPNOMIX-ENGINE READY" "$SCR/mcp-engine.out" && break; sleep 0.5; done
+	MCP_URL=http://127.0.0.1:4925/mcp bash hypnomix/tests/mcp_tools_smoke.sh /Users/nicholasbradfield/ai-producer/stems/Hollow "$SCR/mcp-out"
+	local rc=$?
+	kill $pid 2>/dev/null; wait $pid 2>/dev/null
+	return $rc
+}
+run mcp_tools mcp_tools
+run e2e_hollow "$PY" hypnomix/tests/e2e_hollow.py --port 4927 --out "$SCR/e2e" --no-scan
+
+echo
+printf '%s\n' "${summary[@]}"
+echo "# $fails failed suite(s); logs in $SCR"
+exit $fails

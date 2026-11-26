@@ -112,7 +112,15 @@ def main():
             regions += rr.get("regions", [])
         check("one region per stem", len(regions) >= len(stems), str(len(regions)))
 
-        pk = m.call("region_get_peaks", {"region_id": str(regions[0].get("regionId") or regions[0].get("id")), "width_px": 800})
+        rid = str(regions[0].get("regionId") or regions[0].get("id"))
+        for _ in range(60):                         # -32002 while the peak file is still being built
+            try:
+                pk = m.call("region_get_peaks", {"region_id": rid, "width_px": 800})
+                break
+            except RuntimeError as e:
+                if "-32002" not in str(e):
+                    raise
+                time.sleep(0.5)
         flat = json.dumps(pk)
         nums = [float(x) for x in re.findall(r"-?\d+\.\d+(?:e-?\d+)?", flat)[:4000]]
         check("waveform peaks: 800 columns with signal", len(nums) > 800 and max(abs(x) for x in nums) > 0.01,
