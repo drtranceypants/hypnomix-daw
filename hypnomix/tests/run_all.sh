@@ -36,6 +36,7 @@ else
 	summary+=("SKIP groups (no session at $GSRC: set GROUPS_SOURCE to a session with Bass and Drums tracks)")
 fi
 run meters "$PY" hypnomix/tests/meters_test.py --engine hypnomix/engine/engine-dev --port 4935 --scratch "$SCR/meters"
+run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Hollow"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
