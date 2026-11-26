@@ -77,6 +77,11 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 8. **Meter surface and song card** (#16, M). A small WebSocket surface streaming per-route LUFS/peak/bands/
    correlation at 10 Hz with the song position (replaces HypnomixProbe/HypnomixMain), song card in session
    extra XML, and MCP `session_export` / `track_bounce` (#22) for review before export.
+   **Built (branch `meters`, 2026-11-26)**: the stream is a WebSocket inside the mcp_http surface on its own
+   loopback port and thread (`libs/surfaces/mcp_http/hx_meters.cc`, MCP `meters_stream_info`), 20 Hz, fed by a
+   copy-only tap on every route's PeakMeter (`libs/ardour/hx_meter_tap.cc`) and measured off the audio thread with
+   the Probe's core; plus MCP `track_bounce`, `session_get_card` / `session_set_card`. Test:
+   `hypnomix/tests/meters_test.py`. The app side (relay, DAW view) is hypnomix branch `daw-meters`.
 9. **Warp maps, phase B + tempo following** (#1, #2, #15, L). Real-time RubberBand in `AudioRegion::read_at`
    for warped regions (drop the rendered cache), "follows tempo" regions, MCP `tempo_get_map`/`tempo_set_points`;
    `breathe` and `tempomap --follow` write Ardour tempo maps.

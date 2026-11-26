@@ -3779,7 +3779,7 @@ R"mcp(
     {
       "name": "meters_get",
       "title": "Meters",
-      "description": "Per-route meter levels at each route's meter point (post-fader by default) plus master, in dBFS (null = silence). peakDb falls off like the mixer meters; maxPeakDb holds the highest peak. rmsDb is given when the route's meter type computes RMS (K-meter / RMS+Peak); ensure_rms:true switches routes to the RMS+Peak meter type so it does. Live LUFS is not available (loudness is null). Cheap: fine to poll at 10-20 Hz.",
+      "description": "Per-route meter levels at each route's meter point (post-fader by default) plus master, in dBFS (null = silence). peakDb falls off like the mixer meters; maxPeakDb holds the highest peak. rmsDb is given when the route's meter type computes RMS (K-meter / RMS+Peak); ensure_rms:true switches routes to the RMS+Peak meter type so it does. No loudness here (loudness is null): live LUFS, true peak, correlation and bands are on the meter stream (meters_stream_info). Cheap: fine to poll at 10-20 Hz.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4262,6 +4262,267 @@ R"mcp(
           }
         },
         "additionalProperties": true
+      }
+    },
+    {
+      "name": "meters_stream_info",
+      "title": "Meter Stream",
+      "description": "Where the live meter stream is: a WebSocket on its own loopback port, ws://127.0.0.1:PORT/meters?token=TOKEN (the token is only given here; Origin must be absent or loopback). About 20 frames a second: per-route peak / RMS / momentary, short-term and integrated LUFS / estimated true peak / correlation / 8 band levels, the master's the same, the playhead sample and rolling state, and the Hypnomix Probe / Main readings. Measured off the audio thread (cpuPercent is the analysis thread's cost).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "running",
+          "url",
+          "rateHz"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rateHz": {
+            "type": "number"
+          },
+          "blockMs": {
+            "type": "number"
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "clients": {
+            "type": "integer"
+          },
+          "routesMeasured": {
+            "type": "integer"
+          },
+          "droppedFrames": {
+            "type": "integer"
+          },
+          "cpuPercent": {
+            "type": "number"
+          },
+          "tickMs": {
+            "type": "number"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "track_bounce",
+      "title": "Bounce One Track",
+      "description": "Bounce one track or bus through its own chain (its output: after its plug-ins, fader and pan; not its sends, not the master) to a WAV, for review A/Bs. Offline, like session_export_mix, and shares its job list: poll export_status, or give wait_ms. A muted track bounces silent (the reply says muted). Range: start_samples/end_samples, or the session range.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "track_id",
+          "path"
+        ],
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (tracks_list)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path ending in .wav; the folder must exist"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_samples": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ]
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "Block until the bounce ends or this many ms pass"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state",
+          "path",
+          "trackId"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "analysis": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_get_card",
+      "title": "Get Song Card",
+      "description": "The song card kept in the session file (the session's extra XML): key, tempo, notes, genre, target LUFS, ceiling dBTP, and when it was last set. card is null when the session has none.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "card"
+        ],
+        "properties": {
+          "card": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "session_set_card",
+      "title": "Set Song Card",
+      "description": "Set fields of the song card (kept in the session file when it is saved: session_save). Fields left out keep their value; a field given as null is removed; clear:true starts from an empty card. tempo is the card's note of the song's tempo, not the session tempo map.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 40,
+            "description": "e.g. \"A minor\""
+          },
+          "tempo": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 20,
+            "maximum": 999
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20000
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 80
+          },
+          "target_lufs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -40,
+            "maximum": 0
+          },
+          "ceiling_dbtp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -12,
+            "maximum": 0
+          },
+          "clear": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "card"
+        ],
+        "properties": {
+          "card": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "dirty": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       }
     }
   ]

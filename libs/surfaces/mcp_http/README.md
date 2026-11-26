@@ -51,6 +51,7 @@ The server applies port changes immediately after committing the setting.
 - `session/import_audio` (Hypnomix)
 - `session/export_mix`, `export/status` (Hypnomix)
 - `session/list_snapshots` (Hypnomix)
+- `session/get_card`, `session/set_card` (Hypnomix: the song card)
 
 ## Transport
 - `transport/get_state`
@@ -82,6 +83,8 @@ The server applies port changes immediately after committing the setting.
 - `track/set_rec_safe`
 - `track/set_color`, `track/reorder`, `track/remove` (Hypnomix)
 - `meters/get` (Hypnomix)
+- `meters/stream_info` (Hypnomix: the meter stream's WebSocket)
+- `track/bounce` (Hypnomix)
 
 ## Sends and Routing
 - `track/add_send`
@@ -170,8 +173,8 @@ Notes:
   range: the session range. Default format: 24-bit WAV at the session rate (16-bit is shaped-dithered, 32 = float).
 - **Meters** are cheap (no allocation beyond the JSON) and fine at 10-20 Hz. RMS needs a K-meter or "RMS + Peak"
   meter type on the route; `ensure_rms:true` switches routes that lack it to RMS + Peak (visible in the GTK mixer).
-  Live momentary/short-term LUFS is not available (the engine has no live loudness meter): `loudness` is `null`;
-  use the export analysis for loudness.
+  `meters_get` has no loudness (`loudness` is `null`): live momentary / short-term / integrated LUFS, true peak,
+  correlation and bands come from the meter stream (`meters_stream_info`), and a bounce's from the export analysis.
 - **Snapshots.** `session_open_snapshot` is not provided: opening another snapshot closes and reloads the session,
   which destroys this server (it belongs to the session) in the middle of the request. It returns an error saying
   so. Switch snapshots from the app, or relaunch with the `.ardour` file.
@@ -189,6 +192,49 @@ Notes:
   (`<WarpMap original-sources="..."><Anchor natural="..." source="..."/>`, both in original-source frames), so
   it survives save/load, undo, moves, trims, splits and copies. Test: `hypnomix/tests/warp/warp_test.py`.
 - Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
+
+## Hypnomix: the meter stream, track bounce and the song card
+
+| tool | what it does | undo |
+|---|---|---|
+| `meters_stream_info {}` | where the meter stream is: `url` (`ws://127.0.0.1:PORT/meters?token=T`), `port`, `token`, `rateHz`, and its cost (`cpuPercent` of one core, `tickMs` per frame, `routesMeasured`, `droppedFrames`, `clients`) | read only |
+| `track_bounce {track_id, path, start_samples?, end_samples?, bit_depth?, wait_ms?}` | one track or bus through its own chain to a WAV: its output ports (after its plug-ins, fader and pan; not its sends, not the master), like the export dialog's stem export with processing. Offline, shares `export_status` and the one-export-at-a-time rule with `session_export_mix`; the reply adds `trackId`, `trackName`, `muted` (a muted track bounces silent), and the export analysis (`integratedLufs` is `null` for a range of only a few seconds, as with `session_export_mix`). Default range: the session range | n/a |
+| `session_get_card {}` | the song card: `{card: {key?, tempo?, notes?, genre?, targetLufs?, ceilingDbtp?, updated} \| null}` | read only |
+| `session_set_card {key?, tempo?, notes?, genre?, target_lufs?, ceiling_dbtp?, clear?}` | sets card fields (left out: kept; `null`: removed; `clear:true`: start empty). Kept in the session file's extra XML (`<Extra><HypnomixCard key=".." tempo=".." ...><Notes>..</Notes></HypnomixCard>`) when the session is saved (`session_save`); marks the session dirty. `tempo` is the card's note, not the tempo map | no |
+
+These four take only the arguments their schemas name (snake_case, or the camelCase spelling): anything else is
+refused with `-32602`, as are out-of-range values (tempo 20-999, target LUFS -40..0, ceiling -12..0 dBTP, key 40
+and notes 20000 characters).
+
+**The meter stream** (`hx_meters.cc`). A WebSocket on its own loopback port and thread, so a slow MCP call never
+holds it up; the port is free-chosen at start (`HYPNOMIX_METERS_PORT` fixes it; `HYPNOMIX_METERS=off` turns the
+stream off). Connect to `/meters?token=T` with the token from `meters_stream_info`; it is refused with a wrong
+token, a browser `Origin` that is not loopback (like MCP), or any other path, and plain HTTP on that port is a 404.
+The token is never sent anywhere but in the MCP reply, so a web page cannot learn it (MCP refuses other origins); the
+hypnomix app relays the stream to its page on its own origin with its own page token.
+
+- **Cost on the audio thread**: a copy. Each route's PeakMeter hands its buffers to an `ARDOUR::HxMeterTap`
+  (`libs/ardour/hx_meter_tap.cc`): a lookup in a small lock-free table and two lock-free ring buffers (first two
+  channels; mono is written to both). No locks, no allocation; with no stream it is one atomic load per meter. A full
+  ring (the analysis fell behind by ~2.7 s) drops the period and counts it (`droppedFrames`).
+- **Measuring** happens on the stream's analysis thread, in 50 ms blocks, with the Hypnomix Probe's own core
+  (`ARDOUR::DSP::HypnomixMeter`: BS.1770 K-weighting, sample peak, RMS, L*R, an estimated true peak from three
+  fractional-delay phases, 8 bands of the mid split at 60 120 250 500 2k 4k 8k Hz).
+- **Messages** (JSON text). `hello` first (`rateHz`, `blockMs`, the windows, `bandNames`, `bandEdgesHz`), then a
+  `layout` whenever routes or devices change (each route's `id`, `name`, `master`, `order`, `meterPoint`, and its
+  Hypnomix devices with their reading outputs: `{pluginIndex, name, outputs:[{index, label, lower, upper}]}`; the
+  Probe's raw sums are left out), then `meters` frames at 20 Hz:
+  `{seq, timeMs, sample, rolling, speed, exporting, sampleRate, master:{...}, routes:[{...}], stats:{dropped, cpuPercent}}`
+  where each route is `{id, name, channels, peakDb:[l,r]` (since the last frame)`, rmsDb:[l,r]` (300 ms)`,
+  momentaryLufs` (400 ms)`, shortTermLufs` (3 s)`, integratedLufs` (gated, since the transport last started)`,
+  truePeakDb, maxTruePeakDb, correlation` (400 ms; `null` in silence)`, bandsDb:[8]` (400 ms)`, devices?}`, values
+  in dB with two decimals, `null` for silence. `devices` carries a Hypnomix device's output values by parameter index
+  (`{pluginIndex, name, values:{"12": -14.2, ...}}`, the same index as `plugin_get_description`) when they changed,
+  and once a second regardless. Values are at the route's meter point (post-fader by default), not pre-fader like the
+  Probe. A route whose meter does not run (inactive) reads silence.
+- **Commands** from a client: `{"rate": N}` (1-20 frames a second for that client) and `{"reset": true}` (integrated
+  loudness and max true peak start again). A client that cannot keep up misses frames; it never delays the others.
+- Test: `hypnomix/tests/meters_test.py` (known tones, rates, playhead, Probe readings, refusals, CPU, bounce, card).
 
 ## Bulk MIDI JSON Notes
 
