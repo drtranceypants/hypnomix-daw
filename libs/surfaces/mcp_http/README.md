@@ -210,6 +210,25 @@ Test: `hypnomix/tests/takes/takes_test.py` (three takes of the Hollow vocal stem
 regions and a bounce checked exactly, crossfades where asked, undo/redo, refusals, save and reopen with empty takes on two tracks; `--copy SESSION`
 for a real session, `--record` for a recording pass on the Dummy backend).
 
+### Sidechains and group tracks (Hypnomix)
+
+A separate block in `mcp_http_server.cc` (`dispatch_hx_groups_tool_call`). Every change runs on the UI event
+loop. None of it is in Ardour's undo history (routing, processors and route groups never are): each reply says
+`undoable:false`, and the opposite call puts it back.
+
+| tool | what it does | undo |
+|---|---|---|
+| `plugin_set_sidechain {track_id, plugin_index, source_track_id \| "none" \| null, tap?, set_switch?}` | keys a plug-in from another track: a sidechain send on the source (`tap` `pre_fader`, the default: after its plug-ins, before its fader, like Live's "Post FX"; or `post_fader`), connected to the plug-in's sidechain input (added if the plug-in has sidechain pins but no input yet). What fed it before is removed once the new feed is in place (`previousSources` in the reply; a refused call leaves it as it was). Source channels map onto key ports wrapping both ways (stereo into a mono key is summed). A plug-in switch labelled "Sidechain" (ACE Compressor/Expander) is switched on with a source, off with none (`set_switch:false` leaves it). Refuses feedback (the plug-in's track already feeding the source, traced through the routing as it is now), the track itself, the master | no: call again with the previous source |
+| `plugin_get_sidechain {track_id?, plugin_index?}` | `sidechains:[{trackId, pluginIndex, pluginName, canSidechain, sidechainPins, hasSidechainInput, sidechainPorts, switch:{parameterIndex,label,on} \| null, sources:[{trackId, name, kind:"send"\|"direct", tap, sendName?, sendDb?}]}]` for one plug-in, one track, or every plug-in in the session that can take a key | read only |
+| `group_create {name, track_ids, gain?, relative?, mute?, solo?, color?}` | a group track: a route group plus its subgroup bus, made together. The members' outputs go to the bus (named like the group, output to the master); the bus moves right above its members and they move together under it. The bus fader is the group fader; members share gain / mute / solo only when asked (default: nothing shared, like Live). Same output channel count needed; a track already in a group is refused | no: `group_delete` |
+| `group_add {group_id, track_ids}` / `group_remove {group_id, track_ids, confirm?}` | join the group (routed to the bus, moved under it) / leave it (routed to the master again when it was routed to the bus; a plain route group's members keep their routing). Emptying a group removes it and its bus (`confirm:true` when the bus has plug-ins or sends) | no: the opposite call |
+| `group_delete {group_id, confirm?}` | ungroup: members routed to the bus go to the master (others keep their routing), bus and route group removed (`confirm:true` when the bus has plug-ins or sends) | **no** |
+| `group_set {group_id, name?, gain?, relative?, mute?, solo?, active?, folded?, color?}` | rename (group and bus), what is shared, on/off, fold (`folded` = the route group's hidden flag: Ardour hides the members' lanes), colour | no |
+| `group_list {}` | `groups:[{groupId, name, busId \| null, busName, shares:{gain, relative, mute, solo, recenable, select, color}, active, folded, color, members:[{trackId, name, routedToBus}]}]` | read only |
+
+Test: `hypnomix/tests/groups_test.py` (Dummy backend, a copy of a session; ACE Compressor on one track keyed
+from another: its gain-reduction output port reads 0 dB while the key is silent and goes down while it plays).
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:

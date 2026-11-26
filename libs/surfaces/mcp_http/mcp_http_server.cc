@@ -101,6 +101,12 @@
 #include "ardour/region_factory.h"
 #include "ardour/region_warp.h"
 #include "ardour/route.h"
+#include "ardour/route_group.h"
+#include "ardour/audio_port.h"
+#include "ardour/port_set.h"
+#include "ardour/send.h"
+#include "ardour/bundle.h"
+#include "ardour/io.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
 #include "ardour/session_event.h"
@@ -271,7 +277,8 @@ canonical_tool_name (std::string tool_name)
 		"midi_region",
 		"midi_note",
 		"meters",
-		"export"
+		"export",
+		"group" /* Hypnomix: group_create etc. */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -5097,6 +5104,980 @@ dispatch_hypnomix_takes_tool_call (ARDOUR::Session& session, PBD::EventLoop* loo
 }
 
 /* ==== end of Hypnomix takes and comping ==== */
+
+/* ========================================================================
+ * Hypnomix: sidechains and group tracks (LIVE_GAPS.md step 7)
+ *
+ *   plugin/set_sidechain  feed a plug-in's sidechain input from another track (a pre- or post-fader send
+ *                         marked as a sidechain send, the way the GTK pin dialog makes one), or from nothing
+ *   plugin/get_sidechain  read the feeds back: one plug-in, one track's plug-ins, or every sidechain in the session
+ *   group/create          a "group track" as Live has it: a RouteGroup plus its subgroup bus, made together;
+ *                         the members' outputs go to the bus, gain / mute / solo shared only as asked
+ *   group/add, group/remove, group/delete, group/set, group/list
+ *
+ * None of this is in Ardour's undo history (routing, route groups and processors are not): every reply
+ * says undoable:false and how to put it back (the opposite call). Everything runs on the UI event loop.
+ * ======================================================================== */
+
+static std::string
+hxg_jstr (const std::string& s)
+{
+	return std::string ("\"") + json_escape (s) + "\"";
+}
+
+static std::vector<std::string>
+hxg_arg_strings (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	std::vector<std::string> out;
+	const pt::ptree*         n = hx_arg_node (root, keys);
+	if (!n) {
+		return out;
+	}
+	if (n->empty ()) {
+		if (!n->data ().empty ()) {
+			out.push_back (n->data ());
+		}
+		return out;
+	}
+	for (pt::ptree::const_iterator i = n->begin (); i != n->end (); ++i) {
+		out.push_back (i->second.data ());
+	}
+	return out;
+}
+
+/* a tri-state bool: unset, true or false (strings "true"/"false"/"1"/"0") */
+static bool
+hxg_arg_tribool (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<bool>& out)
+{
+	out = std::nullopt;
+	std::optional<std::string> s = hx_arg_string (root, keys);
+	if (!s) {
+		return hx_arg_node (root, keys) == 0;
+	}
+	if (*s == "true" || *s == "1") {
+		out = true;
+	} else if (*s == "false" || *s == "0") {
+		out = false;
+	} else if (!s->empty () && *s != "null") {
+		return false;
+	}
+	return true;
+}
+
+/* ---- sidechains --------------------------------------------------------- */
+
+struct HxgFeed {
+	std::shared_ptr<ARDOUR::Route>     route;
+	std::shared_ptr<ARDOUR::Processor> send; /* null for a direct output connection */
+	bool                               post_fader = false;
+};
+
+static bool
+hxg_after_amp (const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::Processor>& p)
+{
+	bool seen_amp = false, after = false;
+	std::shared_ptr<ARDOUR::Processor> amp = r->amp ();
+	r->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+		std::shared_ptr<ARDOUR::Processor> q = wp.lock ();
+		if (q == amp) {
+			seen_amp = true;
+		}
+		if (q == p) {
+			after = seen_amp;
+		}
+	});
+	return after;
+}
+
+static std::vector<HxgFeed>
+hxg_feeds (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::PluginInsert>& pi)
+{
+	std::vector<HxgFeed>        out;
+	std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+	if (!io) {
+		return out;
+	}
+	std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+	for (auto const& r : *rl) {
+		if (r->is_auditioner ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::Processor> proc;
+		for (uint32_t n = 0; (proc = r->nth_send (n)); ++n) {
+			std::shared_ptr<ARDOUR::IOProcessor> iop = std::dynamic_pointer_cast<ARDOUR::IOProcessor> (proc);
+			if (iop && iop->output () && iop->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (io))) {
+				HxgFeed f;
+				f.route      = r;
+				f.send       = proc;
+				f.post_fader = hxg_after_amp (r, proc);
+				out.push_back (f);
+			}
+		}
+		if (r->output () && r->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (io))) {
+			HxgFeed f;
+			f.route      = r;
+			f.post_fader = true;
+			out.push_back (f);
+		}
+	}
+	return out;
+}
+
+/* does `from` reach `to` through the routing as it is now (outputs, sends, sidechain inputs)? Route::feeds ()
+ * reads the session's route graph, which is only resorted later (from the backend), so a connection made a
+ * moment ago is not in it yet (checker fix: group_add made a bus loop that way) */
+static bool
+hxg_reaches (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& from, const std::shared_ptr<ARDOUR::Route>& to)
+{
+	if (!from || !to) {
+		return false;
+	}
+	if (from->feeds (to)) {
+		return true;
+	}
+	std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> todo (1, from);
+	std::set<ARDOUR::Route*>                    seen;
+	seen.insert (from.get ());
+	while (!todo.empty ()) {
+		std::shared_ptr<ARDOUR::Route> a = todo.back ();
+		todo.pop_back ();
+		for (auto const& b : *rl) {
+			if (b == a || seen.count (b.get ()) || b->is_auditioner ()) {
+				continue;
+			}
+			if (a->direct_feeds_according_to_reality (b)) {
+				if (b == to) {
+					return true;
+				}
+				seen.insert (b.get ());
+				todo.push_back (b);
+			}
+		}
+	}
+	return false;
+}
+
+/* the plug-in's own "use the sidechain" switch (ACE Compressor/Expander: "Sidechain"), if it has one */
+static bool
+hxg_sidechain_switch (const std::shared_ptr<ARDOUR::PluginInsert>& pi, uint32_t& ppi_out, uint32_t& cid_out, std::string& label)
+{
+	std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+	if (!pip) {
+		return false;
+	}
+	bool ok = false;
+	for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+		const uint32_t cid = pip->nth_parameter (ppi, ok);
+		if (!ok || !pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+			continue;
+		}
+		ARDOUR::ParameterDescriptor pd;
+		if (pip->get_parameter_descriptor (cid, pd) != 0 || !pd.toggled) {
+			continue;
+		}
+		std::string l = pd.label;
+		std::transform (l.begin (), l.end (), l.begin (), [] (unsigned char c) { return std::tolower (c); });
+		if (l.find ("sidechain") != std::string::npos || l.find ("side chain") != std::string::npos || l == "sc" || l.find ("key input") != std::string::npos) {
+			ppi_out = ppi;
+			cid_out = cid;
+			label   = pd.label;
+			return true;
+		}
+	}
+	return false;
+}
+
+static std::string
+hxg_sidechain_json (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& route, uint32_t index, const std::shared_ptr<ARDOUR::PluginInsert>& pi)
+{
+	std::ostringstream st;
+	const ARDOUR::ChanCount pins = pi->sidechain_input_pins ();
+	std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+	st << "{\"trackId\":" << hxg_jstr (route->id ().to_s ()) << ",\"trackName\":" << hxg_jstr (route->name ())
+	   << ",\"pluginIndex\":" << index << ",\"pluginName\":" << hxg_jstr (pi->name ())
+	   << ",\"canSidechain\":" << ((pins.n_audio () > 0 || pi->has_sidechain ()) ? "true" : "false")
+	   << ",\"sidechainPins\":" << pins.n_audio ()
+	   << ",\"hasSidechainInput\":" << (pi->has_sidechain () ? "true" : "false")
+	   << ",\"sidechainPorts\":" << (io ? io->n_ports ().n_audio () : 0);
+	uint32_t    sw_ppi = 0, sw_cid = 0;
+	std::string sw_label;
+	if (hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+		std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+		st << ",\"switch\":{\"parameterIndex\":" << sw_ppi << ",\"label\":" << hxg_jstr (sw_label) << ",\"on\":"
+		   << ((c && c->get_value () > 0.5) ? "true" : "false") << "}";
+	} else {
+		st << ",\"switch\":null";
+	}
+	st << ",\"sources\":[";
+	std::vector<HxgFeed> feeds = hxg_feeds (s, pi);
+	for (size_t i = 0; i < feeds.size (); ++i) {
+		const HxgFeed& f = feeds[i];
+		st << (i ? "," : "") << "{\"trackId\":" << hxg_jstr (f.route->id ().to_s ()) << ",\"name\":" << hxg_jstr (f.route->name ())
+		   << ",\"kind\":" << hxg_jstr (f.send ? "send" : "direct")
+		   << ",\"tap\":" << hxg_jstr (f.post_fader ? "post_fader" : "pre_fader");
+		if (f.send) {
+			std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
+			st << ",\"sendName\":" << hxg_jstr (f.send->name ());
+			if (snd && snd->gain_control ()) {
+				st << ",\"sendDb\":" << hx_db_json (accurate_coefficient_to_dB (snd->gain_control ()->get_value ()));
+			}
+		}
+		st << "}";
+	}
+	st << "]}";
+	return st.str ();
+}
+
+static std::shared_ptr<ARDOUR::PluginInsert>
+hxg_plugin (ARDOUR::Session& s, const std::string& rid, int index, std::shared_ptr<ARDOUR::Route>& route, std::string& err)
+{
+	route = route_by_mcp_id (s, rid);
+	if (!route) {
+		err = rid.empty () ? "Missing track_id" : "Route not found";
+		return std::shared_ptr<ARDOUR::PluginInsert> ();
+	}
+	if (index < 0) {
+		err = "plugin_index must be a whole number >= 0";
+		return std::shared_ptr<ARDOUR::PluginInsert> ();
+	}
+	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (route->nth_plugin ((uint32_t)index));
+	if (!pi) {
+		err = "No plug-in at that plugin_index on this track (track_get_info lists them)";
+	}
+	return pi;
+}
+
+static bool
+hxg_index_arg (const pt::ptree& root, int& out)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "plugin_index", "pluginIndex" }, v) || !v || *v < 0 || std::floor (*v) != *v || *v > 100000) {
+		return false;
+	}
+	out = (int)*v;
+	return true;
+}
+
+static std::string
+hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	int               index = -1;
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!hxg_index_arg (root, index)) {
+		return jsonrpc_error (id, -32602, "plugin_index must be a whole number >= 0");
+	}
+	/* source: a route id, or none ("", "none" or null) to stop feeding the sidechain */
+	std::string src_id;
+	if (const pt::ptree* sn = hx_arg_node (root, { "source_track_id", "sourceTrackId" })) {
+		if (!sn->empty ()) {
+			return jsonrpc_error (id, -32602, "source_track_id must be a route id string, \"none\" or null");
+		}
+		src_id = sn->data ();
+		if (src_id == "none" || src_id == "null") {
+			src_id.clear ();
+		}
+	} else {
+		return jsonrpc_error (id, -32602, "Missing source_track_id (a route id, or \"none\" to disconnect)");
+	}
+	const std::string tap = hx_arg_string (root, { "tap" }).value_or ("pre_fader");
+	if (tap != "pre_fader" && tap != "post_fader") {
+		return jsonrpc_error (id, -32602, "tap must be \"pre_fader\" (after the source's plug-ins, before its fader: Live's \"Post FX\") or \"post_fader\"");
+	}
+	const bool use_switch = hx_arg_bool (root, { "set_switch", "setSwitch" }, true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 20000, [sess, rid, index, src_id, tap, use_switch, id] () -> std::string {
+		ARDOUR::Session&               s = *sess;
+		std::shared_ptr<ARDOUR::Route> route;
+		std::string                    err;
+		std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (s, rid, index, route, err);
+		if (!pi) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32000, "The session is recording: sidechain routing waits until it stops");
+		}
+		std::shared_ptr<ARDOUR::Route> src;
+		if (!src_id.empty ()) {
+			src = route_by_mcp_id (s, src_id);
+			if (!src) {
+				return jsonrpc_error (id, -32602, "source_track_id: route not found");
+			}
+			if (src == route) {
+				return jsonrpc_error (id, -32602, "A track cannot key its own plug-in's sidechain from itself (that is ordinary compression with extra latency)");
+			}
+			if (src->is_singleton () || src->is_auditioner ()) {
+				return jsonrpc_error (id, -32602, "The master and monitor buses cannot feed a sidechain");
+			}
+			if (hxg_reaches (s, route, src)) {
+				return jsonrpc_error (id, -32602, std::string ("Feedback: '") + route->name () + "' already feeds '" + src->name () + "', so '" + src->name () + "' cannot key it");
+			}
+			if (src->amp ()->input_streams ().n_audio () == 0) {
+				return jsonrpc_error (id, -32602, "The source has no audio to send");
+			}
+			if (pi->sidechain_input_pins ().n_audio () == 0 && !pi->has_sidechain ()) {
+				return jsonrpc_error (id, -32602, std::string ("'") + pi->name () + "' has no sidechain input pins: it cannot be keyed from another track");
+			}
+		}
+
+		std::vector<std::string> was;
+		for (auto const& f : hxg_feeds (s, pi)) {
+			was.push_back (f.route->id ().to_s ());
+		}
+
+		/* what feeds it now goes AFTER the new feed is in place (checker fix): a send removed first frees its
+		 * send id at once while its ports are unregistered later, so the new send got the same name and its
+		 * ports failed to register ("Port already exists"), and the old feed was already gone */
+		const std::vector<HxgFeed> old_feeds = hxg_feeds (s, pi);
+		auto drop_old = [&] () {
+			for (auto const& f : old_feeds) {
+				if (f.send) {
+					std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
+					if (snd) {
+						snd->set_remove_on_disconnect (false);
+					}
+					f.route->remove_processor (f.send);
+				}
+			}
+			if (std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ()) {
+				for (auto const& f : old_feeds) { /* direct connections */
+					if (f.send) {
+						continue;
+					}
+					for (uint32_t i = 0; i < io->n_ports ().n_total (); ++i) {
+						std::shared_ptr<ARDOUR::Port> p = io->nth (i);
+						for (uint32_t k = 0; p && k < f.route->output ()->n_ports ().n_total (); ++k) {
+							std::shared_ptr<ARDOUR::Port> o = f.route->output ()->nth (k);
+							if (o && p->connected_to (o->name ())) {
+								io->disconnect (p, o->name ());
+							}
+						}
+					}
+				}
+			}
+		};
+
+		/* feed it from the source, then drop the old feeds */
+		std::string switch_note;
+		if (src) {
+			if (!pi->has_sidechain () && !route->add_sidechain (pi)) {
+				return jsonrpc_error (id, -32000, "Could not add a sidechain input to the plug-in (its pin configuration refused it)");
+			}
+			std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+			if (!io) {
+				return jsonrpc_error (id, -32000, "The plug-in has no sidechain input after adding one");
+			}
+			if (io->n_ports ().n_audio () == 0) {
+				io->add_port ("", ARDOUR::DataType::AUDIO);
+			}
+			const uint32_t nsc = io->n_ports ().n_audio ();
+			if (nsc == 0) {
+				return jsonrpc_error (id, -32000, "Could not add an audio port to the sidechain input");
+			}
+
+			std::shared_ptr<ARDOUR::Send> send (new ARDOUR::Send (s, src->pannable (), src->mute_master ()));
+			const ARDOUR::ChanCount outs (src->amp ()->input_streams ());
+			try {
+				PBD::Mutex::Lock lm (ARDOUR::AudioEngine::instance ()->process_lock ());
+				send->output ()->ensure_io (outs, false);
+			} catch (...) {
+				return jsonrpc_error (id, -32000, "Could not register the sidechain send's ports");
+			}
+			std::string    sendname    = send->name ();
+			std::string::size_type last = sendname.find_last_not_of ("0123456789");
+			if (last != std::string::npos) {
+				send->output ()->set_pretty_name (string_compose ("SC %1 (%2)", src->name (), sendname.substr (last + 1)));
+			}
+			std::shared_ptr<ARDOUR::PortSet> ps (send->output ()->ports ());
+			std::vector<std::shared_ptr<ARDOUR::Port>> sp;
+			for (ARDOUR::PortSet::iterator i = ps->begin (ARDOUR::DataType::AUDIO); i != ps->end (ARDOUR::DataType::AUDIO); ++i) {
+				sp.push_back (std::dynamic_pointer_cast<ARDOUR::Port> (*i));
+			}
+			const uint32_t nsend = sp.size ();
+			if (nsend == 0) {
+				return jsonrpc_error (id, -32000, "The sidechain send has no audio ports");
+			}
+			/* channel i of the source -> sidechain port i (wrapping both ways): a stereo source sums into a
+			 * mono key, a mono source feeds every key port */
+			for (uint32_t i = 0; i < std::max (nsend, nsc); ++i) {
+				std::shared_ptr<ARDOUR::Port> a = sp[i % nsend];
+				std::shared_ptr<ARDOUR::Port> b = io->audio (i % nsc);
+				if (a && b && !a->connected_to (b->name ())) {
+					a->connect (b->name ());
+				}
+			}
+			if (src->add_processor (send, tap == "post_fader" ? ARDOUR::PostFader : ARDOUR::PreFader) != 0) {
+				return jsonrpc_error (id, -32000, "The source track refused the sidechain send (the old feed is kept)");
+			}
+			send->set_remove_on_disconnect (true);
+			drop_old ();
+			uint32_t    sw_ppi = 0, sw_cid = 0;
+			std::string sw_label;
+			if (use_switch && hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+				std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+				if (c) {
+					c->set_value (1.0, PBD::Controllable::NoGroup);
+					switch_note = std::string ("; '") + sw_label + "' switched on";
+				}
+			}
+		} else {
+			drop_old ();
+		}
+		if (!src && use_switch) {
+			uint32_t    sw_ppi = 0, sw_cid = 0;
+			std::string sw_label;
+			if (hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+				std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+				if (c) {
+					c->set_value (0.0, PBD::Controllable::NoGroup);
+					switch_note = std::string ("; '") + sw_label + "' switched off";
+				}
+			}
+		}
+		s.set_dirty ();
+
+		std::ostringstream st;
+		std::string        js = hxg_sidechain_json (s, route, (uint32_t)index, pi);
+		st << "{\"previousSources\":[";
+		for (size_t i = 0; i < was.size (); ++i) {
+			st << (i ? "," : "") << hxg_jstr (was[i]);
+		}
+		st << "],\"undoable\":false,\"sidechain\":" << js << "}";
+		const std::string text = src ? (std::string ("Sidechain of '") + pi->name () + "' on '" + route->name () + "' fed by '" + src->name () + "'" + switch_note)
+		                             : (std::string ("Sidechain of '") + pi->name () + "' on '" + route->name () + "' no longer fed" + switch_note);
+		return hx_result (id, text + " (not in the undo history: call again with the previous source to put it back)", st.str ());
+	});
+}
+
+static std::string
+hxg_plugin_get_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid  = hx_route_id_arg (root);
+	int               index = -1;
+	const bool        have_index = hx_arg_node (root, { "plugin_index", "pluginIndex" }) != 0;
+	if (have_index && !hxg_index_arg (root, index)) {
+		return jsonrpc_error (id, -32602, "plugin_index must be a whole number >= 0");
+	}
+	if (have_index && rid.empty ()) {
+		return jsonrpc_error (id, -32602, "plugin_index needs track_id");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, index, have_index, id] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (have_index) {
+			std::shared_ptr<ARDOUR::Route> route;
+			std::string                    err;
+			std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (s, rid, index, route, err);
+			if (!pi) {
+				return jsonrpc_error (id, -32602, err);
+			}
+			return hx_result (id, "Sidechain", std::string ("{\"sidechains\":[") + hxg_sidechain_json (s, route, (uint32_t)index, pi) + "]}");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+		if (!rid.empty ()) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, rid);
+			if (!r) {
+				return jsonrpc_error (id, -32602, "Route not found");
+			}
+			routes.push_back (r);
+		} else {
+			routes = hx_ordered_routes (s);
+			if (s.master_out ()) {
+				routes.push_back (s.master_out ());
+			}
+		}
+		std::ostringstream st;
+		st << "{\"sidechains\":[";
+		bool first = true;
+		for (auto const& r : routes) {
+			std::shared_ptr<ARDOUR::Processor> p;
+			for (uint32_t n = 0; (p = r->nth_plugin (n)); ++n) {
+				std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+				if (!pi) {
+					continue;
+				}
+				/* the whole session: only plug-ins that can take a key; one track: all of them */
+				if (rid.empty () && pi->sidechain_input_pins ().n_audio () == 0 && !pi->has_sidechain ()) {
+					continue;
+				}
+				st << (first ? "" : ",") << hxg_sidechain_json (s, r, n, pi);
+				first = false;
+			}
+		}
+		st << "]}";
+		return hx_result (id, "Sidechains", st.str ());
+	});
+}
+
+/* ---- group tracks --------------------------------------------------------- */
+
+static std::shared_ptr<ARDOUR::RouteGroup>
+hxg_group (ARDOUR::Session& s, const std::string& gid)
+{
+	for (auto const& g : s.route_groups ()) {
+		if (g->id ().to_s () == gid) {
+			return g;
+		}
+	}
+	return std::shared_ptr<ARDOUR::RouteGroup> ();
+}
+
+static std::string
+hxg_group_json (const std::shared_ptr<ARDOUR::RouteGroup>& g)
+{
+	std::ostringstream             st;
+	std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+	st << "{\"groupId\":" << hxg_jstr (g->id ().to_s ()) << ",\"name\":" << hxg_jstr (g->name ());
+	if (bus) {
+		st << ",\"busId\":" << hxg_jstr (bus->id ().to_s ()) << ",\"busName\":" << hxg_jstr (bus->name ());
+	} else {
+		st << ",\"busId\":null,\"busName\":null";
+	}
+	st << ",\"shares\":{\"gain\":" << (g->is_gain () ? "true" : "false") << ",\"relative\":" << (g->is_relative () ? "true" : "false")
+	   << ",\"mute\":" << (g->is_mute () ? "true" : "false") << ",\"solo\":" << (g->is_solo () ? "true" : "false")
+	   << ",\"recenable\":" << (g->is_recenable () ? "true" : "false") << ",\"select\":" << (g->is_select () ? "true" : "false")
+	   << ",\"color\":" << (g->is_color () ? "true" : "false") << "}"
+	   << ",\"active\":" << (g->is_active () ? "true" : "false") << ",\"folded\":" << (g->is_hidden () ? "true" : "false")
+	   << ",\"color\":\"" << hx_color_string (g->rgba ()) << "\",\"members\":[";
+	std::vector<std::shared_ptr<ARDOUR::Route>> m (g->route_list ()->begin (), g->route_list ()->end ());
+	std::stable_sort (m.begin (), m.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+		return a->presentation_info ().order () < b->presentation_info ().order ();
+	});
+	for (size_t i = 0; i < m.size (); ++i) {
+		bool to_bus = bus && m[i]->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (bus->input ()));
+		st << (i ? "," : "") << "{\"trackId\":" << hxg_jstr (m[i]->id ().to_s ()) << ",\"name\":" << hxg_jstr (m[i]->name ())
+		   << ",\"routedToBus\":" << (to_bus ? "true" : "false") << "}";
+	}
+	st << "]}";
+	return st.str ();
+}
+
+/* put the bus right above the group's topmost member and the members, in their order, right under it */
+static void
+hxg_tidy_order (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g)
+{
+	std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> cur = hx_ordered_routes (s);
+	std::vector<std::shared_ptr<ARDOUR::Route>> block, rest;
+	std::shared_ptr<ARDOUR::RouteList>         mem = g->route_list ();
+	long first = -1;
+	for (size_t i = 0; i < cur.size (); ++i) {
+		const bool is_member = std::find (mem->begin (), mem->end (), cur[i]) != mem->end ();
+		if (is_member && first < 0) {
+			first = (long)rest.size ();
+		}
+		if (is_member) {
+			block.push_back (cur[i]);
+		} else if (cur[i] != bus) {
+			rest.push_back (cur[i]);
+		}
+	}
+	if (first < 0) {
+		return;
+	}
+	if (bus) {
+		block.insert (block.begin (), bus);
+	}
+	rest.insert (rest.begin () + first, block.begin (), block.end ());
+	ARDOUR::PresentationInfo::ChangeSuspender cs;
+	ARDOUR::PresentationInfo::order_t         o = 0;
+	for (auto const& r : rest) {
+		r->set_presentation_order (o++);
+	}
+}
+
+/* a member leaving its group: when it was routed to the group's bus, it goes to the master again; a member of a
+ * plain route group (no bus), or one routed elsewhere, keeps its routing (checker fix: it was always rerouted) */
+static void
+hxg_to_master (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::Route>& bus)
+{
+	if (!bus || !r->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (bus->input ()))) {
+		return;
+	}
+	r->output ()->disconnect ();
+	if (s.master_out () && r != s.master_out ()) {
+		r->output ()->connect_ports_to_bundle (s.master_out ()->input ()->bundle (), true, true);
+	}
+}
+
+/* members for create/add: every id a reorderable route, none the master, none in a group already */
+static std::string
+hxg_members (ARDOUR::Session& s, const std::vector<std::string>& ids, const std::shared_ptr<ARDOUR::RouteGroup>& into, std::vector<std::shared_ptr<ARDOUR::Route>>& out)
+{
+	if (ids.empty ()) {
+		return "track_ids must list at least one route id";
+	}
+	std::shared_ptr<ARDOUR::Route> bus = into ? into->subgroup_bus ().lock () : std::shared_ptr<ARDOUR::Route> ();
+	for (auto const& tid : ids) {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, tid);
+		if (!r) {
+			return std::string ("Route not found: ") + tid;
+		}
+		if (r->is_singleton () || r->is_auditioner ()) {
+			return "The master and monitor buses cannot go in a group";
+		}
+		if (std::find (out.begin (), out.end (), r) != out.end ()) {
+			return std::string ("track_ids lists a route twice: ") + tid;
+		}
+		if (r == bus) {
+			return std::string ("'") + r->name () + "' is this group's own bus";
+		}
+		if (std::shared_ptr<ARDOUR::RouteGroup> og = r->route_group ()) {
+			if (og == into) {
+				return std::string ("'") + r->name () + "' is already in this group";
+			}
+			return std::string ("'") + r->name () + "' is in the group '" + og->name () + "': group_remove it from there first";
+		}
+		if (bus && (r->output ()->n_ports ().n_audio () != bus->input ()->n_ports ().n_audio ())) {
+			std::ostringstream m;
+			m << "'" << r->name () << "' has " << r->output ()->n_ports ().n_audio () << " output channel(s) and the group bus has "
+			  << bus->input ()->n_ports ().n_audio () << " input(s): it cannot be routed to the bus";
+			return m.str ();
+		}
+		if (bus && hxg_reaches (s, bus, r)) {
+			return std::string ("Feedback: the group bus already feeds '") + r->name () + "'";
+		}
+		out.push_back (r);
+	}
+	return std::string ();
+}
+
+static std::string
+hxg_group_create (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              name = hx_arg_string (root, { "name" }).value_or ("");
+	const std::vector<std::string> ids  = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	std::optional<bool>            gain, mute, solo, relative;
+	if (name.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing name");
+	}
+	if (!hxg_arg_tribool (root, { "gain" }, gain) || !hxg_arg_tribool (root, { "mute" }, mute) || !hxg_arg_tribool (root, { "solo" }, solo)
+	    || !hxg_arg_tribool (root, { "relative" }, relative)) {
+		return jsonrpc_error (id, -32602, "gain, mute, solo and relative must be true or false");
+	}
+	uint32_t rgba = 0;
+	const std::optional<std::string> color = hx_arg_string (root, { "color" });
+	if (color && !color->empty () && !hx_parse_color (*color, rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, name, ids, gain, mute, solo, relative, color, rgba, id] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32000, "The session is recording: grouping waits until it stops");
+		}
+		for (auto const& g : s.route_groups ()) {
+			if (g->name () == name) {
+				return jsonrpc_error (id, -32602, std::string ("A group called '") + name + "' exists already");
+			}
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> members;
+		const std::string err = hxg_members (s, ids, std::shared_ptr<ARDOUR::RouteGroup> (), members);
+		if (!err.empty ()) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		uint32_t nout = 0;
+		for (auto const& r : members) {
+			if (r->output ()->n_ports ().n_midi () > 0 && r->output ()->n_ports ().n_audio () == 0) {
+				return jsonrpc_error (id, -32602, std::string ("'") + r->name () + "' has only MIDI outputs: a group bus here is audio");
+			}
+			if (nout && r->output ()->n_ports ().n_audio () != nout) {
+				return jsonrpc_error (id, -32602, "The tracks have different numbers of output channels: one group bus cannot take them all");
+			}
+			nout = r->output ()->n_ports ().n_audio ();
+		}
+
+		std::shared_ptr<ARDOUR::RouteGroup> g = s.new_route_group (name);
+		if (!g) {
+			return jsonrpc_error (id, -32000, "Could not make the route group");
+		}
+		g->set_active (true, 0);
+		g->set_relative (relative.value_or (true), 0);
+		g->set_gain (gain.value_or (false));
+		g->set_mute (mute.value_or (false));
+		g->set_solo (solo.value_or (false));
+		g->set_recenable (false);
+		g->set_select (true);
+		g->set_route_active (false);
+		g->set_color (false);
+		g->set_monitoring (false);
+		g->set_hidden (false, 0);
+		if (color && !color->empty ()) {
+			g->set_rgba (rgba);
+		}
+		s.add_route_group (g);
+		for (auto const& r : members) {
+			g->add (r);
+		}
+		if (!g->can_subgroup (false, ARDOUR::PreFader)) {
+			s.remove_route_group (g);
+			return jsonrpc_error (id, -32000, "Ardour refused to make a subgroup bus for these tracks (different output types or channel counts)");
+		}
+		g->make_subgroup (false, ARDOUR::PreFader);
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		if (!bus) {
+			s.remove_route_group (g);
+			for (auto const& r : members) {
+				hxg_to_master (s, r, bus);
+			}
+			return jsonrpc_error (id, -32000, "Could not make the group bus");
+		}
+		if (color && !color->empty ()) {
+			bus->presentation_info ().set_color (rgba);
+		}
+		hxg_tidy_order (s, g);
+		s.set_dirty ();
+		return hx_result (id, std::string ("Group '") + name + "' made: " + std::to_string (members.size ()) + " track(s) routed to its bus (not in the undo history: group_delete undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_add (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const std::vector<std::string> ids = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, ids, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> members;
+		const std::string err = hxg_members (s, ids, g, members);
+		if (!err.empty ()) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		for (auto const& r : members) {
+			g->add (r);
+			if (bus) {
+				r->output ()->connect_ports_to_bundle (bus->input ()->bundle (), true, true);
+			}
+		}
+		hxg_tidy_order (s, g);
+		s.set_dirty ();
+		return hx_result (id, std::to_string (members.size ()) + " track(s) added to '" + g->name () + "'" + (bus ? " and routed to its bus" : "") + " (not in the undo history: group_remove undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+/* the bus's own plug-ins and sends go with it: removing one that has any needs confirm */
+static bool
+hxg_bus_has_work (const std::shared_ptr<ARDOUR::Route>& bus)
+{
+	return bus && (bus->nth_plugin (0) || bus->nth_send (0));
+}
+
+static std::string
+hxg_dissolve (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g, std::vector<std::string>& moved)
+{
+	std::shared_ptr<ARDOUR::Route>              bus = g->subgroup_bus ().lock ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> m (g->route_list ()->begin (), g->route_list ()->end ());
+	const std::string                           name = g->name ();
+	for (auto const& r : m) {
+		g->remove (r);
+		hxg_to_master (s, r, bus);
+		moved.push_back (r->id ().to_s ());
+	}
+	s.remove_route_group (g);
+	if (bus) {
+		s.remove_route (bus);
+	}
+	return name;
+}
+
+static std::string
+hxg_group_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const std::vector<std::string> ids = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	const bool                     confirm = hx_arg_bool (root, { "confirm" }, false);
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	if (ids.empty ()) {
+		return jsonrpc_error (id, -32602, "track_ids must list at least one member (group_delete ungroups them all)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, ids, confirm, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> rm;
+		for (auto const& tid : ids) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, tid);
+			if (!r) {
+				return jsonrpc_error (id, -32602, std::string ("Route not found: ") + tid);
+			}
+			if (r->route_group () != g) {
+				return jsonrpc_error (id, -32602, std::string ("'") + r->name () + "' is not in the group '" + g->name () + "'");
+			}
+			if (std::find (rm.begin (), rm.end (), r) == rm.end ()) {
+				rm.push_back (r);
+			}
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		const bool                     empties = rm.size () >= g->size ();
+		if (empties && hxg_bus_has_work (bus) && !confirm) {
+			return jsonrpc_error (id, -32602, std::string ("That empties '") + g->name () + "', and its bus (with its plug-ins or sends) goes with it, which cannot be undone: pass confirm:true after asking the person");
+		}
+		std::vector<std::string> moved;
+		if (empties) {
+			const std::string name = hxg_dissolve (s, g, moved);
+			s.set_dirty ();
+			return hx_result (id, std::string ("Group '") + name + "' emptied and removed with its bus; its tracks go to the master again (not in the undo history)",
+			                  std::string ("{\"group\":null,\"dissolved\":true,\"removed\":") + std::to_string (moved.size ()) + ",\"undoable\":false}");
+		}
+		for (auto const& r : rm) {
+			g->remove (r);
+			hxg_to_master (s, r, bus);
+		}
+		s.set_dirty ();
+		return hx_result (id, std::to_string (rm.size ()) + " track(s) taken out of '" + g->name () + "': they go to the master again (not in the undo history: group_add undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"dissolved\":false,\"removed\":" + std::to_string (rm.size ()) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_delete (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string gid     = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const bool        confirm = hx_arg_bool (root, { "confirm" }, false);
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, confirm, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		if (hxg_bus_has_work (g->subgroup_bus ().lock ()) && !confirm) {
+			return jsonrpc_error (id, -32602, std::string ("The bus of '") + g->name () + "' has plug-ins or sends that go with it, which cannot be undone: pass confirm:true after asking the person");
+		}
+		std::vector<std::string> moved;
+		const std::string        name = hxg_dissolve (s, g, moved);
+		s.set_dirty ();
+		std::ostringstream st;
+		st << "{\"name\":" << hxg_jstr (name) << ",\"ungrouped\":[";
+		for (size_t i = 0; i < moved.size (); ++i) {
+			st << (i ? "," : "") << hxg_jstr (moved[i]);
+		}
+		st << "],\"undoable\":false}";
+		return hx_result (id, std::string ("Ungrouped '") + name + "': its bus is removed and its tracks go to the master again (not in the undo history: group_create makes it again)", st.str ());
+	});
+}
+
+static std::string
+hxg_group_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	std::optional<bool> gain, mute, solo, relative, active, folded;
+	if (!hxg_arg_tribool (root, { "gain" }, gain) || !hxg_arg_tribool (root, { "mute" }, mute) || !hxg_arg_tribool (root, { "solo" }, solo)
+	    || !hxg_arg_tribool (root, { "relative" }, relative) || !hxg_arg_tribool (root, { "active" }, active) || !hxg_arg_tribool (root, { "folded" }, folded)) {
+		return jsonrpc_error (id, -32602, "gain, mute, solo, relative, active and folded must be true or false");
+	}
+	const std::optional<std::string> name  = hx_arg_string (root, { "name" });
+	const std::optional<std::string> color = hx_arg_string (root, { "color" });
+	uint32_t                         rgba  = 0;
+	if (color && !hx_parse_color (*color, rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	if (name && name->empty ()) {
+		return jsonrpc_error (id, -32602, "name cannot be empty");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, gid, gain, mute, solo, relative, active, folded, name, color, rgba, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		if (name && *name != g->name ()) {
+			for (auto const& o : s.route_groups ()) {
+				if (o != g && o->name () == *name) {
+					return jsonrpc_error (id, -32602, std::string ("A group called '") + *name + "' exists already");
+				}
+			}
+			g->set_name (*name);
+			if (bus) {
+				bus->set_name (*name);
+			}
+		}
+		if (gain) { g->set_gain (*gain); }
+		if (mute) { g->set_mute (*mute); }
+		if (solo) { g->set_solo (*solo); }
+		if (relative) { g->set_relative (*relative, 0); }
+		if (active) { g->set_active (*active, 0); }
+		if (folded) { g->set_hidden (*folded, 0); }
+		if (color) {
+			g->set_rgba (rgba);
+			if (bus) {
+				bus->presentation_info ().set_color (rgba);
+			}
+		}
+		s.set_dirty ();
+		return hx_result (id, std::string ("Group '") + g->name () + "' updated (not in the undo history)", std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_list (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		std::ostringstream st;
+		st << "{\"groups\":[";
+		bool first = true;
+		for (auto const& g : sess->route_groups ()) {
+			st << (first ? "" : ",") << hxg_group_json (g);
+			first = false;
+		}
+		st << "]}";
+		return hx_result (id, "Groups", st.str ());
+	});
+}
+
+static bool
+dispatch_hx_groups_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/set_sidechain") {
+		response = hx_guarded (id, [&] () { return hxg_plugin_set_sidechain (session, loop, root, id); });
+	} else if (tool_name == "plugin/get_sidechain") {
+		response = hx_guarded (id, [&] () { return hxg_plugin_get_sidechain (session, loop, root, id); });
+	} else if (tool_name == "group/create") {
+		response = hx_guarded (id, [&] () { return hxg_group_create (session, loop, root, id); });
+	} else if (tool_name == "group/add") {
+		response = hx_guarded (id, [&] () { return hxg_group_add (session, loop, root, id); });
+	} else if (tool_name == "group/remove") {
+		response = hx_guarded (id, [&] () { return hxg_group_remove (session, loop, root, id); });
+	} else if (tool_name == "group/delete") {
+		response = hx_guarded (id, [&] () { return hxg_group_delete (session, loop, root, id); });
+	} else if (tool_name == "group/set") {
+		response = hx_guarded (id, [&] () { return hxg_group_set (session, loop, root, id); });
+	} else if (tool_name == "group/list") {
+		response = hx_guarded (id, [&] () { return hxg_group_list (session, loop, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
 
 static bool
 dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
@@ -10312,6 +11293,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hypnomix_tool_response;
 		if (dispatch_hypnomix_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_tool_response)) {
 			return hypnomix_tool_response;
+		}
+
+		std::string hx_groups_tool_response; /* Hypnomix: sidechains and group tracks */
+		if (dispatch_hx_groups_tool_call (_session, _event_loop, tool_name, root, id, hx_groups_tool_response)) {
+			return hx_groups_tool_response;
 		}
 
 		std::string midi_region_tool_response;

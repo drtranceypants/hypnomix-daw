@@ -76,6 +76,12 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 7. **Sidechain and group tracks over MCP** (#11, #12, M). `plugin_set_sidechain`; `group_create/add/remove`
    (RouteGroup + subgroup bus as one object); `ardour.py` reads sidechain feeds. `tidy` and `order` write
    Ardour groups directly (closes the "a group needs Live" gap in `session/tidy.py`).
+   **Done (branch `groups`, 2026-11-26):** MCP `plugin_set_sidechain` / `plugin_get_sidechain` and `group_create`,
+   `group_add`, `group_remove`, `group_delete`, `group_set`, `group_list` (`libs/surfaces/mcp_http`, its own block),
+   tested by `hypnomix/tests/groups_test.py` on a copy of the Hollow session (ACE Compressor on Bass keyed from Drums:
+   0 dB gain reduction with a silent key, several dB keyed; group bus metered; save/reopen). Not in Ardour's undo
+   history (routing and route groups never are): each reply says so and the opposite call puts it back. hypnomix side:
+   branch `daw-groups` (reader, sidechain/duck on Ardour, tidy/order write groups over MCP, DAW view).
 8. **Meter surface and song card** (#16, M). A small WebSocket surface streaming per-route LUFS/peak/bands/
    correlation at 10 Hz with the song position (replaces HypnomixProbe/HypnomixMain), song card in session
    extra XML, and MCP `session_export` / `track_bounce` (#22) for review before export.

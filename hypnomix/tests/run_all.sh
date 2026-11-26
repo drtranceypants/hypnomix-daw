@@ -28,6 +28,13 @@ run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
 run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
 run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Hollow" --record
+# sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Hollow copy)
+GSRC=${GROUPS_SOURCE:-$HOME/hypnomix-daw/test-sessions/e2e/Hollow}
+if test -f "$GSRC/$(basename "$GSRC").ardour"; then
+	run groups "$PY" hypnomix/tests/groups_test.py --engine hypnomix/engine/engine-dev --port 4933 --source "$GSRC" --session "$SCR/groups"
+else
+	summary+=("SKIP groups (no session at $GSRC: set GROUPS_SOURCE to a session with Bass and Drums tracks)")
+fi
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
