@@ -48,6 +48,9 @@ The server applies port changes immediately after committing the setting.
 - `session/quick_snapshot`
 - `session/store_mixer_scene`
 - `session/recall_mixer_scene`
+- `session/import_audio` (Hypnomix)
+- `session/export_mix`, `export/status` (Hypnomix)
+- `session/list_snapshots` (Hypnomix)
 
 ## Transport
 - `transport/get_state`
@@ -77,6 +80,8 @@ The server applies port changes immediately after committing the setting.
 - `track/set_solo`
 - `track/set_rec_enable`
 - `track/set_rec_safe`
+- `track/set_color`, `track/reorder`, `track/remove` (Hypnomix)
+- `meters/get` (Hypnomix)
 
 ## Sends and Routing
 - `track/add_send`
@@ -114,6 +119,7 @@ The server applies port changes immediately after committing the setting.
 - `region/split`
 - `region/set_gain`
 - `region/normalize`
+- `region/get_peaks`, `region/set_fades`, `region/set_envelope`, `region/mute`, `region/remove` (Hypnomix)
 
 ## MIDI Regions and Notes
 - `midi_region/add`
@@ -122,6 +128,50 @@ The server applies port changes immediately after committing the setting.
 - `midi_note/edit`
 - `midi_note/get_json`
 - `midi_note/import_json`
+
+## Hypnomix tools (web UI and Assistant)
+
+Added in the Hypnomix fork for a full web UI and the app's Assistant. Arguments use snake_case
+(`region_id`, `track_id`, ...); the camelCase spellings (`regionId`, `trackId`) are accepted too. Every tool
+returns `structuredContent` (mirrored as JSON text) or a JSON-RPC error; none throws.
+
+| tool | what it does | undo |
+|---|---|---|
+| `session_import_audio {paths, mode?, track_id?, position_samples?, names?}` | copies (and sample-rate converts) audio files into the session's sound folder like the editor's Import; one new track per file by default, or `mode:"to_track"` lines them up on an existing audio track | playlist edits are one undo step; new tracks stay |
+| `region_get_peaks {region_id, width_px \| samples_per_pixel, channel?, start_samples?, length_samples?}` | min/max pairs (linear, region gain applied, no fades/envelope) from the peak files, per channel, at most 40000 pairs per call over all channels (larger HTTP responses get cut off); error `-32002` = peak file still building (retry) | read only |
+| `meters_get {route_ids?, ensure_rms?}` | per-route and master `peakDb` (with falloff), `maxPeakDb` (held), `rmsDb` when the route's meter type computes RMS, at the route's meter point; dBFS, `null` = silence | read only |
+| `region_set_fades {region_id, fade_in_samples?, fade_out_samples?, shape? \| shape_in? shape_out?}` | fade lengths (0 = off) and shapes `linear fast slow constant_power symmetric` | yes |
+| `region_set_envelope {region_id, points:[[t_samples, gain], ...]}` | replaces the gain envelope (t from the region start, gain linear 0..2); `[]` resets it | yes |
+| `region_mute {region_id, muted?}` / `region_remove {region_id}` | mute/unmute; remove from the playlist (sources stay) | yes |
+| `track_set_color {track_id, color:"#rrggbb"}` | track/bus colour | no (Ardour never undoes colours) |
+| `track_reorder {track_id, index}` or `{order:[ids]}` | moves a route to a 0-based position, or applies a full top-to-bottom order | no |
+| `track_remove {track_id, confirm:true}` | removes a track or bus; refuses without `confirm:true` | **no**: Ardour cannot undo route removal |
+| `session_export_mix {path, format:"wav", start_samples?, end_samples?, bit_depth?, normalize?, normalize_dbfs?, wait_ms?}` | bounces the master bus to a WAV (freewheel, faster than realtime) | n/a |
+| `export_status {job_id?}` | `running / done / failed`, progress 0..1, and when done the bounce's peak, true peak, integrated LUFS and LRA | read only |
+| `session_list_snapshots {}` | the session's `.ardour` snapshots and which is open | read only |
+
+Notes:
+
+- **Threading.** libwebsockets runs every request on the MCP service thread. The new tools that change the
+  session hand their work to the session's UI event loop (the GTK thread in the app) and wait for it, so their
+  edits, undo records and route changes happen on the same thread as the editor's. If the UI thread does not
+  answer in time (a modal dialog, say) the call returns `-32001`. Reads (peaks, meters, snapshot list, export
+  status) stay on the service thread, as the GUI's waveform and meter threads read the same data. With no event
+  loop (headless) the work runs inline. The older upstream tools still run on the service thread.
+- **Import blocks** until every file is copied (seconds for a few stems); the tracks are created afterwards on the UI thread.
+- **Export is asynchronous**: `session_export_mix` returns a `jobId` with `state:"running"` straight away; poll
+  `export_status` (a 0.5 s poll is plenty), or pass `wait_ms` to block up to that long (max 10 min). Once the engine has
+  rendered the range, the service loop hands the export's finish step to the UI thread, the file is renamed to `path`
+  if Ardour's naming differs, and the job becomes `done`. One export at a time (`-32003` if one is running). Default
+  range: the session range. Default format: 24-bit WAV at the session rate (16-bit is shaped-dithered, 32 = float).
+- **Meters** are cheap (no allocation beyond the JSON) and fine at 10-20 Hz. RMS needs a K-meter or "RMS + Peak"
+  meter type on the route; `ensure_rms:true` switches routes that lack it to RMS + Peak (visible in the GTK mixer).
+  Live momentary/short-term LUFS is not available (the engine has no live loudness meter): `loudness` is `null`;
+  use the export analysis for loudness.
+- **Snapshots.** `session_open_snapshot` is not provided: opening another snapshot closes and reloads the session,
+  which destroys this server (it belongs to the session) in the middle of the request. It returns an error saying
+  so. Switch snapshots from the app, or relaunch with the `.ardour` file.
+- Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
 
 ## Bulk MIDI JSON Notes
 
