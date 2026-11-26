@@ -4263,6 +4263,476 @@ R"mcp(
         },
         "additionalProperties": true
       }
+    },
+    {
+      "name": "cue_list",
+      "title": "List Cue Slots",
+      "description": "Read the Session view clip grid (Ardour's cue slots, 16 per track): for each track, its filled slots (or every slot with all_slots) with the clip's name, region id, state (stopped, waiting_to_start, running, waiting_to_switch, waiting_to_stop, ...), launch style, quantization, follow actions, gain, tempo and length, which slot is playing and how far through it is; plus the transport sample. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Only this track (else every track)"
+          },
+          "all_slots": {
+            "type": "boolean",
+            "description": "List empty slots too"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "cue_set_clip",
+      "title": "Set Cue Slot Clip",
+      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "region_id": {
+            "type": "string",
+            "description": "Region id: a copy of it goes into the slot"
+          },
+          "file": {
+            "type": "string",
+            "description": "Absolute path of an audio file (MIDI file for a MIDI track)"
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "true: empty the slot"
+          },
+          "show": {
+            "type": "boolean",
+            "description": "Show the track on the Cue page (default true)"
+          },
+          "launch_style": {
+            "type": "string",
+            "enum": [
+              "oneshot",
+              "retrigger",
+              "gate",
+              "toggle",
+              "repeat"
+            ],
+            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+          },
+          "quantize": {
+            "type": "string",
+            "enum": [
+              "none",
+              "8bars",
+              "4bars",
+              "2bars",
+              "bar",
+              "half",
+              "beat",
+              "eighth",
+              "sixteenth"
+            ],
+            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+          },
+          "follow_action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "What happens after the clip has played follow_count times: again = loop (the default), next/prev = the next/previous filled slot on this track, stop, jump = one of jump_targets"
+          },
+          "jump_targets": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "description": "Slots a 'jump' follow action picks from"
+          },
+          "follow_action2": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "The other follow action, taken with follow_probability percent chance"
+          },
+          "jump_targets2": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            }
+          },
+          "follow_probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percent chance of follow_action2 instead of follow_action"
+          },
+          "follow_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "description": "Plays before the follow action"
+          },
+          "follow_length_bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024,
+            "description": "Take the follow action after this many bars instead of the clip's own length; 0 = the clip's length"
+          },
+          "gain_db": {
+            "type": "number",
+            "minimum": -60,
+            "maximum": 12,
+            "description": "The clip's own gain"
+          },
+          "stretchable": {
+            "type": "boolean",
+            "description": "Stretch the clip to the session tempo (from its own tempo)"
+          },
+          "tempo": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 400,
+            "description": "The clip's own BPM (what it was played at); with stretchable it plays at the session tempo"
+          },
+          "beats": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 4096,
+            "description": "The clip's length in beats (sets its tempo from its length: a 2-bar loop in 4/4 is 8)"
+          },
+          "cue_isolated": {
+            "type": "boolean",
+            "description": "Ignore scene launches"
+          },
+          "name": {
+            "type": "string",
+            "description": "The clip's name"
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_set_props",
+      "title": "Set Cue Slot Settings",
+      "description": "Change a cue slot's settings: launch style, quantization, follow actions (loop, next, stop, jump), follow count and length, gain, its own tempo or length in beats (with stretchable it then plays at the session tempo), cue isolation and name. Returns the slot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "launch_style": {
+            "type": "string",
+            "enum": [
+              "oneshot",
+              "retrigger",
+              "gate",
+              "toggle",
+              "repeat"
+            ],
+            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+          },
+          "quantize": {
+            "type": "string",
+            "enum": [
+              "none",
+              "8bars",
+              "4bars",
+              "2bars",
+              "bar",
+              "half",
+              "beat",
+              "eighth",
+              "sixteenth"
+            ],
+            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+          },
+          "follow_action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "What happens after the clip has played follow_count times: again = loop (the default), next/prev = the next/previous filled slot on this track, stop, jump = one of jump_targets"
+          },
+          "jump_targets": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "description": "Slots a 'jump' follow action picks from"
+          },
+          "follow_action2": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "The other follow action, taken with follow_probability percent chance"
+          },
+          "jump_targets2": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            }
+          },
+          "follow_probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percent chance of follow_action2 instead of follow_action"
+          },
+          "follow_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "description": "Plays before the follow action"
+          },
+          "follow_length_bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024,
+            "description": "Take the follow action after this many bars instead of the clip's own length; 0 = the clip's length"
+          },
+          "gain_db": {
+            "type": "number",
+            "minimum": -60,
+            "maximum": 12,
+            "description": "The clip's own gain"
+          },
+          "stretchable": {
+            "type": "boolean",
+            "description": "Stretch the clip to the session tempo (from its own tempo)"
+          },
+          "tempo": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 400,
+            "description": "The clip's own BPM (what it was played at); with stretchable it plays at the session tempo"
+          },
+          "beats": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 4096,
+            "description": "The clip's length in beats (sets its tempo from its length: a 2-bar loop in 4/4 is 8)"
+          },
+          "cue_isolated": {
+            "type": "boolean",
+            "description": "Ignore scene launches"
+          },
+          "name": {
+            "type": "string",
+            "description": "The clip's name"
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_launch",
+      "title": "Launch Cue Slot",
+      "description": "Launch a track's clip (a click on its slot): it starts on the slot's quantization (the next bar by default); a clip already playing on the track stops there and this one takes over. Starts the transport if it is stopped. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "velocity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_stop",
+      "title": "Stop Cue Clips",
+      "description": "Stop a track's playing clip (track_id), or every clip (no track_id): at the clip's quantization, or at once with now:true. The transport keeps rolling. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "now": {
+            "type": "boolean",
+            "description": "Stop at once instead of at the quantization"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "scene_launch",
+      "title": "Launch Scene",
+      "description": "Launch a scene: every track's clip in that slot row starts on its quantization (a track whose slot in the row is empty stops its clip; cue-isolated slots are left alone). Starts the transport if it is stopped. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Scene (slot row) from 0"
+          }
+        },
+        "required": [
+          "scene"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ab_list",
+      "title": "List Track Playlists",
+      "description": "For each track (or one), the playlists it can play: the one it plays now and its others (for example the 'B <finding>' versions a hypnomix A/B session holds), with region counts. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Only this track"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "ab_use_playlist",
+      "title": "Use Track Playlist",
+      "description": "Switch which of its playlists a track plays (A/B of a clip fix: the original or a fixed copy), by playlist_id or playlist_name from ab_list. Instant and seamless while playing; not an undo step (like the editor's playlist button).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "Playlist id (decimal string from ab_list)"
+          },
+          "playlist_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
     }
   ]
 }

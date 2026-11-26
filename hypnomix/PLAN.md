@@ -21,6 +21,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
   `region_clear_warp`.
 
+- **Cues and A/B playlists** (branch `cues`, LIVE_GAPS step 10): MCP `cue_list`, `cue_set_clip`, `cue_set_props`,
+  `cue_launch`, `cue_stop`, `scene_launch` over Ardour's TriggerBox (the Session view of the web UI), and `ab_list` /
+  `ab_use_playlist` (switching a track between its playlists: the B versions hypnomix `abset` writes for an Ardour
+  session). Test: `hypnomix/tests/cues_test.py` (launch, switch and stop on the bar line, save/reopen, A/B switch).
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 

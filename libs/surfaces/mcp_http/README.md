@@ -190,6 +190,28 @@ Notes:
   it survives save/load, undo, moves, trims, splits and copies. Test: `hypnomix/tests/warp/warp_test.py`.
 - Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
 
+## Hypnomix cues (Session view clips) and A/B playlists
+
+Ardour's cue slots (the Cue page: a TriggerBox with 16 slots on every track) as Live's Session view. Separate
+block in `mcp_http_server.cc` (`dispatch_hypnomix_cue_tool_call`). Test: `hypnomix/tests/cues_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `cue_list {track_id?, all_slots?}` | per track: `slots` (filled ones, or all) with `name`, `regionId`, `state` (`stopped`, `waiting_to_start`, `running`, `waiting_to_switch`, `waiting_to_stop`, ...), `playing`, `queued` (launched, waiting for its quantization: its `state` stays `stopped` until then), `launchStyle`, `quantize`, `followAction`/`followAction2`/`followProbability`/`followCount`, `useFollowLength`/`followLength`, `gainDb`, `stretchable`, `tempo`, `beats`, `lengthSeconds`, `positionFraction` while playing; `playingSlot`, `queuedSlot`, `cueVisible`; plus the transport `sample` and `rolling` | read only |
+| `cue_set_clip {track_id, slot, region_id \| file \| clear:true, ...settings}` | a copy of an Arrangement region, or an audio file (imported into the session), into the slot; waits until the engine has loaded it and swapped it in (up to 60 s), then applies the settings; shows the track on the Cue page (`show:false` not) | no (as a drag into a slot) |
+| `cue_set_props {track_id, slot, launch_style?, quantize?, follow_action?, jump_targets?, follow_action2?, follow_probability?, follow_count?, follow_length_bars?, gain_db?, stretchable?, tempo?, beats?, cue_isolated?, name?}` | slot settings; `quantize` is `none`, `8bars`, `4bars`, `2bars`, `bar` (default), `half`, `beat`, `eighth`, `sixteenth`; `follow_action` `again` (loop, default), `next`, `prev`, `first`, `last`, `stop`, `jump`, `none`; `tempo` (the clip's own BPM) or `beats` (its length) let a `stretchable` clip play at the session tempo | no |
+| `cue_launch {track_id, slot, velocity?}` | a click on the slot: starts on its quantization (a clip playing on the track hands over there); rolls the transport if stopped | n/a |
+| `cue_stop {track_id?, now?}` | stops the track's clip (or every clip) at its quantization, or at once | n/a |
+| `scene_launch {scene}` | every track's slot in that row starts on its quantization (an empty slot stops that track; `cue_isolated` slots ignore it); rolls the transport | n/a |
+| `ab_list {track_id?}` | each track's playlists: the active one and the others (`{id, name, regions, active}`), e.g. the `B <finding>` copies of a hypnomix A/B session | read only |
+| `ab_use_playlist {track_id, playlist_id \| playlist_name}` | the track plays that playlist (only its own); seamless while playing | no (as the editor's playlist button) |
+
+Notes: a launched clip is mixed with the track's playlist (Ardour does not silence the Arrangement on that track),
+so loops go on their own track. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
+runs. A launch while stopped starts the transport from where it is: bars are counted from the session's start, so the
+first clip starts at once only on a bar line. Slot settings reach the engine at its next cycle (the reply waits 60 ms).
+An empty playlist that no track plays is not saved by Ardour: switch to it before saving, or give it a region.
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:

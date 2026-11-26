@@ -84,6 +84,13 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
     with A/B/Blind flipping over MCP and loudness matching from the meter surface. Racks/macros (#18) and the
     plug-in store for samplers (#20) follow after the unified app runs (as the user asked for the store).
 
+## Built since
+
+- Step 10 (cues and A/B, branch `cues`): the MCP cue and A/B playlist tools (`libs/surfaces/mcp_http/README.md`,
+  "Hypnomix cues"), tested by `hypnomix/tests/cues_test.py` on a copy of Hollow. hypnomix (branch `daw-cues`): the
+  DAW view's Session view on the engine, `loops`/`variations --cues`, and `abset` for Ardour sessions switched by the
+  Review view. Loudness matching uses hypnomix's own rough-mix render, not the meter surface (step 8 is not built).
+
 ## Not verified
 
 This is a reading of code and docs. Nothing above was built or run. Two claims to confirm by test before
