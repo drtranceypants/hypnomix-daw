@@ -2784,6 +2784,15 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 		if (c) {
 			ss << ",\"currentValue\":" << c->get_value ()
 			   << ",\"currentInterface\":" << c->internal_to_interface (c->get_value ());
+		} else if (pip->parameter_is_output (controlid)) {
+			/* Hypnomix: output ports (meters and readings, e.g. Hypnomix Probe / Main) have no
+			 * AutomationControl; report the plugin's live value (never NaN/inf, which JSON cannot carry) */
+			float v = pip->get_parameter (controlid);
+			if (!std::isfinite (v)) {
+				v = pd.lower;
+			}
+			ss << ",\"currentValue\":" << v
+			   << ",\"currentInterface\":" << (pd.upper > pd.lower ? (v - pd.lower) / (pd.upper - pd.lower) : 0.f);
 		} else {
 			ss << ",\"currentValue\":0"
 			   << ",\"currentInterface\":0";
