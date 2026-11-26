@@ -3921,6 +3921,83 @@ R"mcp(
       }
     },
     {
+      "name": "region_get_warp",
+      "title": "Get Region Warp Map",
+      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, the original audio and the render it plays. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
+      "name": "region_set_warp",
+      "title": "Set Region Warp Map",
+      "description": "Warp an audio region (Live's warp markers). Anchors pin moments of the ORIGINAL audio (source_time) to session times (timeline_time); between anchors the audio is stretched with RubberBand, before the first and after the last it plays at normal speed. Always rendered from the original take (never from an earlier warp) into interchange/<session>/audiofiles/warped/. Spans played at normal speed (unmoved, or shifted by whole samples) are copied sample for sample from the original; only stretched spans are re-synthesised, joined with 4 ms crossfades. Put an unmoved anchor on each side of what you move. The region is replaced by a new region (new id, returned) with the same position, length, gain, envelope and fades. One undo step. An empty anchors list removes the map.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "anchors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One warp anchor (Live: a warp marker): the audio recorded at source_time plays at timeline_time. Give seconds, or samples with source_sample/timeline_sample.",
+              "properties": {
+                "source_time": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Seconds into the region's ORIGINAL audio file (not the render)"
+                },
+                "timeline_time": {
+                  "type": "number",
+                  "description": "Session seconds where that audio should play"
+                },
+                "source_sample": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "timeline_sample": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "region_id",
+          "anchors"
+        ]
+      }
+    },
+    {
+      "name": "region_clear_warp",
+      "title": "Clear Region Warp Map",
+      "description": "Remove an audio region's warp map: the region plays its original audio again, sample for sample (new region id, returned). One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
       "name": "region_mute",
       "title": "Mute Region",
       "description": "Mute or unmute a region (muted defaults to true). Undoable.",

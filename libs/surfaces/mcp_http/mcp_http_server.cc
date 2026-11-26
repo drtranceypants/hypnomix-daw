@@ -94,6 +94,7 @@
 #include "ardour/rc_configuration.h"
 #include "ardour/region.h"
 #include "ardour/region_factory.h"
+#include "ardour/region_warp.h"
 #include "ardour/route.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
@@ -4445,6 +4446,170 @@ hx_session_list_snapshots (ARDOUR::Session& session, const std::string& id)
 	return hx_result (id, string_compose ("%1 snapshot(s)", snaps.size ()), st.str ());
 }
 
+/* ---- region/get_warp, region/set_warp, region/clear_warp (Hypnomix warp maps, phase A) ---- */
+
+static std::string
+hx_source_json (const std::shared_ptr<ARDOUR::Source>& src)
+{
+	std::shared_ptr<ARDOUR::FileSource> fs = std::dynamic_pointer_cast<ARDOUR::FileSource> (src);
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (src->id ().to_s ()) << "\",\"name\":\"" << json_escape (src->name ()) << "\""
+	   << ",\"path\":\"" << json_escape (fs ? fs->path () : std::string ()) << "\"}";
+	return ss.str ();
+}
+
+static std::string
+hx_warp_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	const double      sr    = ar->session ().sample_rate ();
+	const samplepos_t pos   = ar->position_sample ();
+	const samplepos_t start = ar->start_sample ();
+	std::ostringstream ss;
+	ss << std::setprecision (12);
+	ss << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"warped\":" << (ar->has_warp_map () ? "true" : "false")
+	   << ",\"sampleRate\":" << (long long)sr
+	   << ",\"positionSamples\":" << pos << ",\"startSamples\":" << start << ",\"lengthSamples\":" << ar->length_samples ()
+	   << ",\"anchors\":[";
+	std::vector<ARDOUR::WarpAnchor> const& an = ar->warp_map ().anchors ();
+	for (size_t i = 0; i < an.size (); ++i) {
+		const samplepos_t tl = pos + (an[i].natural - start);
+		ss << (i ? "," : "") << "{\"source_time\":" << an[i].source / sr << ",\"timeline_time\":" << tl / sr
+		   << ",\"source_sample\":" << an[i].source << ",\"timeline_sample\":" << tl << "}";
+	}
+	ss << "],\"playingSources\":[";
+	for (uint32_t c = 0; c < ar->n_channels (); ++c) {
+		ss << (c ? "," : "") << hx_source_json (ar->source (c));
+	}
+	ss << "],\"originalSources\":[";
+	std::vector<std::shared_ptr<ARDOUR::AudioSource> > orig;
+	std::string                                         err;
+	if (ARDOUR::RegionWarp::original_sources (ar, orig, err)) {
+		for (size_t c = 0; c < orig.size (); ++c) {
+			ss << (c ? "," : "") << hx_source_json (orig[c]);
+		}
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hx_region_get_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 10000, [args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		return hx_result (id, ar->has_warp_map () ? string_compose ("%1 warp anchor(s)", ar->warp_map ().anchors ().size ()) : std::string ("Region is not warped"), hx_warp_json (ar));
+	});
+}
+
+struct HxAnchorArg {
+	bool   samples; /* true: source_sample/timeline_sample, false: seconds */
+	double source;
+	double timeline;
+};
+
+static std::string
+hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const pt::ptree* pn = hx_arg_node (root, { "anchors", "markers" });
+	if (!pn) {
+		return jsonrpc_error (id, -32602, "Missing anchors ([{source_time, timeline_time}, ...] in seconds; [] or region_clear_warp removes the map)");
+	}
+	std::vector<HxAnchorArg> in;
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		auto num = [&] (const char* k, double& out) -> bool {
+			boost::optional<const pt::ptree&> c = i->second.get_child_optional (k);
+			if (!c || !c->empty ()) {
+				return false;
+			}
+			char* end = 0;
+			out       = std::strtod (c->data ().c_str (), &end);
+			return end && *end == '\0' && std::isfinite (out);
+		};
+		HxAnchorArg a;
+		if (num ("source_sample", a.source) && num ("timeline_sample", a.timeline)) {
+			a.samples = true;
+		} else if (num ("source_time", a.source) && num ("timeline_time", a.timeline)) {
+			a.samples = false;
+		} else {
+			return jsonrpc_error (id, -32602, "Each anchor must be {source_time, timeline_time} (seconds) or {source_sample, timeline_sample}");
+		}
+		in.push_back (a);
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 300000, [sess, args, id, in] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const double      sr    = sess->sample_rate ();
+		const samplepos_t pos   = ar->position_sample ();
+		const samplepos_t start = ar->start_sample ();
+		std::vector<ARDOUR::WarpAnchor> an;
+		for (auto const& a : in) {
+			const double src = a.samples ? a.source : a.source * sr;
+			const double tl  = a.samples ? a.timeline : a.timeline * sr;
+			an.push_back (ARDOUR::WarpAnchor (start + ((samplepos_t)llround (tl) - pos), (samplepos_t)llround (src)));
+		}
+		std::sort (an.begin (), an.end (), [] (ARDOUR::WarpAnchor const& x, ARDOUR::WarpAnchor const& y) { return x.natural < y.natural; });
+		if (an.empty () && !ar->has_warp_map ()) {
+			return hx_result (id, "Region is not warped", hx_warp_json (ar));
+		}
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::apply (ar, an, err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Warp not applied: ") + err);
+		}
+		std::string js = hx_warp_json (nr);
+		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
+		return hx_result (id, an.empty () ? "Warp map removed: the region plays its original audio" : string_compose ("Region warped with %1 anchor(s) (new region id %2)", an.size (), nr->id ().to_s ()), js);
+	});
+}
+
+static std::string
+hx_region_clear_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 60000, [args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (!ar->has_warp_map ()) {
+			return hx_result (id, "Region is not warped", hx_warp_json (ar));
+		}
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::clear (ar, err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Warp not cleared: ") + err);
+		}
+		std::string js = hx_warp_json (nr);
+		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
+		return hx_result (id, "Warp map removed: the region plays its original audio", js);
+	});
+}
+
 static bool
 dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -4456,6 +4621,12 @@ dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 		response = hx_meters_get (session, loop, root, id);
 	} else if (tool_name == "region/set_fades") {
 		response = hx_region_set_fades (session, loop, root, id);
+	} else if (tool_name == "region/get_warp") {
+		response = hx_region_get_warp (session, loop, root, id);
+	} else if (tool_name == "region/set_warp") {
+		response = hx_region_set_warp (session, loop, root, id);
+	} else if (tool_name == "region/clear_warp") {
+		response = hx_region_clear_warp (session, loop, root, id);
 	} else if (tool_name == "region/set_envelope") {
 		response = hx_region_set_envelope (session, loop, root, id);
 	} else if (tool_name == "region/mute") {

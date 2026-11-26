@@ -196,6 +196,7 @@ libardour_sources = [
         'region_fx_plugin.cc',
         'resampled_source.cc',
         'region.cc',
+        'region_warp.cc',
         'return.cc',
         'reverse.cc',
         'route.cc',
