@@ -4263,6 +4263,319 @@ R"mcp(
         },
         "additionalProperties": true
       }
+    },
+    {
+      "name": "playlist_list",
+      "title": "List Track Playlists",
+      "description": "List every playlist of an audio track: the one it plays (active; the comp) and the others, with which are takes (named \"<track>.take N\"), region count and extent. include_regions adds each playlist's regions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "include_regions": {
+            "type": "boolean",
+            "description": "Default false"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "activePlaylistId",
+          "playlists"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "activePlaylistId": {
+            "type": "string"
+          },
+          "playlists": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "playlist_new",
+      "title": "New Take Playlist",
+      "description": "Create a playlist for an audio track. With no name it is the next take (\"<track>.take N\"), like a new Live take lane; with name, a plain playlist of that name. copy_active starts it as a copy of what the track plays now. It does not become active unless select is true. Playlist creation is not an undo step (Ardour keeps playlists until a cleanup).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "copy_active": {
+            "type": "boolean",
+            "description": "Default false"
+          },
+          "select": {
+            "type": "boolean",
+            "description": "Make it the track's active playlist (default false)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "isTake"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "isTake": {
+            "type": "boolean"
+          },
+          "take": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "playlist_select",
+      "title": "Select Track Playlist",
+      "description": "Make one of the track's playlists the one it plays (by playlist_id, or by name). Select a take to audition it, then select the comp again; comp_range always writes to the comp. Not an undo step; refused while recording.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "From playlist_list"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "active"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "take_list",
+      "title": "List Takes",
+      "description": "The track's comp (the playlist it plays, when that is not a take) and its takes in take order, each with its regions (positions, lengths, gain, fades), like Live's take lanes. Recording passes land on the comp and also go into a new take (recordTakes, session option hx-record-takes).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "include_regions": {
+            "type": "boolean",
+            "description": "Default true"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "comp",
+          "takes"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "comp": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "takes": {
+            "type": "array"
+          },
+          "auditioning": {
+            "type": "boolean"
+          },
+          "recordTakes": {
+            "type": "boolean"
+          },
+          "sampleRate": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "comp_range",
+      "title": "Comp a Range from a Take",
+      "description": "Copy a time range from one take onto the track's comp with a crossfade at each join, as ONE undo step (session_undo restores the comp). The take plays alone from start + xfade/2 to end - xfade/2; the comp is untouched before start - xfade/2 and after end + xfade/2; each join is an xfade-long crossfade centred on start and on end. Comp regions inside the range are removed, those across a join are trimmed (a region across both joins is split). Gain, envelope and fades inside the copied take regions come along. Give the range as start_sample + end_sample, or start + end in seconds. Fixes afterwards stay clip edits on the comp regions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "take": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Take number (from take_list)"
+          },
+          "take_playlist_id": {
+            "type": "string",
+            "description": "Or the take's playlist id"
+          },
+          "start_sample": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_sample": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Seconds"
+          },
+          "end": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Seconds"
+          },
+          "xfade_ms": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 500,
+            "description": "Crossfade length at each join (default 10 ms; 0 = hard cut)"
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ],
+            "description": "Crossfade shape (default linear)"
+          },
+          "comp_playlist_id": {
+            "type": "string",
+            "description": "Default: the playlist the track plays (must not be a take)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "compPlaylistId",
+          "takePlaylistId",
+          "startSample",
+          "endSample",
+          "xfadeSamples",
+          "joins",
+          "addedRegionIds"
+        ],
+        "properties": {
+          "compPlaylistId": {
+            "type": "string"
+          },
+          "takePlaylistId": {
+            "type": "string"
+          },
+          "startSample": {
+            "type": "integer"
+          },
+          "endSample": {
+            "type": "integer"
+          },
+          "xfadeSamples": {
+            "type": "integer"
+          },
+          "joins": {
+            "type": "array"
+          },
+          "addedRegionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removedRegionIds": {
+            "type": "array"
+          },
+          "trimmedRegionIds": {
+            "type": "array"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
     }
   ]
 }

@@ -21,6 +21,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
   `region_clear_warp`.
 
+- **Takes and comping** (branch `takes`, LIVE_GAPS.md step 3): one playlist per take (`<track>.take N`), each
+  recording pass also kept as a new take (session option `hx-record-takes`), `comp_range` copies a range from a take
+  onto the comp with crossfades centred on the joins as one undo step (`libs/ardour/take_comp.cc`), MCP
+  `playlist_list` / `playlist_new` / `playlist_select` / `take_list` / `comp_range`; test `hypnomix/tests/takes/`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 

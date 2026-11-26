@@ -106,6 +106,9 @@
 #include "ardour/session_event.h"
 #include "ardour/source.h"
 #include "ardour/stripable.h"
+#include "ardour/take_comp.h"
+#include "ardour/playlist_factory.h"
+#include "ardour/session_playlists.h"
 #include "ardour/tempo.h"
 #include "ardour/track.h"
 
@@ -4737,9 +4740,370 @@ hx_region_clear_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::
 	});
 }
 
+/* ==== Hypnomix takes and comping: playlist_list, playlist_new, playlist_select, take_list, comp_range ====
+ * (ardour/take_comp.h; kept in one block so merges with other Hypnomix tool blocks stay easy) */
+
+static std::shared_ptr<ARDOUR::Track>
+hx_takes_track (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_route_id_arg (root);
+	if (rid.empty ()) {
+		err = "Missing track_id";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	std::shared_ptr<ARDOUR::Track> tr = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, rid));
+	if (!tr) {
+		err = "Track not found (track_id must be a track's route id from tracks_list)";
+		return tr;
+	}
+	if (tr->data_type () != ARDOUR::DataType::AUDIO) {
+		err = "Takes and comping work on audio tracks";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	return tr;
+}
+
+static std::shared_ptr<ARDOUR::Playlist>
+hx_takes_playlist_of (ARDOUR::Session& session, const std::shared_ptr<ARDOUR::Track>& tr, const std::string& pid)
+{
+	for (auto const& p : ARDOUR::TakeComp::playlists_for_track (session, tr)) {
+		if (p->id ().to_s () == pid) {
+			return p;
+		}
+	}
+	return std::shared_ptr<ARDOUR::Playlist> ();
+}
+
+static std::string
+hx_takes_regions_json (const std::shared_ptr<ARDOUR::Playlist>& pl)
+{
+	ARDOUR::RegionList rl = pl->region_list_property ().rlist ();
+	rl.sort ([] (std::shared_ptr<ARDOUR::Region> const& a, std::shared_ptr<ARDOUR::Region> const& b) { return a->position_sample () < b->position_sample (); });
+	std::ostringstream ss;
+	ss << "[";
+	bool first = true;
+	for (auto const& r : rl) {
+		std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+		ss << (first ? "" : ",") << "{\"id\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"positionSamples\":" << r->position_sample () << ",\"lengthSamples\":" << r->length_samples ()
+		   << ",\"startSamples\":" << r->start_sample () << ",\"layer\":" << r->layer ()
+		   << ",\"muted\":" << (r->muted () ? "true" : "false");
+		if (ar) {
+			ss << ",\"gainDb\":" << hx_db_json (accurate_coefficient_to_dB (ar->scale_amplitude ()))
+			   << ",\"fadeInSamples\":" << ar->fade_in_length ().samples () << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
+			   << ",\"sourceName\":\"" << json_escape (ar->source (0) ? ar->source (0)->name () : std::string ()) << "\"";
+		}
+		ss << "}";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_takes_playlist_json (const std::shared_ptr<ARDOUR::Track>& tr, const std::shared_ptr<ARDOUR::Playlist>& p, bool with_regions)
+{
+	int        n       = 0;
+	const bool is_take = ARDOUR::TakeComp::is_take (p, &n);
+	samplepos_t lo = 0, hi = 0;
+	bool        any = false;
+	for (auto const& r : p->region_list_property ().rlist ()) {
+		const samplepos_t a = r->position_sample (), b = a + r->length_samples ();
+		lo  = any ? std::min (lo, a) : a;
+		hi  = any ? std::max (hi, b) : b;
+		any = true;
+	}
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (p->id ().to_s ()) << "\",\"name\":\"" << json_escape (p->name ()) << "\""
+	   << ",\"active\":" << (tr->playlist () == p ? "true" : "false") << ",\"isTake\":" << (is_take ? "true" : "false")
+	   << ",\"take\":";
+	if (is_take) {
+		ss << n;
+	} else {
+		ss << "null";
+	}
+	ss << ",\"regionCount\":" << p->n_regions ();
+	if (any) {
+		ss << ",\"startSamples\":" << lo << ",\"endSamples\":" << hi;
+	} else {
+		ss << ",\"startSamples\":null,\"endSamples\":null";
+	}
+	if (with_regions) {
+		ss << ",\"regions\":" << hx_takes_regions_json (p);
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_playlist_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const bool regions = hx_arg_bool (args, { "include_regions", "includeRegions" }, false);
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (tr->name ()) << "\""
+		   << ",\"activePlaylistId\":\"" << json_escape (tr->playlist () ? tr->playlist ()->id ().to_s () : std::string ()) << "\",\"playlists\":[";
+		bool first = true;
+		size_t count = 0;
+		for (auto const& p : ARDOUR::TakeComp::playlists_for_track (*sess, tr)) {
+			ss << (first ? "" : ",") << hx_takes_playlist_json (tr, p, regions);
+			first = false;
+			++count;
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 playlist(s) on %2", count, tr->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> name = hx_arg_string (root, { "name" });
+	if (name && (name->empty () || name->size () > 200)) {
+		return jsonrpc_error (id, -32602, "name must be 1..200 characters");
+	}
+	const bool select = hx_arg_bool (root, { "select" }, false);
+	const bool copy   = hx_arg_bool (root, { "copy_active", "copyActive" }, false);
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, name, select, copy] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl;
+		if (name) {
+			if (sess->playlists ()->by_name (*name)) {
+				return jsonrpc_error (id, -32602, "A playlist with that name already exists");
+			}
+			pl = copy && tr->playlist () ? ARDOUR::PlaylistFactory::create (tr->playlist (), *name, false)
+			                             : ARDOUR::PlaylistFactory::create (ARDOUR::DataType::AUDIO, *sess, *name, false);
+			if (pl) {
+				pl->set_orig_track_id (tr->id ());
+				tr->PlaylistAdded (); /* EMIT SIGNAL */
+			}
+		} else {
+			pl = ARDOUR::TakeComp::new_take (*sess, tr, err);
+			if (pl && copy && tr->playlist ()) {
+				/* a take that starts as a copy of what the track plays now */
+				std::shared_ptr<ARDOUR::Playlist> src = tr->playlist ();
+				pl->freeze ();
+				for (auto const& r : src->region_list_property ().rlist ()) {
+					pl->add_region (ARDOUR::RegionFactory::create (r, true), r->position (), 1, false);
+				}
+				pl->thaw ();
+			}
+		}
+		if (!pl) {
+			return jsonrpc_error (id, -32000, err.empty () ? std::string ("Could not create the playlist") : err);
+		}
+		if (select && tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+			return jsonrpc_error (id, -32000, "Playlist created but could not be selected");
+		}
+		return hx_result (id, string_compose ("Playlist \"%1\" created%2", pl->name (), select ? " and selected" : ""), hx_takes_playlist_json (tr, pl, false));
+	});
+}
+
+static std::string
+hx_playlist_select (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> pid  = hx_arg_string (root, { "playlist_id", "playlistId" });
+	std::optional<std::string> name = hx_arg_string (root, { "name" });
+	if ((!pid || pid->empty ()) && (!name || name->empty ())) {
+		return jsonrpc_error (id, -32602, "Pass playlist_id or name");
+	}
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, pid, name] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl;
+		for (auto const& p : ARDOUR::TakeComp::playlists_for_track (*sess, tr)) {
+			if ((pid && !pid->empty () && p->id ().to_s () == *pid) || ((!pid || pid->empty ()) && name && p->name () == *name)) {
+				pl = p;
+				break;
+			}
+		}
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "No such playlist on this track (see playlist_list)");
+		}
+		if (tr->playlist () != pl) {
+			if (sess->actively_recording ()) {
+				return jsonrpc_error (id, -32000, "Cannot switch playlists while recording");
+			}
+			if (tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+				return jsonrpc_error (id, -32000, "Could not select the playlist");
+			}
+		}
+		return hx_result (id, string_compose ("%1 now plays \"%2\"", tr->name (), pl->name ()), hx_takes_playlist_json (tr, pl, false));
+	});
+}
+
+static std::string
+hx_take_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const bool regions = hx_arg_bool (args, { "include_regions", "includeRegions" }, true);
+		std::shared_ptr<ARDOUR::Playlist> active = tr->playlist ();
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (tr->name ()) << "\""
+		   << ",\"sampleRate\":" << (long long)sess->sample_rate () << ",\"comp\":";
+		if (active && !ARDOUR::TakeComp::is_take (active)) {
+			ss << hx_takes_playlist_json (tr, active, regions);
+		} else {
+			ss << "null";
+		}
+		ss << ",\"auditioning\":" << (active && ARDOUR::TakeComp::is_take (active) ? "true" : "false")
+		   << ",\"recordTakes\":" << (sess->config.get_hx_record_takes () ? "true" : "false") << ",\"takes\":[";
+		std::vector<std::shared_ptr<ARDOUR::Playlist> > takes = ARDOUR::TakeComp::takes_for_track (*sess, tr);
+		for (size_t i = 0; i < takes.size (); ++i) {
+			ss << (i ? "," : "") << hx_takes_playlist_json (tr, takes[i], regions);
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 take(s) on %2", takes.size (), tr->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_comp_range (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<double> ss_, es_, st_, et_, xf_, take_n;
+	if (!hx_arg_number (root, { "start_sample", "startSample" }, ss_) || !hx_arg_number (root, { "end_sample", "endSample" }, es_)
+	    || !hx_arg_number (root, { "start" }, st_) || !hx_arg_number (root, { "end" }, et_)
+	    || !hx_arg_number (root, { "xfade_ms", "xfadeMs" }, xf_) || !hx_arg_number (root, { "take" }, take_n)) {
+		return jsonrpc_error (id, -32602, "start_sample, end_sample, start, end, xfade_ms and take must be numbers");
+	}
+	const bool by_samples = ss_ || es_;
+	const bool by_seconds = st_ || et_;
+	if (by_samples == by_seconds || (by_samples && (!ss_ || !es_)) || (by_seconds && (!st_ || !et_))) {
+		return jsonrpc_error (id, -32602, "Give the range as start_sample + end_sample, or as start + end in seconds (not both)");
+	}
+	const double lo = by_samples ? *ss_ : *st_;
+	const double hi = by_samples ? *es_ : *et_;
+	if (lo < 0 || hi <= lo || hi > (by_samples ? 1e12 : 1e7)) {
+		return jsonrpc_error (id, -32602, "Need 0 <= start < end");
+	}
+	const double xfade_ms = xf_ ? *xf_ : 10.0;
+	if (xfade_ms < 0 || xfade_ms > 500) {
+		return jsonrpc_error (id, -32602, "xfade_ms must be 0 .. 500");
+	}
+	std::optional<std::string> take_pid = hx_arg_string (root, { "take_playlist_id", "takePlaylistId" });
+	std::optional<std::string> comp_pid = hx_arg_string (root, { "comp_playlist_id", "compPlaylistId" });
+	if (take_n && (*take_n < 1 || *take_n != std::floor (*take_n) || *take_n > 1e6)) {
+		return jsonrpc_error (id, -32602, "take must be a take number >= 1 (see take_list)");
+	}
+	if ((!take_pid || take_pid->empty ()) == !take_n) {
+		return jsonrpc_error (id, -32602, "Pass take (the take number) or take_playlist_id (one of them)");
+	}
+	ARDOUR::FadeShape shape = ARDOUR::FadeLinear;
+	std::optional<std::string> shape_s = hx_arg_string (root, { "shape" });
+	if (shape_s && !hx_fade_shape (*shape_s, shape)) {
+		return jsonrpc_error (id, -32602, "shape must be one of linear, fast, slow, constant_power, symmetric");
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 30000, [sess, args, id, by_samples, lo, hi, xfade_ms, take_pid, comp_pid, take_n, shape] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (sess->actively_recording ()) {
+			return jsonrpc_error (id, -32000, "Cannot comp while recording");
+		}
+		std::shared_ptr<ARDOUR::Playlist> take;
+		if (take_n) {
+			for (auto const& p : ARDOUR::TakeComp::takes_for_track (*sess, tr)) {
+				int n = 0;
+				if (ARDOUR::TakeComp::is_take (p, &n) && n == (int)*take_n) {
+					take = p;
+					break;
+				}
+			}
+		} else {
+			take = hx_takes_playlist_of (*sess, tr, *take_pid);
+		}
+		if (!take) {
+			return jsonrpc_error (id, -32602, "No such take on this track (see take_list)");
+		}
+		std::shared_ptr<ARDOUR::Playlist> comp = tr->playlist ();
+		if (comp_pid && !comp_pid->empty ()) {
+			comp = hx_takes_playlist_of (*sess, tr, *comp_pid);
+			if (!comp) {
+				return jsonrpc_error (id, -32602, "No such comp playlist on this track");
+			}
+		}
+		const double      sr = sess->sample_rate ();
+		const samplepos_t s  = by_samples ? (samplepos_t)llround (lo) : (samplepos_t)llround (lo * sr);
+		const samplepos_t e  = by_samples ? (samplepos_t)llround (hi) : (samplepos_t)llround (hi * sr);
+		const samplecnt_t x  = (samplecnt_t)llround (xfade_ms * sr / 1000.0);
+
+		ARDOUR::TakeComp::CompResult res;
+		if (!ARDOUR::TakeComp::comp_range (*sess, tr, take, comp, s, e, x, shape, res, err)) {
+			return jsonrpc_error (id, -32602, std::string ("Not comped: ") + err);
+		}
+		std::ostringstream st;
+		st << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"compPlaylistId\":\"" << json_escape (comp->id ().to_s ()) << "\""
+		   << ",\"takePlaylistId\":\"" << json_escape (take->id ().to_s ()) << "\",\"takeName\":\"" << json_escape (take->name ()) << "\""
+		   << ",\"startSample\":" << res.start << ",\"endSample\":" << res.end << ",\"xfadeSamples\":" << res.xfade
+		   << ",\"joins\":[{\"centerSample\":" << res.start << ",\"fromSample\":" << std::max<samplepos_t> (0, res.start - res.xfade / 2)
+		   << ",\"toSample\":" << res.start + res.xfade / 2 << "},{\"centerSample\":" << res.end << ",\"fromSample\":" << res.end - res.xfade / 2
+		   << ",\"toSample\":" << res.end + res.xfade / 2 << "}],\"addedRegionIds\":[";
+		for (size_t i = 0; i < res.added.size (); ++i) {
+			st << (i ? "," : "") << "\"" << json_escape (res.added[i]->id ().to_s ()) << "\"";
+		}
+		st << "],\"removedRegionIds\":" << json_string_array (res.removed) << ",\"trimmedRegionIds\":" << json_string_array (res.trimmed)
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Comped %1 region(s) from \"%2\" onto \"%3\" (one undo step)", res.added.size (), take->name (), comp->name ()), st.str ());
+	});
+}
+
+static bool
+dispatch_hypnomix_takes_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "playlist_list" || tool_name == "playlist/list") {
+		response = hx_playlist_list (session, loop, root, id);
+	} else if (tool_name == "playlist_new" || tool_name == "playlist/new") {
+		response = hx_playlist_new (session, loop, root, id);
+	} else if (tool_name == "playlist_select" || tool_name == "playlist/select") {
+		response = hx_playlist_select (session, loop, root, id);
+	} else if (tool_name == "take_list" || tool_name == "take/list") {
+		response = hx_take_list (session, loop, root, id);
+	} else if (tool_name == "comp_range" || tool_name == "comp/range") {
+		response = hx_comp_range (session, loop, root, id);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ==== end of Hypnomix takes and comping ==== */
+
 static bool
 dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
+	if (dispatch_hypnomix_takes_tool_call (session, loop, tool_name, root, id, response)) { /* takes and comping */
+		return true;
+	}
 	if (tool_name == "session/import_audio") {
 		response = hx_session_import_audio (session, loop, root, id);
 	} else if (tool_name == "region/get_peaks") {
