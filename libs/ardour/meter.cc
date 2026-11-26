@@ -29,6 +29,7 @@
 #include "ardour/audio_buffer.h"
 #include "ardour/buffer_set.h"
 #include "ardour/dB.h"
+#include "ardour/hx_meter_tap.h"
 #include "ardour/meter.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/rc_configuration.h"
@@ -188,6 +189,9 @@ PeakMeter::run (BufferSet& bufs, samplepos_t /*start_sample*/, samplepos_t /*end
 			_vumeter[i]->process (bufs.get_audio (i).data (), nframes);
 		}
 	}
+
+	/* Hypnomix: a copy for the meter stream (measured off this thread; one atomic load when nothing listens) */
+	HxMeterTap::feed (this, bufs, n_audio, nframes);
 
 	/* Zero any excess peaks */
 	for (uint32_t i = n; i < _peak_power.size (); ++i) {
