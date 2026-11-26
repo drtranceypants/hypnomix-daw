@@ -1,0 +1,47 @@
+#!/usr/bin/env python
+# hypnomix-engine: Ardour's engine with no GUI, driven over MCP (see README.md).
+from waflib.extras import autowaf as autowaf
+import os
+import sys
+
+def options(opt):
+    pass
+
+def configure(conf):
+    pass
+
+def build(bld):
+    obj = bld (features = 'cxx c cxxprogram')
+    if bld.env['build_target'] != 'msvc':
+        obj.cxxflags = [ '-fvisibility=default' ]
+    obj.source   = [ 'hypnomix_engine.cc' ]
+    obj.target   = 'hypnomix-engine'
+    obj.includes = ['.', '../../libs']
+    obj.linkflags= [ bld.env['compiler_flags_dict']['execstack'] ]
+    obj.use      = [ 'libpbd',
+                     'libardour',
+                     'libardour_cp',
+                     'libtemporal',
+                     'libmidipp',
+                     ]
+    obj.defines = [
+        'VERSIONSTRING="' + bld.env['VERSION'] + '"',
+        'DATA_DIR="' + autowaf.normpath(bld.env['DATADIR']) + '"',
+        'CONFIG_DIR="' + autowaf.normpath(bld.env['SYSCONFDIR']) + '"',
+        'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',
+        ]
+    obj.install_path = bld.env['LIBDIR']
+    obj.uselib       = 'UUID FLAC FONTCONFIG GLIBMM GIOMM GTHREAD OGG CURL DL XML'
+    obj.uselib      += ' FFTW3F LO TAGLIB LILV RUBBERBAND AUBIO LRDF ARCHIVE VAMPSDK VAMPHOSTSDK'
+
+    if bld.is_defined('HAVE_SUIL'):
+        obj.use += [ 'libsuil' ]
+    if bld.is_defined('HAVE_USB'):
+        obj.uselib += ' USB'
+
+    if sys.platform == 'darwin':
+        obj.uselib += ' AUDIOUNITS OSX'
+        obj.use    += [ 'libappleutility' ]
+
+    if bld.is_defined('NEED_INTL'):
+        obj.linkflags.append ('-lintl')

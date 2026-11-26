@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run the hypnomix-engine from the build tree (like headless/hardev).
+TOP=`dirname "$0"`/../..
+. $TOP/build/gtk2_ardour/ardev_common_waf.sh
+exec $TOP/build/hypnomix/engine/hypnomix-engine "$@"
