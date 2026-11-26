@@ -23,6 +23,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iomanip>
 #include <map>
@@ -3566,7 +3567,7 @@ hx_region_get_peaks (const pt::ptree& root, const std::string& id)
 		}
 		st << (c > c0 ? "," : "") << "{\"channel\":" << c << ",\"peaks\":[";
 		for (samplecnt_t k = 0; k < got; ++k) {
-			snprintf (num, sizeof (num), "%s[%.4f,%.4f]", k ? "," : "", buf[k].min, buf[k].max);
+			snprintf (num, sizeof (num), "%s[%.4f,%.4f]", k ? "," : "", std::isfinite (buf[k].min) ? buf[k].min : 0.f, std::isfinite (buf[k].max) ? buf[k].max : 0.f);   /* NaN/inf is not JSON */
 			st << num;
 		}
 		st << "]}";
@@ -4955,8 +4956,9 @@ MCPHttpServer::handle_http_body_completion (struct lws* wsi, ClientContext& ctx)
 	}
 
 	ctx.have_response = true;
+	ctx.sent          = 0;
 
-	if (send_json_headers (wsi)) {
+	if (send_json_headers (wsi, ctx.response_body.size ())) {
 		return 1;
 	}
 
@@ -4982,7 +4984,7 @@ MCPHttpServer::send_http_status (struct lws* wsi, unsigned int status)
 }
 
 int
-MCPHttpServer::send_json_headers (struct lws* wsi)
+MCPHttpServer::send_json_headers (struct lws* wsi, size_t content_length)
 {
 	unsigned char  out_buf[1024];
 	unsigned char* start = out_buf;
@@ -4990,7 +4992,7 @@ MCPHttpServer::send_json_headers (struct lws* wsi)
 	unsigned char* end   = &out_buf[sizeof (out_buf) - 1];
 
 #if LWS_LIBRARY_VERSION_MAJOR >= 3
-	if (lws_add_http_common_headers (wsi, 200, "application/json", LWS_ILLEGAL_HTTP_CONTENT_LEN, &p, end) || lws_add_http_header_by_token (wsi, WSI_TOKEN_HTTP_CACHE_CONTROL, reinterpret_cast<const unsigned char*> ("no-store"), 8, &p, end) || lws_finalize_write_http_header (wsi, start, &p, end)) {
+	if (lws_add_http_common_headers (wsi, 200, "application/json", (lws_filepos_t)content_length, &p, end) || lws_add_http_header_by_token (wsi, WSI_TOKEN_HTTP_CACHE_CONTROL, reinterpret_cast<const unsigned char*> ("no-store"), 8, &p, end) || lws_finalize_write_http_header (wsi, start, &p, end)) {
 		return 1;
 	}
 #else
@@ -5010,21 +5012,44 @@ MCPHttpServer::send_json_headers (struct lws* wsi)
 int
 MCPHttpServer::write_json_response (struct lws* wsi, ClientContext& ctx)
 {
-	std::vector<unsigned char> body (ctx.response_body.begin (), ctx.response_body.end ());
-	if (!body.empty () && lws_write (wsi, body.data (), body.size (), LWS_WRITE_HTTP) != (int)body.size ()) {
-		return 1;
+	/* Hypnomix: write the reply in chunks, one per writable callback, each with the LWS_PRE headroom lws
+	 * needs, the last one marked final. One lws_write of the whole body (as before) was cut short for big
+	 * replies (peaks, long region lists) or when several came at once, and the client got broken JSON. */
+	static const size_t chunk = 16384;
+
+	if (lws_partial_buffered (wsi)) {
+		lws_callback_on_writable (wsi);
+		return 0;
+	}
+
+	const size_t total = ctx.response_body.size ();
+	const size_t n     = std::min (chunk, total - ctx.sent);
+	const bool   last  = ctx.sent + n >= total;
+
+	if (n > 0) {
+		std::vector<unsigned char> buf (LWS_PRE + n);
+		memcpy (buf.data () + LWS_PRE, ctx.response_body.data () + ctx.sent, n);
+		if (lws_write (wsi, buf.data () + LWS_PRE, n, last ? LWS_WRITE_HTTP_FINAL : LWS_WRITE_HTTP) < (int)n) {
+			return -1;
+		}
+		ctx.sent += n;
+	}
+
+	if (!last) {
+		lws_callback_on_writable (wsi);
+		return 0;
 	}
 
 	ctx.have_response = false;
 	ctx.mcp_post      = false;
+	ctx.sent          = 0;
 	ctx.request_body.clear ();
 	ctx.response_body.clear ();
 
 	if (lws_http_transaction_completed (wsi)) {
 		return -1;
 	}
-
-	return -1;
+	return 0;
 }
 
 static std::string
@@ -6271,6 +6296,15 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 static bool
 dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
+	/* Hypnomix: an export rolls the transport itself; a stop or locate in the middle silently cuts the bounce
+	 * short (a scan would then judge a half-silent mix). Only reading the state is allowed meanwhile. */
+	if (tool_name != "transport/get_state") {
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): the transport is busy until it finishes; check export_status");
+			return true;
+		}
+	}
 	if (tool_name == "transport/get_state") {
 		response = handle_transport_get_state_tool (session, id);
 		return true;
@@ -8765,12 +8799,26 @@ handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const st
 		}
 	}
 
-	const std::string structured = region_info_json (
+	std::string structured = region_info_json (
 	    region,
 	    region_resolved_via,
 	    include_analysis,
 	    analyzed_maximum_amplitude,
 	    analyzed_rms);
+
+	/* Hypnomix: fades, so a client can read back what region_set_fades wrote */
+	if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
+		const std::string::size_type close = structured.rfind ('}');
+		if (close != std::string::npos) {
+			std::ostringstream fd;
+			fd << ",\"fadeInSamples\":" << ar->fade_in_length ().samples ()
+			   << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
+			   << ",\"fadeInActive\":" << (ar->fade_in_active () ? "true" : "false")
+			   << ",\"fadeOutActive\":" << (ar->fade_out_active () ? "true" : "false")
+			   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false");
+			structured.insert (close, fd.str ());
+		}
+	}
 
 	return jsonrpc_result (
 	    id,

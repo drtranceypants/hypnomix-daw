@@ -64,6 +64,7 @@
 #include "pbd/xml++.h"
 
 #include "ardour/audiofilesource.h"
+#include "ardour/rc_configuration.h"
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
 #include "ardour/audio_backend.h"
@@ -692,6 +693,14 @@ main (int argc, char* argv[])
 	 * waveform a client asks for (region_get_peaks) comes back as silence */
 	ARDOUR::AudioFileSource::set_build_peakfiles (true);
 	ARDOUR::AudioFileSource::set_build_missing_peakfiles (true);
+
+	/* undo depth: Ardour keeps 20 steps; the DAW view and the Assistant keep longer histories */
+	if (ARDOUR::Config->get_history_depth () < 200) {
+		ARDOUR::Config->set_history_depth (200);
+	}
+	if (ARDOUR::Config->get_saved_history_depth () < 200) {
+		ARDOUR::Config->set_saved_history_depth (200);
+	}
 
 	engine_log.listen_to (warning);
 	engine_log.listen_to (error);
