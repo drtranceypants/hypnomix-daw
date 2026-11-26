@@ -92,21 +92,35 @@ the same updater and the same virus-scanned release process. The full download c
   `Session::construct_peak_filepath` went up a fixed four folders, so their peak files were looked for in
   `SESSION/interchange/peaks` (missing): never built, and the errors raced on the (not thread-safe) error stream.
   It now takes everything before the last `/interchange/`.
-- Not fixed: in a NEW session's first engine run every bounce comes out 1040 samples off (Dummy backend, buffer
-  1024; a reopened session's bounces are sample-exact). `warp_test.py` therefore compares bounces within one run,
-  and that is still racy under load: 6 of ~100 runs at load average 37-76, and 1 of 12 with one test and 8 CPU
-  hogs, failed "bounce of the warped track ... aligned like an unwarped bounce in the same run" because the run's
-  FIRST bounce came out at 0 and the later ones at 1040 (the offset sets in a moment after the import; a bounce
-  that runs before that is at 0, like a reopened session's). Ruled out: input auto-connect (off in the user config: still 1040),
-  waiting/sleeping between bounces or save before them (still 1040), refreshing latencies
-  (`AudioEngine::update_latencies`) before the export, and waiting for the imported track's output to be
-  auto-connected (both tried, no change, reverted). Leading suspect: the export's master-bus alignment
-  (`ExportGraphBuilder::add_config`: `_master_align` from the master's `connected_latency`, and the port
-  delay lines in `PortExportChannel::prepare_export`), which reads the Dummy backend's systemic output latency
-  (3/4 of a cycle on physical outputs) once the master is connected after the import, while the session's
-  first latency pass ran before. Reproduce: `test-sessions/engine-fork/lagprobe.py DIR PORT a b` (prints each
-  bounce's lag; always -1040 in a fresh session), and `test-sessions/engine-fork/loadloop.sh RUNS PARALLEL HOGS
-  LABEL` (warp_test under CPU hogs; logs in `test-sessions/engine-fork/LABEL/`; kept: proof10, final4).
+- Fixed (2026-11-26): the 1040-sample bounce offset. In a NEW session's first engine run every bounce came out
+  one cycle plus 16 samples late (1040 at buffer 1024, 528 at 512; reopened sessions were exact). It was not the
+  export's master alignment (`_master_align` and the port delay lines were the same in good and bad runs), nor
+  the disk readers, latency compensation or the graph order. The master's inputs were counted as *externally*
+  connected: the backend reports connections asynchronously (Dummy and CoreAudio queue them until the next
+  cycle) under the names the ports had when they were connected, and `session_import_audio` creates the track
+  as "Audio 1", auto-connects it to the master and then renames it, so `PortManager::connect_callback` could not
+  find the track's port and counted the master's side as an external connection. An externally connected input
+  is read (and resampled, 16 samples of latency) at cycle start, before the tracks feeding it have run, so the
+  master heard everything one cycle late. A bounce made before the queued callbacks ran was still exact (the
+  race seen in `warp_test.py`). Fix: `Port::recount_connections` counts a port's connections from the
+  backend's actual connections, and `connect_callback` and `Port::set_name` use it instead of incrementing by
+  name (upstream's internal count also incremented port A twice and never port B). Proved: `test-sessions/audio/
+  probe.py` (new session, 1 or 3 imports, buffer 1024 and 512, before and after save, reopened: all lag 0, max
+  diff 0), `warp_test.py` now requires every bounce to be sample-exact (first bounce of a new session too) and
+  passed under load (`test-sessions/audio/loadloop.sh 4 3 6`: 12 runs, 3 in parallel with 6 CPU hogs, load
+  average 24-34, all 48 checks each), and on CoreAudio (`test-sessions/audio/
+  ca_test.py`: new and reopened, lag 0, gain 0.01 at the master's -40 dB, max diff 1e-7).
+- Fixed (2026-11-26): CoreAudio device choice and start hangs. The backend took the first device in its list
+  (a loopback driver on this Mac) and the first input; it now defaults to the system's default output and no
+  input (engine and GUI), and `pcm_start` runs on a helper thread with a timeout
+  (`HYPNOMIX_COREAUDIO_START_TIMEOUT`, 20 s; the engine has its own watchdog, `HYPNOMIX_ENGINE_START_TIMEOUT`,
+  45 s), so a device that does not answer ends in `HYPNOMIX-ENGINE ERROR cannot start the audio engine ...`.
+  The app's workaround (passing `--output-device` and `--input-device None`) is no longer needed, though
+  harmless. A stale notification of the engine's own rate change no longer halts it.
+- Not fixed: on CoreAudio, when another program holds the device at a different rate (this Mac's speakers
+  went back to 48 kHz after the engine set 44.1 kHz for a 44.1 kHz session), the engine halts with "Sample Rate
+  Changed" (or refuses the session: "sample rate does not match"), as Ardour does. Seen in about 1 run in 3 when
+  a 48 kHz client had just used the device.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

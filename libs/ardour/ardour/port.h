@@ -143,6 +143,8 @@ public:
 
 	void increment_external_connections ();
 	void decrement_external_connections ();
+	/* Hypnomix: set both counts from the backend's current connections */
+	void recount_connections ();
 
 	void increment_internal_connections ();
 	void decrement_internal_connections ();

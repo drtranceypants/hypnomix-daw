@@ -22,7 +22,14 @@ hypnomix-engine [OPTIONS] SESSION_DIR/SNAPSHOT.ardour
 
 What it does:
 
-- starts the backend, then loads the session (or creates it with `--new`);
+- starts the backend, then loads the session (or creates it with `--new`). On CoreAudio, with no device
+  given, it plays on the system's default output (System Settings -> Sound) and opens no input (an input
+  makes macOS hold the start until someone answers the microphone question; give `--input-device` to
+  record). The GUI's Audio/MIDI setup starts from the same choice. A device that does not answer fails
+  the start cleanly with `HYPNOMIX-ENGINE ERROR cannot start the audio engine ...` instead of hanging:
+  CoreAudio gives up after `HYPNOMIX_COREAUDIO_START_TIMEOUT` seconds (default 20), and the engine itself
+  after `HYPNOMIX_ENGINE_START_TIMEOUT` (default 45) wherever else a start blocks.
+  (`HYPNOMIX_COREAUDIO_SIMULATE_HANG=1` makes the CoreAudio start block, for tests.);
 - (re)starts the MCP HTTP surface on `--port`, and the WebSockets surface, whatever the user's
   config or the session's saved surface state said; other surfaces follow the user's config as in the GUI;
 - runs a main-thread event loop, so surfaces can queue work on it (MCP builds plug-ins there on macOS);
