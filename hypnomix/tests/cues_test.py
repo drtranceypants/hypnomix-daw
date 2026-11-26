@@ -12,7 +12,8 @@ abset writes B versions). Then, on the Dummy backend at the session's 120 BPM in
    (cue_set_clip region_id: a copy, so removing the Arrangement region later leaves the clip).
 2. cue_list reads both back (name, region id, stopped, quantize bar, follow action again); cue_set_props changes
    follow count and gain and reads them back; bad arguments are refused (slot 16, an unknown quantize, a MIDI
-   file, an empty slot launched, region and file together).
+   file, a text file named .wav (at once, and the next call answers at once), an empty slot launched, region and
+   file together).
 3. cue_launch slot 0 from a stopped transport at 0: it rolls and plays from bar 1. In the middle of its second
    bar, cue_launch slot 1: slot 0 waits to switch, slot 1 waits to start, and slot 1 starts ON the next bar line
    (where it starts is worked out from the transport sample and the clip's own position, read together).
@@ -235,6 +236,14 @@ try:
     mid = os.path.join(loops, "x.mid")
     open(mid, "wb").write(b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0")
     refused("a MIDI file in an audio slot is refused", "cue_set_clip", {"track_id": lt, "slot": 2, "file": mid})
+    junk = os.path.join(loops, "not-audio.wav")      # no reader opens it: refused at once, not after the 60 s wait
+    open(junk, "w").write("this is text, not audio\n" * 100)
+    t0 = time.time()
+    refused("a file no audio reader opens is refused", "cue_set_clip", {"track_id": lt, "slot": 2, "file": junk})
+    t1 = time.time()
+    must("cue_list", {"track_id": lt})
+    t2 = time.time()
+    check("... at once, and a cue_list right after answers at once", t1 - t0 < 2 and t2 - t1 < 2, f"{t1 - t0:.3f} s, then {t2 - t1:.3f} s")
     refused("launching an empty slot is refused", "cue_launch", {"track_id": lt, "slot": 5})
     refused("a bus has no cue slots", "cue_list", {"track_id": next(t["id"] for t in tl.get("tracks", tl) if t["name"] == "Master")})
 

@@ -211,6 +211,10 @@ so loops go on their own track. `cue_launch`, `cue_stop` and `scene_launch` are 
 runs. A launch while stopped starts the transport from where it is: bars are counted from the session's start, so the
 first clip starts at once only on a bar line. Slot settings reach the engine at its next cycle (the reply waits 60 ms).
 An empty playlist that no track plays is not saved by Ardour: switch to it before saving, or give it a region.
+`cue_set_clip` answers only when the clip is in the slot, and the MCP server handles one request at a time, so other
+calls wait meanwhile; a file no audio (or MIDI) reader opens is refused at once (`-32602`) instead of after the 60 s wait.
+`transport_stop` is a request: `cue_list` (and `transport_get_state`) can read `rolling` for about 0.1 s after it
+returns; a stopped transport is not restarted by `cue_stop` or a launch that was queued before the stop.
 
 ## Bulk MIDI JSON Notes
 

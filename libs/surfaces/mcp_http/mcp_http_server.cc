@@ -5303,6 +5303,19 @@ hx_cue_set_clip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		if (ARDOUR::SMFSource::safe_midi_file_extension (*file) == tpaudio) {
 			return jsonrpc_error (id, -32602, tpaudio ? "An audio track's slots take audio files" : "A MIDI track's slots take MIDI files");
 		}
+		/* Hypnomix (check): a file no reader opens never arrives in the slot; refuse it now instead of holding the
+		 * MCP service thread (every other request) for the 60 s wait below */
+		if (tpaudio) {
+			ARDOUR::SoundFileInfo info;
+			std::string           emsg;
+			if (!ARDOUR::AudioFileSource::get_soundfile_info (*file, info, emsg) || info.channels == 0 || info.length <= 0) {
+				/* the readers' messages can be a bare NUL or other control bytes: keep only printable text */
+				emsg.erase (std::remove_if (emsg.begin (), emsg.end (), [] (unsigned char ch) { return ch < 0x20 || ch == 0x7f; }), emsg.end ());
+				return jsonrpc_error (id, -32602, std::string ("Not an audio file the engine can read: ") + *file + (emsg.empty () ? std::string () : " (" + emsg + ")"));
+			}
+		} else if (!ARDOUR::SMFSource::valid_midi_file (*file)) {
+			return jsonrpc_error (id, -32602, std::string ("Not a MIDI file the engine can read: ") + *file);
+		}
 	}
 	HxCueProps props;
 	if (!hx_cue_props_parse (root, props, err)) {
