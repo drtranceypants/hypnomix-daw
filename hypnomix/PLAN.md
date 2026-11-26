@@ -35,6 +35,22 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `ab_use_playlist` (switching a track between its playlists: the B versions hypnomix `abset` writes for an Ardour
   session). Test: `hypnomix/tests/cues_test.py` (launch, switch and stop on the bar line, save/reopen, A/B switch).
 
+- **Meter stream, track bounce and the song card** (branch `meters`, LIVE_GAPS.md step 8): a WebSocket on its own
+  loopback port and thread inside the mcp_http surface (`libs/surfaces/mcp_http/hx_meters.cc`), fed by a copy-only
+  tap on every route's PeakMeter (`libs/ardour/hx_meter_tap.cc`); MCP `meters_stream_info`, `track_bounce`,
+  `session_get_card` / `session_set_card`; test `hypnomix/tests/meters_test.py`.
+
+- **Round 2 integration** (branch `round2`, 2026-11-26): `audio`, `takes`, `groups`, `meters` and `cues` merged in
+  that order on top of `hypnomix` (not merged into `hypnomix` yet). 25 new MCP tools (136 in all, no duplicate
+  names): takes `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range`; groups
+  `plugin_set_sidechain`, `plugin_get_sidechain`, `group_create`, `group_add`, `group_remove`, `group_delete`,
+  `group_set`, `group_list`; meters `meters_stream_info`, `track_bounce`, `session_get_card`, `session_set_card`
+  (and a new `meters_get` description); cues `cue_list`, `cue_set_clip`, `cue_set_props`, `cue_launch`,
+  `cue_stop`, `scene_launch`, `ab_list`, `ab_use_playlist`. The audio branch adds no tools: CoreAudio default
+  output / no input, start timeouts, sample-exact bounces in new sessions, a clear error for an unknown device
+  name. Each branch's tools stay in their own block of `mcp_http_server.cc` with their own dispatcher.
+  `run_all.sh` on round2: every suite passes (engine_kit skipped, the kit is not built).
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
@@ -141,6 +157,18 @@ the same updater and the same virus-scanned release process. The full download c
   went back to 48 kHz after the engine set 44.1 kHz for a 44.1 kHz session), the engine halts with "Sample Rate
   Changed" (or refuses the session: "sample rate does not match"), as Ardour does. Seen in about 1 run in 3 when
   a 48 kHz client had just used the device.
+- Round 2 (branch `round2`), known issues:
+  - Not fixed: `transport_stop` only requests the stop; `transport_get_state` / `cue_list` can still read
+    `rolling` for about 0.1 s after it returns (documented in the mcp_http README; no restart happens).
+  - By design for now: the MCP server answers one request at a time, so `cue_set_clip` (which waits until the clip
+    is in the slot, up to 60 s) holds other calls meanwhile; files no reader opens are refused at once.
+  - Takes: an empty take is saved only while its track still plays one of its own playlists; a track playing
+    another track's playlist loses its empty takes on save.
+  - Groups and sidechains are not in Ardour's undo history (routing never is): the opposite call undoes them.
+  - The test ports are fixed (4921-4941 in `run_all.sh`; meters moved to 4935 in the merge, it shared 4931 with
+    takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
+  - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
+    (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

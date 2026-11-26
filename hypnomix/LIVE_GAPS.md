@@ -102,11 +102,31 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 - Step 10 (cues and A/B, branch `cues`): the MCP cue and A/B playlist tools (`libs/surfaces/mcp_http/README.md`,
   "Hypnomix cues"), tested by `hypnomix/tests/cues_test.py` on a copy of Hollow. hypnomix (branch `daw-cues`): the
   DAW view's Session view on the engine, `loops`/`variations --cues`, and `abset` for Ardour sessions switched by the
-  Review view. Loudness matching uses hypnomix's own rough-mix render, not the meter surface (step 8 is not built).
+  Review view. Loudness matching uses hypnomix's own rough-mix render, not the meter surface (step 8 was built in
+  parallel on branch `meters`; the two are not wired together yet).
+
+## Status after round 2 (branch `round2`, 2026-11-26)
+
+The fork side of steps 3, 7, 8 and 10 is merged on branch `round2` (with the `audio` engine fixes) and passes
+`run_all.sh` together: takes 52/0, groups 47/0, meters 64/0, cues 38/0, warp 48/0, engine_smoke 42/0,
+e2e_hollow 10/0, mcp_tools 0 failed.
+
+| step | fork side | still open |
+|---|---|---|
+| 3. Takes and comping | done | the EditorAction Lua for comping |
+| 7. Sidechain and group tracks | done | undo (routing is outside Ardour's undo history) |
+| 8. Meter stream and song card | done | `session_export` per #22 is `session_export_mix` + `track_bounce`; the app relay is hypnomix `daw-meters` |
+| 10. Cues and A/B | done | A/B loudness matching from the meter stream (uses hypnomix's render now); racks/macros, plug-in store |
+
+Steps 1, 2, 4, 5, 6 and 9 were not part of round 2 (steps 2 and 5 are on `hypnomix` already: warp phase A and the
+devices; see `hypnomix/PLAN.md`, where merging `review/ardour-write` from step 1 is still listed as to do).
+
+The hypnomix side of each step (`daw-takes`, `daw-groups`, `daw-meters`, `daw-cues`) is in the hypnomix repo and
+was not part of this merge.
 
 ## Not verified
 
-This is a reading of code and docs. Nothing above was built or run. Two claims to confirm by test before
+This was first a reading of code and docs (steps 1-3, 7, 8 and 10 have since been built and tested, above). Two claims to confirm by test before
 building on them: that `LuaAPI::Rubberband::set_mapping` keeps unmoved spans close enough to bit-identical
 (it re-synthesises the whole region, so step 2 must stitch the original back outside moved spans, as `tune`
 does), and that a-comp's sidechain port is reachable through `PluginInsert`'s sidechain pins for every plug-in
