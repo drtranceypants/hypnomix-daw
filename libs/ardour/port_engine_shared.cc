@@ -853,6 +853,15 @@ PortEngineSharedImpl::update_system_port_latencies ()
 void
 PortEngineSharedImpl::process_connection_queue_locked (PortManager& mgr)
 {
+	/* Hypnomix: connect_callback now reads the ports' connection sets
+	 * (Port::recount_connections). Those sets are changed under the process
+	 * lock (BackendPort::store_connection), while this runs in the process
+	 * thread between cycles, outside it: take it without waiting, or leave
+	 * the queue for the next cycle (pre_process asks for a graph re-order again). */
+	PBD::Mutex::Lock pl (AudioEngine::instance ()->process_lock (), PBD::Mutex::TryLock);
+	if (!pl.locked ()) {
+		return;
+	}
 	for (auto& c : _port_connection_queue) {
 		mgr.connect_callback (c->a, c->b, c->c);
 		delete c;
