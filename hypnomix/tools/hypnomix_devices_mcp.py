@@ -10,7 +10,7 @@
 Options: --url (default http://127.0.0.1:4820/mcp, or $HYPNOMIX_MCP_URL). Python 3 standard library only.
 
 The recipe, tool by tool (what the web UI and the Assistant do):
-  1. tracks_list {includeHidden: true}            the routes; the master has type "master"
+  1. tracks_list {includeHidden: true}            the routes; the master is the "bus" named "Master"
   2. plugin_list_available {search: "Hypnomix"}   the pluginId of Hypnomix Probe / Main / Bass Mono ("Lua:...")
   3. plugin_add_by_plugin_id {id, pluginId}       with no position it goes just before the fader (pre-fader, last)
   4. plugin_get_description {id, pluginIndex}     the readings are the parameters with isOutput true; their
@@ -75,10 +75,12 @@ def routes(m):
 
 
 def master(m):
+    # tracks_list reports the master as type "bus" (route_type_string has no "master"), and Ardour names it
+    # _("Master"), which a translated build may change: take an explicit flag when the server has one, else the name
     for r in routes(m):
-        if r.get("type") == "master":
+        if r.get("type") == "master" or r.get("isMaster") or (r.get("type") == "bus" and r.get("name") == "Master"):
             return r
-    raise SystemExit("this session has no master bus")
+    raise SystemExit('this session has no master bus (no bus in tracks_list is named "Master")')
 
 
 def plugins(m, rid):

@@ -7,7 +7,7 @@ ardour {
 short-term loudness (the master fader included) and turns the mastering chain's Drive (the ACE Amplifier before
 the limiter) by the difference to the song card's Target LUFS, at most 6 dB a round. Press it again after 3 s of
 playing until it says "on target" (within 0.4 LU). The automatic version, which plays and repeats by itself, is
-hypnomix/tools/match_target.py over MCP.]]
+hypnomix/tools/hypnomix_devices_mcp.py match, over MCP.]]
 }
 
 function factory (unused_params)
