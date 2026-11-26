@@ -4525,7 +4525,7 @@ hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		return jsonrpc_error (id, -32602, err);
 	}
 	const pt::ptree* pn = hx_arg_node (root, { "anchors", "markers" });
-	if (!pn) {
+	if (!pn || (pn->empty () && !pn->data ().empty ())) { /* missing, or a scalar instead of an array (would clear the map) */
 		return jsonrpc_error (id, -32602, "Missing anchors ([{source_time, timeline_time}, ...] in seconds; [] or region_clear_warp removes the map)");
 	}
 	std::vector<HxAnchorArg> in;
@@ -4546,6 +4546,11 @@ hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 			a.samples = false;
 		} else {
 			return jsonrpc_error (id, -32602, "Each anchor must be {source_time, timeline_time} (seconds) or {source_sample, timeline_sample}");
+		}
+		/* keep the sample conversion (llround to int64) and natural = start + (tl - pos) far from overflow */
+		const double lim = a.samples ? 1e12 : 1e7;
+		if (std::fabs (a.source) > lim || std::fabs (a.timeline) > lim) {
+			return jsonrpc_error (id, -32602, "Anchor time out of range");
 		}
 		in.push_back (a);
 	}

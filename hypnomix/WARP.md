@@ -106,3 +106,8 @@ Result 2026-11-26: 47 passed, 0 failed.
 - On a stretched vocal the cross-correlation onset measure is noisy (phase-vocoder smearing); the accuracy of
   stretched spans is checked on the burst track instead.
 - Not opened in the GTK GUI: tested headless through `hypnomix-engine` only.
+- Accuracy is measured for mild stretches only (about +-1.5 %, as alignment needs). At the extremes the
+  validation allows (checked 2026-11-26 on a burst track): a 4x squeeze puts bursts 9-16 ms late, and a 0.25x
+  stretch smears the transient at the next anchor backwards (up to 0.43 peak in the 50 ms before it).
+- `region_set_warp` refuses a non-array `anchors` (it used to clear the map), anchor times beyond +-1e7 s
+  (or +-1e12 samples), and a region that is no longer on a track before rendering anything.

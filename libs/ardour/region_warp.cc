@@ -553,6 +553,13 @@ RegionWarp::apply (std::shared_ptr<AudioRegion> region, vector<WarpAnchor> const
 	}
 	SourceList osl (orig.begin (), orig.end ());
 
+	/* refuse before rendering: a region that is no longer in a playlist (e.g. a stale id, or
+	 * replaced by an earlier warp) would otherwise leave orphan renders in warped/ */
+	if (!region->playlist ()) {
+		err = "the region is not on a track (no playlist)";
+		return std::shared_ptr<AudioRegion> ();
+	}
+
 	if (anchors.empty ()) {
 		if (!region->has_warp_map ()) {
 			err = "the region has no warp map";
