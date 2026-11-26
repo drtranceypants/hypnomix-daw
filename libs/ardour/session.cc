@@ -5275,10 +5275,25 @@ Session::construct_peak_filepath (const string& filepath, const bool in_session,
 
 		if (filepath.find (interchange_dir_string) != string::npos) {
 
-			session_path = Glib::path_get_dirname (filepath); /* now ends in audiofiles */
-			session_path = Glib::path_get_dirname (session_path); /* now ends in session name */
-			session_path = Glib::path_get_dirname (session_path); /* now ends in interchange */
-			session_path = Glib::path_get_dirname (session_path); /* now has session path */
+			/* Hypnomix: the session path is everything before the last
+			 * "/interchange/". Upstream went up four levels from the file,
+			 * which is wrong for files in a subfolder of audiofiles (warp
+			 * renders live in audiofiles/warped/): their peak files were
+			 * then looked for in SESSION/interchange/peaks, which does not
+			 * exist, so they were never built, and the "cannot open
+			 * _peakpath" errors that several peak threads logged at once
+			 * corrupted the (not thread-safe) error stream and the heap.
+			 */
+			const string sep_interchange = string (1, G_DIR_SEPARATOR) + interchange_dir_string;
+			const string::size_type ip   = filepath.rfind (sep_interchange);
+			if (ip != string::npos && ip > 0) {
+				session_path = filepath.substr (0, ip);
+			} else {
+				session_path = Glib::path_get_dirname (filepath); /* now ends in audiofiles */
+				session_path = Glib::path_get_dirname (session_path); /* now ends in session name */
+				session_path = Glib::path_get_dirname (session_path); /* now ends in interchange */
+				session_path = Glib::path_get_dirname (session_path); /* now has session path */
+			}
 
 			/* see if it is within our session */
 

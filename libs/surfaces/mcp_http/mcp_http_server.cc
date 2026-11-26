@@ -17,6 +17,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <climits>
@@ -70,6 +71,8 @@
 #include "ardour/export_profile_manager.h"
 #include "ardour/export_status.h"
 #include "ardour/export_timespan.h"
+#include "ardour/audioengine.h"
+#include "ardour/session_event.h"
 #include "ardour/file_source.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/import_status.h"
@@ -4274,6 +4277,44 @@ hx_export_tick (PBD::EventLoop* loop)
 	}
 }
 
+/* Hypnomix: let the process thread run every change queued before a bounce
+ * (track_set_mute, faders, plug-in parameters are queued as realtime events;
+ * a playlist change from region_set_warp/clear_warp, undo or redo queues a
+ * disk-buffer overwrite that the butler must finish first), and their declick
+ * ramps settle, before the export starts. A queued mute otherwise took effect
+ * inside the bounce (its first ~50 ms faded out), or, before session_export.cc
+ * ran postponed events, not at all. Each fence is a realtime event queued
+ * after the previous one ran, so it runs in a later process cycle than
+ * everything queued before it (postponed events too: they stay in order).
+ * Returns false when the engine did not run them within timeout_ms. */
+static bool
+hx_settle_queued_changes (ARDOUR::Session& session, PBD::EventLoop* loop, int timeout_ms)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return false;
+	}
+	const double sr  = std::max (1.0, (double)session.nominal_sample_rate ());
+	const double bs  = std::max (16.0, (double)ae->samples_per_cycle ());
+	const int    nfc = 2 + (int)std::ceil (0.1 * sr / bs); /* the changes' cycle, then >= 100 ms of audio after them */
+	const auto   deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	for (int c = 0; c < nfc; ++c) {
+		std::shared_ptr<std::atomic<bool> > ran (new std::atomic<bool> (false));
+		ARDOUR::SessionEvent* ev = new ARDOUR::SessionEvent (ARDOUR::SessionEvent::RealTimeOperation, ARDOUR::SessionEvent::Add, ARDOUR::SessionEvent::Immediate, 0, 0.0);
+		ev->rt_slot    = [ran] () { ran->store (true); };
+		ev->rt_return  = ARDOUR::Session::rt_cleanup;
+		ev->event_loop = loop;
+		session.queue_event (ev);
+		while (!ran->load ()) {
+			if (std::chrono::steady_clock::now () > deadline || hx_stopping.load ()) {
+				return false;
+			}
+			std::this_thread::sleep_for (std::chrono::milliseconds (2));
+		}
+	}
+	return true;
+}
+
 static std::string
 hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
@@ -4327,6 +4368,10 @@ hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt:
 		if (hx_export_active) {
 			return jsonrpc_error (id, -32003, std::string ("An export is already running: ") + hx_export_active->id);
 		}
+	}
+
+	if (!hx_settle_queued_changes (session, loop, 10000)) {
+		PBD::warning << "MCPHttp: session_export_mix: queued changes did not settle within 10 s; exporting anyway" << endmsg;
 	}
 
 	ARDOUR::Session* sess   = &session;

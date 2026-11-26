@@ -50,6 +50,17 @@ The hypnomix web app becomes the whole interface, and Ardour's engine runs under
   Ardour's engine with no GUI, MCP and WebSockets surfaces on, a READY/ERROR line protocol for the app's
   supervisor; tested by `hypnomix/tests/engine_smoke.sh` (Dummy backend). If MCP latency hurts meters
   and waveforms, add a small dedicated WebSocket surface for meters and the playhead.
+- **Engine kit** (for the unified app): `cd tools/osx_packaging && ./osx_build --hypnomix --stack /opt/homebrew
+  --no-nls [--nodmg]` now also runs `hypnomix/fix_bundle.py` on the bundle and writes
+  `tools/osx_packaging/HypnomixEngine/` (untracked): `bin/hypnomix-engine` (launcher), `lib/` (the engine, the
+  libraries it loads, surfaces incl. mcp_http and websockets, panners, backends, LV2 ACE + hx plug-ins and the LV2
+  specs), `share/` (config, export formats, templates, Lua scripts, MIDNAM files, web surfaces). The app copies it
+  to `Contents/Resources/engine/` and runs `engine/bin/hypnomix-engine`. It needs no Homebrew:
+  `hypnomix/tests/engine_kit_test.py KIT` copies it to a temp app, runs it under `sandbox-exec` with
+  /opt/homebrew, /usr/local and the source tree unreadable and a clean environment (import a stem over MCP, add
+  ACE + hx plug-ins, peaks, export, SIGTERM), and checks with `DYLD_PRINT_LIBRARIES` that every image it loads is
+  the kit's or the system's. About 100 MB (128 Mach-O files). `--nodmg` stops before the video tools, signing and
+  the DMG (the DMG step drives Finder with AppleScript).
 
 ## Two downloads
 
@@ -65,9 +76,37 @@ the same updater and the same virus-scanned release process. The full download c
 
 ## Known issues (2026-11-26)
 
-- Warp: `warp_test.py` "bounce after clear is the original" failed once under load (correlation 0.33, lag 0) and
-  passed 47/47 twice when run alone. Likely an export started right after `region_clear_warp` reading stale disk
-  buffers: make the export wait for the butler to refill (or re-locate) after a playlist change.
+- Fixed (2026-11-26): the warp bounce race. `warp_test.py` "bounce after clear is the original" failed 1-3 times in
+  12 runs under load (correlation 0.33, lag 0). It was not the warp render or the disk readers: the bounce was the
+  original vocal PLUS the bursts track, i.e. the `track_set_mute` sent just before the export never applied.
+  `track_set_mute` queues a realtime event; one arriving while the butler is still busy (the playlist overwrite
+  after `region_clear_warp`/undo/redo) is postponed into `immediate_events`, which only `process_with_events()`
+  runs, and an export never calls it, so the mute applied after the bounce. Fixes: `Session::process_export_fw`
+  runs postponed control changes and buffer overwrites (holding the export until it can), and
+  `session_export_mix` first waits for everything queued to run plus >= 100 ms of audio (declick ramps, which
+  otherwise faded the muted track out over the bounce's first 50 ms). Proved under load (8-12 CPU hogs, 3-4 tests
+  in parallel, load average 8-76): that check passed in all of ~150 runs since (it failed in 4 of 24 before), including the last 12 in a row
+  with 8 CPU hogs (`test-sessions/engine-fork/proof10/`).
+  Found on the way: under load the reopened engine sometimes crashed (heap corruption: several
+  PeakFileBuilder threads logging "cannot open _peakpath" at once). Warp renders live in `audiofiles/warped/`, and
+  `Session::construct_peak_filepath` went up a fixed four folders, so their peak files were looked for in
+  `SESSION/interchange/peaks` (missing): never built, and the errors raced on the (not thread-safe) error stream.
+  It now takes everything before the last `/interchange/`.
+- Not fixed: in a NEW session's first engine run every bounce comes out 1040 samples off (Dummy backend, buffer
+  1024; a reopened session's bounces are sample-exact). `warp_test.py` therefore compares bounces within one run,
+  and that is still racy under load: 6 of ~100 runs at load average 37-76, and 1 of 12 with one test and 8 CPU
+  hogs, failed "bounce of the warped track ... aligned like an unwarped bounce in the same run" because the run's
+  FIRST bounce came out at 0 and the later ones at 1040 (the offset sets in a moment after the import; a bounce
+  that runs before that is at 0, like a reopened session's). Ruled out: input auto-connect (off in the user config: still 1040),
+  waiting/sleeping between bounces or save before them (still 1040), refreshing latencies
+  (`AudioEngine::update_latencies`) before the export, and waiting for the imported track's output to be
+  auto-connected (both tried, no change, reverted). Leading suspect: the export's master-bus alignment
+  (`ExportGraphBuilder::add_config`: `_master_align` from the master's `connected_latency`, and the port
+  delay lines in `PortExportChannel::prepare_export`), which reads the Dummy backend's systemic output latency
+  (3/4 of a cycle on physical outputs) once the master is connected after the import, while the session's
+  first latency pass ran before. Reproduce: `test-sessions/engine-fork/lagprobe.py DIR PORT a b` (prints each
+  bounce's lag; always -1040 in a fresh session), and `test-sessions/engine-fork/loadloop.sh RUNS PARALLEL HOGS
+  LABEL` (warp_test under CPU hogs; logs in `test-sessions/engine-fork/LABEL/`, earlier runs: load1-6, final1-4).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

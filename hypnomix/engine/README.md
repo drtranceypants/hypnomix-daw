@@ -44,6 +44,24 @@ engine) the engine refuses with `ERROR MCP port N is already in use` before touc
 Run it from the build tree with `hypnomix/engine/engine-dev`; in the app bundle it is
 `Contents/MacOS/hypnomix-engine` (a small script that sets the bundle paths and execs `Contents/lib/hypnomix-engine`).
 
+The engine kit, for an app that embeds the engine: `osx_build --hypnomix` (via `hypnomix/fix_bundle.py
+--engine-kit`) writes `tools/osx_packaging/HypnomixEngine/`:
+
+```
+HypnomixEngine/bin/hypnomix-engine   launcher: sets ARDOUR_DATA/CONFIG/DLL_PATH to the kit, clears ARDOUR_*_PATH
+                                     and DYLD_* overrides, execs lib/hypnomix-engine (same pid)
+HypnomixEngine/lib/                  the engine and every library it loads, surfaces/ (mcp_http, websockets, ...),
+                                     panners/, backends/ (Dummy, CoreAudio), LV2/ (ACE, hx-limiter, hx-utility, specs)
+HypnomixEngine/share/                system_config, export formats, templates, Lua scripts, MIDNAM files, web surfaces
+```
+
+Copy the folder to `Contents/Resources/engine/` and run `Contents/Resources/engine/bin/hypnomix-engine` with the
+options above. It keeps the bundle's `lib/` layout, so its `@executable_path/../lib/NAME` references resolve
+in place; nothing in it points at Homebrew or the build tree (`fix_bundle.py --check-kit DIR`). An app that
+signs itself must re-sign the kit's Mach-O files with its own identity. Test:
+`hypnomix/tests/engine_kit_test.py tools/osx_packaging/HypnomixEngine` (copied to a temp app, run sandboxed with
+Homebrew unreadable, MCP import, plug-ins, peaks, export, stop; DYLD_PRINT_LIBRARIES check).
+
 Test: `hypnomix/tests/engine_smoke.sh` (Dummy backend: create, MCP calls with curl, save, SIGTERM,
 reopen, persistence, no save unless asked, `--save-on-exit`, SIGINT, SIGTERM while plug-in adds are
 in flight, bad numeric options, error lines).
@@ -57,6 +75,9 @@ Notes:
   to stderr when 4820 is taken, and is harmless otherwise.
 - The WebSockets surface (upstream code) listens on all interfaces on port 3818, not only localhost.
   Use `--no-websockets` until it is limited to 127.0.0.1 like MCP.
+- `session_export_mix` first lets the process thread run everything queued before it (mutes, faders, plug-in
+  parameters, a playlist change's buffer refill) and then >= 100 ms of audio, so their declick ramps are not
+  in the bounce.
 - Nothing stops two engines (or the GUI and an engine) from opening the same session at once; the
   supervisor must make sure only one process owns a session.
 - The engine does not watch its parent: if the supervisor dies without signalling it, the engine

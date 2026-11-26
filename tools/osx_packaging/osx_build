@@ -15,6 +15,7 @@ mkdir -p "$CACHEDIR"
 
 MIXBUS=
 HYPNOMIX=
+NODMG=
 VBM=
 WITH_HARVID=1
 WITH_XJADEO=1
@@ -106,6 +107,7 @@ while [ $# -gt 0 ] ; do
 	#
 
 	--noharvid) shift ;;
+	--nodmg) NODMG=1 ; shift ;;
 	--nostrip) STRIP= ; shift ;;
 	--clean) CLEANBUILD=1 ; shift ;;
 	--sysdeps) PRINT_SYSDEPS=1; shift ;;
@@ -270,7 +272,14 @@ rm -f Resources/InfoPlist.strings
 MAIN_EXECUTABLE=$EXECUTABLE
 
 echo "Copying ardour executable ...."
-cp $BUILD_ROOT/gtk2_ardour/ardour-$release_version $APPROOT/MacOS/$MAIN_EXECUTABLE
+GUI_EXE=$BUILD_ROOT/gtk2_ardour/ardour-$release_version
+if ! test -x $GUI_EXE ; then
+	# waf names the executable after the version at configure time; every commit since changes release_version
+	cfg_version=`sed -n "s/^VERSION = '\(.*\)'$/\1/p" $BUILD_ROOT/c4che/_cache.py`
+	echo "No ardour-$release_version: using the configured build's ardour-$cfg_version"
+	GUI_EXE=$BUILD_ROOT/gtk2_ardour/ardour-$cfg_version
+fi
+cp $GUI_EXE $APPROOT/MacOS/$MAIN_EXECUTABLE
 if test x$MIXBUS != x ; then
 	cp  Mixbus.icns $Resources/appIcon.icns
 elif test x$LIVETRAX != x ; then
@@ -749,6 +758,19 @@ fi
 
 echo "Creating $APPNAME packaging directory"
 mv $APPDIR $PRODUCT_PKG_DIR/
+
+# Hypnomix: make the bundle self-contained (Homebrew @rpath libraries, ad-hoc signatures) and build the
+# engine kit another app embeds as Contents/Resources/engine (see hypnomix/fix_bundle.py)
+if test x$HYPNOMIX != x ; then
+	echo "Fixing up the bundle and building the engine kit (HypnomixEngine/) ..."
+	rm -rf HypnomixEngine
+	python3 ../../hypnomix/fix_bundle.py ${PRODUCT_PKG_DIR}/${APPDIR} --engine-kit HypnomixEngine || exit 1
+fi
+
+if test x$NODMG != x ; then
+	echo "Done: ${PRODUCT_PKG_DIR}/${APPDIR} (--nodmg: no video tools, signing or DMG)"
+	exit 0
+fi
 
 ################################################################################
 # from here on $PRODUCT_PKG_DIR/ prefix is needed

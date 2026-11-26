@@ -368,6 +368,37 @@ Session::process_export_fw (pframes_t nframes)
 		merge_event (ev);
 	}
 
+	/* Hypnomix: process_event () postpones every event that arrives while
+	 * butler work is pending (a playlist change's buffer overwrite, the
+	 * export's own stop) into immediate_events, and only
+	 * process_with_events () runs that list, which an export never calls.
+	 * A control change queued just before the export (a mute set by MCP
+	 * right after region_clear_warp) then stayed unapplied for the whole
+	 * bounce. Run the postponed control changes and buffer overwrites
+	 * here, and hold the export (as above, while the butler is busy) until
+	 * they have run. Transport events stay postponed: the export owns the
+	 * transport.
+	 */
+	if (!immediate_events.empty ()) {
+		bool waiting = false;
+		for (Events::iterator i = immediate_events.begin (); i != immediate_events.end ();) {
+			SessionEvent* iev = *i;
+			if (iev->type != SessionEvent::RealTimeOperation && iev->type != SessionEvent::Overwrite && iev->type != SessionEvent::OverwriteAll) {
+				++i;
+				continue;
+			}
+			if (non_realtime_work_pending ()) {
+				waiting = true;
+				break;
+			}
+			i = immediate_events.erase (i);
+			process_event (iev);
+		}
+		if (waiting) {
+			return;
+		}
+	}
+
 	if (_remaining_latency_preroll > 0) {
 		samplepos_t remain = std::min ((samplepos_t)nframes, _remaining_latency_preroll);
 
