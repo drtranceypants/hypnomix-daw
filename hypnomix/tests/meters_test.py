@@ -428,6 +428,23 @@ def main():
         check("track_bounce: an unknown argument is refused", "error" in r, json.dumps(r)[:200])
         r = m.raw("track_bounce", {"track_id": "999999999", "path": str(out)})
         check("track_bounce: an unknown track is refused", "error" in r)
+        for name, end in (("a huge end_samples is refused (no endless bounce)", 1e300), ("a range over 2 hours is refused", sr * 3600 * 3)):
+            r = m.raw("track_bounce", {"track_id": str(tr1["id"]), "path": str(out), "start_samples": 0, "end_samples": end})
+            if not check("track_bounce: " + name, "error" in r, json.dumps(r)[:200]):
+                eng.kill()   # it started a bounce that would fill the disk: stop the engine (the checks after this fail)
+                break
+        # another track soloed: this one bounces silent, and the reply says why
+        try:
+            m.call("track_set_solo", {"id": str(tr2["id"]), "value": True})
+            time.sleep(0.5)
+            b = m.call("track_bounce", {"track_id": str(tr1["id"]), "path": str(work / "bounce-solo.wav"), "start_samples": 0,
+                                        "end_samples": sr, "wait_ms": 120000}, timeout=180)
+            check("track_bounce: silenced by another track's solo is reported", b.get("silencedBySolo") is True and b.get("muted") is False,
+                  json.dumps(b)[:300])
+            m.call("track_set_solo", {"id": str(tr2["id"]), "value": False})
+            time.sleep(0.5)
+        except RuntimeError as e:
+            check("track_bounce: silenced by another track's solo is reported", False, str(e))
 
         # the song card
         c = m.call("session_get_card")

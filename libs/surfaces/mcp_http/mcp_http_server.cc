@@ -4876,14 +4876,18 @@ hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 	if (!hx_arg_number (root, { "start_samples", "startSamples" }, s_opt) || !hx_arg_number (root, { "end_samples", "endSamples" }, e_opt) || !hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) || !hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms)) {
 		return jsonrpc_error (id, -32602, "start_samples, end_samples, bit_depth and wait_ms must be numbers");
 	}
-	const int bits = bits_opt ? (int)*bits_opt : 24;
-	if (bits != 16 && bits != 24 && bits != 32) {
+	if (bits_opt && *bits_opt != 16 && *bits_opt != 24 && *bits_opt != 32) {
 		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32 (32 = float)");
 	}
+	const int bits = bits_opt ? (int)*bits_opt : 24;
 	samplepos_t start = 0, end = 0;
 	if (s_opt || e_opt) {
 		if (!s_opt || !e_opt) {
 			return jsonrpc_error (id, -32602, "Give both start_samples and end_samples, or neither (session range)");
+		}
+		/* a huge end (1e300, or past what a sample position holds) must not start a bounce that never ends */
+		if (!std::isfinite (*s_opt) || !std::isfinite (*e_opt) || *s_opt < 0 || *e_opt > 4.0e15) {
+			return jsonrpc_error (id, -32602, "start_samples and end_samples must be sample positions (0 or more)");
 		}
 		start = (samplepos_t)llround (*s_opt);
 		end   = (samplepos_t)llround (*e_opt);
@@ -4893,6 +4897,9 @@ hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 	}
 	if (start < 0 || end <= start) {
 		return jsonrpc_error (id, -32602, "Nothing to bounce: set start_samples/end_samples (end > start), or give the session a range");
+	}
+	if (end - start > (samplepos_t)std::max<samplecnt_t> (8000, session.nominal_sample_rate ()) * 3600 * 2) {
+		return jsonrpc_error (id, -32602, "The range is longer than 2 hours: give a shorter start_samples/end_samples");
 	}
 	{
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
@@ -5018,7 +5025,8 @@ hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		std::ostringstream st;
 		st << js.substr (0, js.size () - 1) << ",\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (route->name ()) << "\""
 		   << ",\"source\":\"track output (after its plug-ins, fader and pan; not its sends)\""
-		   << ",\"muted\":" << (route->muted () ? "true" : "false") << "}";
+		   << ",\"muted\":" << (route->muted () ? "true" : "false")
+		   << ",\"silencedBySolo\":" << (route->muted_by_others_soloing () ? "true" : "false") << "}"; /* another track soloed: it bounces silent too */
 		return hx_result (id, text, st.str ());
 	};
 	if (!job) {

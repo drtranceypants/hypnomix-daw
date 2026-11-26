@@ -4339,7 +4339,7 @@ R"mcp(
     {
       "name": "track_bounce",
       "title": "Bounce One Track",
-      "description": "Bounce one track or bus through its own chain (its output: after its plug-ins, fader and pan; not its sends, not the master) to a WAV, for review A/Bs. Offline, like session_export_mix, and shares its job list: poll export_status, or give wait_ms. A muted track bounces silent (the reply says muted). Range: start_samples/end_samples, or the session range.",
+      "description": "Bounce one track or bus through its own chain (its output: after its plug-ins, fader and pan; not its sends, not the master) to a WAV, for review A/Bs. Offline, like session_export_mix, and shares its job list: poll export_status, or give wait_ms. A muted track bounces silent (the reply says muted), and so does one silenced by another track's solo (silencedBySolo). Range: start_samples/end_samples, or the session range; at most 2 hours.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -4410,6 +4410,9 @@ R"mcp(
             "type": "string"
           },
           "muted": {
+            "type": "boolean"
+          },
+          "silencedBySolo": {
             "type": "boolean"
           },
           "analysis": {
