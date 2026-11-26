@@ -19,7 +19,9 @@ session with all four stems) is copied to --session and opened; its other tracks
 4. One undo step per comp (session_undo restores the comp's regions exactly; session_redo the comp); undoing
    all three gives the original comp back.
 5. Refusals: an unknown take, a range shorter than the crossfade, the comp given as the take, missing ranges.
-6. Save, stop, reopen: the takes are still there (unused playlists are saved with the session).
+6. Empty takes (playlist_new, never filled) on Comp and on a second track, and an empty plain playlist. Save,
+   stop, reopen: the takes are still there with the same numbers (empty takes too), the empty plain playlist is
+   not (Ardour drops other empty unused playlists), and a new take gets the next number.
 7. --record: a recording pass on the Dummy backend (silent input) lands on the comp and in a new take 4.
 Exit status = number of failed checks.
 """
@@ -332,12 +334,36 @@ try:
               new_comp and t4[0]["regions"][0]["positionSamples"] == new_comp[0][0] and
               t4[0]["regions"][0]["lengthSamples"] == new_comp[0][1], json.dumps(t4)[:300])
 
-    # 6. save, reopen
+    # 6. save, reopen. Empty takes (made and never filled) on two tracks are kept with their numbers; an empty
+    # plain playlist is still dropped, as in Ardour.
+    nums = lambda tl: [k["take"] for k in tl["takes"]]
+    last = max(nums(must("take_list", {"track_id": track})))
+    e1 = must("playlist_new", {"track_id": track})
+    check(f"an empty take on Comp is take {last + 1}", e1["isTake"] and e1["take"] == last + 1 and e1["regionCount"] == 0, json.dumps(e1))
+    must("tracks_add", {"type": "audio", "name": "Second"})
+    track2 = next(t["id"] for t in must("tracks_list", {"includeHidden": False}).get("tracks", []) if t["name"] == "Second")
+    e2 = [must("playlist_new", {"track_id": track2}) for _ in range(2)]
+    check("two empty takes on Second are takes 1 and 2", [p["take"] for p in e2] == [1, 2] and all(p["regionCount"] == 0 for p in e2), json.dumps(e2))
+    scratch = must("playlist_new", {"track_id": track2, "name": "Second scratch"})
+    check("... and an empty plain playlist beside them", not scratch["isTake"], json.dumps(scratch))
     before = must("take_list", {"track_id": track})
+    before2 = must("take_list", {"track_id": track2})
     must("session_save")
     stop()
     start(new=False)
     after = must("take_list", {"track_id": track})
+    after2 = must("take_list", {"track_id": track2})
+    check(f"after reopen Comp still has its empty take {last + 1}", nums(after) == nums(before) and nums(after)[-1] == last + 1 and
+          not after["takes"][-1]["regions"] and after["takes"][-1]["id"] == e1["id"], json.dumps(nums(after)))
+    check("after reopen Second still has its empty takes 1 and 2 (same ids)", nums(after2) == [1, 2] and
+          [k["id"] for k in after2["takes"]] == [p["id"] for p in e2] and not any(k["regions"] for k in after2["takes"]),
+          json.dumps(after2["takes"])[:300])
+    names2 = [p["name"] for p in must("playlist_list", {"track_id": track2})["playlists"]]
+    check("the empty plain playlist is not saved (Ardour's rule for other empty unused playlists)", "Second scratch" not in names2, json.dumps(names2))
+    n1 = must("playlist_new", {"track_id": track})
+    n2 = must("playlist_new", {"track_id": track2})
+    check(f"a new take after reopen gets the next number (Comp {last + 2}, Second 3)", n1["take"] == last + 2 and n2["take"] == 3,
+          json.dumps([n1["take"], n2["take"]]))
     strip = lambda tl: [(k["name"], [(r["positionSamples"], r["lengthSamples"], r["sourceName"]) for r in k["regions"]]) for k in tl["takes"]]
     check("after save and reopen the takes are all there", strip(before) == strip(after), json.dumps(strip(after))[:300])
     check("... and the comp too", [(r["positionSamples"], r["lengthSamples"]) for r in before["comp"]["regions"]] ==
