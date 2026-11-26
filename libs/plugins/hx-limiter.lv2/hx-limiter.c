@@ -163,6 +163,8 @@ next_pow2 (uint32_t v)
 	return p;
 }
 
+static inline float segment_peak (const HxLimiter* self, const float* h, uint32_t pos);
+
 static void
 reset_envelope (HxLimiter* self, double g)
 {
@@ -177,7 +179,7 @@ reset_envelope (HxLimiter* self, double g)
 }
 
 static void
-set_lookahead (HxLimiter* self, float ms)
+set_lookahead (HxLimiter* self, float ms, bool tp)
 {
 	uint32_t la = (uint32_t)lrint (ms * 1e-3 * self->rate);
 	if (la < 1) la = 1;
@@ -185,11 +187,50 @@ set_lookahead (HxLimiter* self, float ms)
 	if (la == self->la) {
 		return;
 	}
-	/* keep the current gain so changing the lookahead never lets a peak through un-limited */
-	const double g = self->la ? self->box_sum / self->la : 1.0;
+	/* keep the current gain so changing the lookahead never jumps the gain up */
+	double g = self->la ? self->box_sum / self->la : 1.0;
+	if (g > 1.0) g = 1.0;
 	self->la = la;
 	self->latency = DET + la - 1;
-	reset_envelope (self, g < 1.0 ? g : 1.0);
+	if (!self->initialized) {
+		reset_envelope (self, g);
+		return;
+	}
+	/* The L-1 samples already detected but not yet output under the new delay lost their place in the old
+	 * envelope (the delay changed under them). Re-detect them: the box is filled with the lowest gain any of
+	 * them needs, and their required gains go back into the running-minimum queue, so the hold keeps
+	 * covering them as new samples arrive. This keeps the ceiling across a lookahead change. */
+	reset_envelope (self, g);
+	const uint32_t mask = self->hmask;
+	const uint32_t qm   = self->q_cap - 1;
+	const uint32_t npipe = la - 1;
+	double g0 = g;
+	for (uint32_t t = 0; t < npipe; ++t) {
+		const uint32_t j = (self->hpos - DET - (npipe - 1 - t)) & mask; /* oldest first */
+		float pk = fmaxf (fabsf (self->hist[0][j]), fabsf (self->hist[1][j]));
+		if (tp) {
+			const uint32_t a = (j + DET) & mask;      /* segment after j */
+			const uint32_t b = (j + DET - 1) & mask;  /* segment before j */
+			pk = fmaxf (pk, fmaxf (segment_peak (self, self->hist[0], a), segment_peak (self, self->hist[1], a)));
+			pk = fmaxf (pk, fmaxf (segment_peak (self, self->hist[0], b), segment_peak (self, self->hist[1], b)));
+		}
+		const float gt = pk > self->ceil ? (float)(self->ceil / pk) : 1.f;
+		while (self->q_tail != self->q_head && self->q_val[(self->q_tail - 1) & qm] >= gt) {
+			--self->q_tail;
+		}
+		self->q_val[self->q_tail & qm] = gt;
+		self->q_idx[self->q_tail & qm] = self->k;
+		++self->q_tail;
+		++self->k;
+		if (gt < g0) g0 = gt;
+	}
+	if (g0 < g) {
+		for (uint32_t i = 0; i < la; ++i) {
+			self->box[i] = g0;
+		}
+		self->box_sum = g0 * la;
+		self->env = g0;
+	}
 }
 
 static LV2_Handle
@@ -221,7 +262,7 @@ instantiate (const LV2_Descriptor*     descriptor,
 	}
 	design_interpolator (self);
 	self->la = 0;
-	set_lookahead (self, 1.5f);
+	set_lookahead (self, 1.5f, true);
 	self->rel_ms = -1;
 	return (LV2_Handle)self;
 }
@@ -288,7 +329,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 	const bool   tp     = *port[HXL_TRUEPEAK] > 0.5f;
 	const float  rel    = clampf (*port[HXL_RELEASE], 5.f, 1000.f);
 
-	set_lookahead (self, clampf (*port[HXL_LOOKAHEAD], 0.5f, (float)MAX_LA_MS));
+	set_lookahead (self, clampf (*port[HXL_LOOKAHEAD], 0.5f, (float)MAX_LA_MS), tp);
 	if (rel != self->rel_ms) {
 		self->rel_ms   = rel;
 		self->rel_coef = 1.0 - exp (-1.0 / (rel * 1e-3 * self->rate));

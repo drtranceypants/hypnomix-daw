@@ -40,6 +40,14 @@ CHAIN = [
     ("Limiter", "Hypnomix Limiter", "urn:hypnomix:limiter",
      {"Gain": 0, "Ceiling": "ceiling", "Release": "release", "Lookahead": 1.5, "True Peak": 1}),
 ]
+# an older Hypnomix without the LV2 devices: the same fallbacks as the Lua action
+FALLBACK = {
+    "Hypnomix Utility": [("Hypnomix Bass Mono", {"Mono below": 120})],
+    "Hypnomix Limiter": [("x42-dpl Digital Peak Limiter Stereo", {"Input Gain": 0, "Threshold": "ceiling",
+                                                                   "Release": "release_s"}),
+                         ("ACE Compressor (stereo)", {"Attack": 0.1, "Release": "release", "Knee": 0, "Ratio": 20,
+                                                      "Threshold": "ceiling", "Makeup": 0})],
+}
 CHARACTER = {0: {"release": 120, "glue_attack": 30}, 1: {"release": 60, "glue_attack": 30},
              2: {"release": 20, "glue_attack": 10}}
 
@@ -110,13 +118,15 @@ def param_index(d, label):
     return None
 
 
-def plugin_id(m, search):
+def plugin_id(m, search, required=True):
     lst = m.call("plugin_list_available", search=search)
     items = lst.get("plugins", lst) if isinstance(lst, dict) else lst
     for p in items:
         if p.get("name") == search:
             return p.get("pluginId") or f"{p.get('type')}:{p.get('uniqueId')}"
-    raise SystemExit(f"{search} is not installed")
+    if required:
+        raise SystemExit(f"{search} is not installed")
+    return None
 
 
 def find(m, rid, name):
@@ -160,12 +170,25 @@ def cmd_build(m, a):
     card = values(md, outputs=False)
     ch = CHARACTER.get(int(round(card.get("Limiter", 0) or 0)), CHARACTER[0])
     var = {"ceiling": card.get("Ceiling dBTP", -1), **ch}
+    var["release_s"] = var["release"] / 1000.0
     if mi > 0 and not a.replace:
         raise SystemExit(f"the master has {mi} plug-in(s) before Hypnomix Main: run with --replace to remove them")
+    # find every plug-in (or its fallback) before removing anything, so a missing one leaves the master as it was
+    steps = []
+    for stage, search, _uid, sets in CHAIN:
+        pid = plugin_id(m, search, required=False)
+        for alt, alt_sets in ([] if pid else FALLBACK.get(search, [])):
+            pid = plugin_id(m, alt, required=False)
+            if pid:
+                search, sets = alt, alt_sets
+                break
+        if not pid:
+            raise SystemExit(f"{search} is not installed")
+        steps.append((stage, pid, sets))
     for _ in range(mi):
         m.call("plugin_remove", id=mr["id"], pluginIndex=0)
-    for pos, (stage, search, _uid, sets) in enumerate(CHAIN):
-        m.call("plugin_add_by_plugin_id", id=mr["id"], pluginId=plugin_id(m, search), position=pos)
+    for pos, (stage, pid, sets) in enumerate(steps):
+        m.call("plugin_add_by_plugin_id", id=mr["id"], pluginId=pid, position=pos)
         d = m.call("plugin_get_description", id=mr["id"], pluginIndex=pos)
         for label, v in sets.items():
             idx = param_index(d, label)

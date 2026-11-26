@@ -299,6 +299,20 @@ class Limiter(unittest.TestCase):
         y = p.process(x, block=256, on_block=mv)
         self.assertLessEqual(true_peak(y, sr), -0.5 + 0.1)
 
+    def test_lookahead_change_keeps_the_ceiling(self):
+        """A peak already inside the look-ahead when Lookahead changes (longer or shorter) is still limited."""
+        sr, B = 48000, 512
+        at = B * 20
+        for la0, la1 in ((1.5, 10.0), (10.0, 0.5), (1.5, 3.0), (5.0, 1.5)):
+            worst = -99.0
+            for off in range(1, 600, 7):
+                x = np.full((sr // 2, 2), 0.01, np.float32)
+                x[at - off] = (1.0, 1.0)
+                p = self.plug(sr, ceiling=-6, lookahead=la0)
+                y = p.process(x, block=B, on_block=lambda b, st: p.set("lookahead", la1) if st == at else None)
+                worst = max(worst, db(np.max(np.abs(y))))
+            self.assertLessEqual(worst, -6.0 + 0.01, f"lookahead {la0} -> {la1}: {worst:.2f} dBFS")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

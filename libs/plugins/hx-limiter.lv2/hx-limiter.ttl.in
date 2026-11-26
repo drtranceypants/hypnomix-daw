@@ -123,7 +123,7 @@
 
     rdfs:comment """
 Look-ahead brickwall limiter that holds a true-peak ceiling (inter-sample peaks found with 4x oversampling,
-as ITU-R BS.1770 measures them), so a master stays under the ceiling after AAC/MP3 encoding headroom checks.
+as ITU-R BS.1770 measures them). Lossy encoding (AAC/MP3) can still add overs above the ceiling: check the encoded file.
 Gain drives into the limiter; Release sets recovery; the output never exceeds the ceiling.
 """ ;
 

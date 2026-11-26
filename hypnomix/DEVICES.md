@@ -96,7 +96,7 @@ crossover moves, polarity/gain/balance/mute/DC, no zipper on jumps, CPU. Limiter
 output delay, true peak <= ceiling + 0.1 dB on hard sines (fs/4 at 45 degrees, 7.35, 15, 19 kHz) with +12 dB of
 gain, on clicks + noise at every lookahead, while every control moves, on the Hollow stems summed (+6 dB into
 -1 dBTP: -1.044 dBTP) and on the Hollow remix master (+4 / +8 dB into -1 dBTP: -1.044; into -2: -2.044), measured
-with hypnomix's `dsp.true_peak`; identical output for 1- and 1024-sample blocks. In Ardour: `HM_LUA=build
+with hypnomix's `dsp.true_peak`; identical output for 1- and 1024-sample blocks; a click already inside the look-ahead when Lookahead changes (longer or shorter) stays under the ceiling (the samples still waiting are re-detected; the change itself skips or repeats a few samples as the latency moves). In Ardour: `HM_LUA=build
 test_lua_meters.py` builds the chain in this build's luasession and gets Hypnomix Utility and Hypnomix Limiter
 (Match target still lands on -14 LUFS through them); lilv's `lv2info` / `lv2_validate` read both bundles cleanly.
 
