@@ -4862,6 +4862,41 @@ hxg_feeds (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::PluginInsert>& pi)
 	return out;
 }
 
+/* does `from` reach `to` through the routing as it is now (outputs, sends, sidechain inputs)? Route::feeds ()
+ * reads the session's route graph, which is only resorted later (from the backend), so a connection made a
+ * moment ago is not in it yet (checker fix: group_add made a bus loop that way) */
+static bool
+hxg_reaches (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& from, const std::shared_ptr<ARDOUR::Route>& to)
+{
+	if (!from || !to) {
+		return false;
+	}
+	if (from->feeds (to)) {
+		return true;
+	}
+	std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> todo (1, from);
+	std::set<ARDOUR::Route*>                    seen;
+	seen.insert (from.get ());
+	while (!todo.empty ()) {
+		std::shared_ptr<ARDOUR::Route> a = todo.back ();
+		todo.pop_back ();
+		for (auto const& b : *rl) {
+			if (b == a || seen.count (b.get ()) || b->is_auditioner ()) {
+				continue;
+			}
+			if (a->direct_feeds_according_to_reality (b)) {
+				if (b == to) {
+					return true;
+				}
+				seen.insert (b.get ());
+				todo.push_back (b);
+			}
+		}
+	}
+	return false;
+}
+
 /* the plug-in's own "use the sidechain" switch (ACE Compressor/Expander: "Sidechain"), if it has one */
 static bool
 hxg_sidechain_switch (const std::shared_ptr<ARDOUR::PluginInsert>& pi, uint32_t& ppi_out, uint32_t& cid_out, std::string& label)
@@ -5017,7 +5052,7 @@ hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 			if (src->is_singleton () || src->is_auditioner ()) {
 				return jsonrpc_error (id, -32602, "The master and monitor buses cannot feed a sidechain");
 			}
-			if (route->feeds (src)) {
+			if (hxg_reaches (s, route, src)) {
 				return jsonrpc_error (id, -32602, std::string ("Feedback: '") + route->name () + "' already feeds '" + src->name () + "', so '" + src->name () + "' cannot key it");
 			}
 			if (src->amp ()->input_streams ().n_audio () == 0) {
@@ -5033,31 +5068,39 @@ hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 			was.push_back (f.route->id ().to_s ());
 		}
 
-		/* 1. drop what feeds it now: sidechain sends are removed, direct connections undone */
-		for (auto const& f : hxg_feeds (s, pi)) {
-			if (f.send) {
-				std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
-				if (snd) {
-					snd->set_remove_on_disconnect (false);
+		/* what feeds it now goes AFTER the new feed is in place (checker fix): a send removed first frees its
+		 * send id at once while its ports are unregistered later, so the new send got the same name and its
+		 * ports failed to register ("Port already exists"), and the old feed was already gone */
+		const std::vector<HxgFeed> old_feeds = hxg_feeds (s, pi);
+		auto drop_old = [&] () {
+			for (auto const& f : old_feeds) {
+				if (f.send) {
+					std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
+					if (snd) {
+						snd->set_remove_on_disconnect (false);
+					}
+					f.route->remove_processor (f.send);
 				}
-				f.route->remove_processor (f.send);
 			}
-		}
-		if (std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ()) {
-			for (auto const& f : hxg_feeds (s, pi)) { /* direct connections left */
-				for (uint32_t i = 0; i < io->n_ports ().n_total (); ++i) {
-					std::shared_ptr<ARDOUR::Port> p = io->nth (i);
-					for (uint32_t k = 0; p && k < f.route->output ()->n_ports ().n_total (); ++k) {
-						std::shared_ptr<ARDOUR::Port> o = f.route->output ()->nth (k);
-						if (o && p->connected_to (o->name ())) {
-							io->disconnect (p, o->name ());
+			if (std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ()) {
+				for (auto const& f : old_feeds) { /* direct connections */
+					if (f.send) {
+						continue;
+					}
+					for (uint32_t i = 0; i < io->n_ports ().n_total (); ++i) {
+						std::shared_ptr<ARDOUR::Port> p = io->nth (i);
+						for (uint32_t k = 0; p && k < f.route->output ()->n_ports ().n_total (); ++k) {
+							std::shared_ptr<ARDOUR::Port> o = f.route->output ()->nth (k);
+							if (o && p->connected_to (o->name ())) {
+								io->disconnect (p, o->name ());
+							}
 						}
 					}
 				}
 			}
-		}
+		};
 
-		/* 2. feed it from the source */
+		/* feed it from the source, then drop the old feeds */
 		std::string switch_note;
 		if (src) {
 			if (!pi->has_sidechain () && !route->add_sidechain (pi)) {
@@ -5106,12 +5149,11 @@ hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 					a->connect (b->name ());
 				}
 			}
-			send->set_remove_on_disconnect (true);
-			if (tap == "post_fader") {
-				src->add_processor (send, ARDOUR::PostFader);
-			} else {
-				src->add_processor (send, ARDOUR::PreFader);
+			if (src->add_processor (send, tap == "post_fader" ? ARDOUR::PostFader : ARDOUR::PreFader) != 0) {
+				return jsonrpc_error (id, -32000, "The source track refused the sidechain send (the old feed is kept)");
 			}
+			send->set_remove_on_disconnect (true);
+			drop_old ();
 			uint32_t    sw_ppi = 0, sw_cid = 0;
 			std::string sw_label;
 			if (use_switch && hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
@@ -5121,7 +5163,10 @@ hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 					switch_note = std::string ("; '") + sw_label + "' switched on";
 				}
 			}
-		} else if (use_switch) {
+		} else {
+			drop_old ();
+		}
+		if (!src && use_switch) {
 			uint32_t    sw_ppi = 0, sw_cid = 0;
 			std::string sw_label;
 			if (hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
@@ -5284,9 +5329,14 @@ hxg_tidy_order (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g
 	}
 }
 
+/* a member leaving its group: when it was routed to the group's bus, it goes to the master again; a member of a
+ * plain route group (no bus), or one routed elsewhere, keeps its routing (checker fix: it was always rerouted) */
 static void
-hxg_to_master (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r)
+hxg_to_master (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::Route>& bus)
 {
+	if (!bus || !r->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (bus->input ()))) {
+		return;
+	}
 	r->output ()->disconnect ();
 	if (s.master_out () && r != s.master_out ()) {
 		r->output ()->connect_ports_to_bundle (s.master_out ()->input ()->bundle (), true, true);
@@ -5327,7 +5377,7 @@ hxg_members (ARDOUR::Session& s, const std::vector<std::string>& ids, const std:
 			  << bus->input ()->n_ports ().n_audio () << " input(s): it cannot be routed to the bus";
 			return m.str ();
 		}
-		if (bus && bus->feeds (r)) {
+		if (bus && hxg_reaches (s, bus, r)) {
 			return std::string ("Feedback: the group bus already feeds '") + r->name () + "'";
 		}
 		out.push_back (r);
@@ -5411,7 +5461,7 @@ hxg_group_create (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		if (!bus) {
 			s.remove_route_group (g);
 			for (auto const& r : members) {
-				hxg_to_master (s, r);
+				hxg_to_master (s, r, bus);
 			}
 			return jsonrpc_error (id, -32000, "Could not make the group bus");
 		}
@@ -5474,7 +5524,7 @@ hxg_dissolve (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g, 
 	const std::string                           name = g->name ();
 	for (auto const& r : m) {
 		g->remove (r);
-		hxg_to_master (s, r);
+		hxg_to_master (s, r, bus);
 		moved.push_back (r->id ().to_s ());
 	}
 	s.remove_route_group (g);
@@ -5530,7 +5580,7 @@ hxg_group_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		}
 		for (auto const& r : rm) {
 			g->remove (r);
-			hxg_to_master (s, r);
+			hxg_to_master (s, r, bus);
 		}
 		s.set_dirty ();
 		return hx_result (id, std::to_string (rm.size ()) + " track(s) taken out of '" + g->name () + "': they go to the master again (not in the undo history: group_add undoes it)",

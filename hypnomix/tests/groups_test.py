@@ -325,6 +325,30 @@ def main():
         check("after ungrouping the master still hears the song", any(x > -50 for x in dbs), master[:300])
         e = m.error("group_delete", {"group_id": gid})
         check("group_delete again: not found", "not found" in e, e)
+
+        # ---------------------------------------------------------------- checker regressions
+        # swapping the key source many times: the old send used to go first, and its send id came back before
+        # its ports were gone ("Port already exists"), losing the old feed
+        if other:
+            bad = []
+            for i in range(16):
+                s = (drums, other)[i % 2]
+                res = m.raw("plugin_set_sidechain", {"track_id": bass, "plugin_index": pidx, "source_track_id": s})
+                got = [x["trackId"] for x in (res.get("result", {}).get("structuredContent") or {}).get("sidechain", {}).get("sources", [])]
+                if "error" in res or res.get("result", {}).get("isError") or got != [s]:
+                    bad.append((i, s, json.dumps(res)[:200]))
+            check("16 source swaps: each one succeeds with one feed", not bad, bad)
+        # a loop through two group buses: the route graph is resorted later, so the check traces the routing
+        ga = m.call("group_create", {"name": "LoopA", "track_ids": [drums]})["group"]
+        gb = m.call("group_create", {"name": "LoopB", "track_ids": [ga["busId"]]})["group"]
+        e = m.error("group_add", {"group_id": ga["groupId"], "track_ids": [gb["busId"]]})
+        check("refused: a group bus loop made a moment ago", "Feedback" in e, e)
+        e = m.error("plugin_set_sidechain", {"track_id": bass, "plugin_index": pidx, "source_track_id": gb["busId"]})
+        check("a bus Drums does not feed can still key Bass", e == "", e)
+        m.call("plugin_set_sidechain", {"track_id": bass, "plugin_index": pidx, "source_track_id": "none"})
+        m.call("group_delete", {"group_id": gb["groupId"]})
+        m.call("group_delete", {"group_id": ga["groupId"]})
+        check("loop test groups removed", m.call("group_list")["groups"] == [])
     finally:
         stop(eng)
         if not a.keep:

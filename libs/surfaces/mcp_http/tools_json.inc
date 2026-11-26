@@ -4267,7 +4267,7 @@ R"mcp(
     {
       "name": "plugin_set_sidechain",
       "title": "Set Plug-in Sidechain",
-      "description": "Hypnomix: feed a plug-in's sidechain (key) input from another track, or from nothing. Makes a sidechain send on the source (pre-fader by default: after its plug-ins, before its fader, like Live's \"Post FX\"), connected to the plug-in's sidechain input; adds that input if the plug-in has sidechain pins but no input yet. Any feed it had before is removed first. A plug-in switch labelled \"Sidechain\" (ACE Compressor, ACE Expander) is switched on with a source and off without one unless set_switch is false. Not in the undo history: call again with previousSources to put it back. Read it with plugin_get_sidechain; the gain reduction shows in plugin_get_description's output ports.",
+      "description": "Hypnomix: feed a plug-in's sidechain (key) input from another track, or from nothing. Makes a sidechain send on the source (pre-fader by default: after its plug-ins, before its fader, like Live's \"Post FX\"), connected to the plug-in's sidechain input; adds that input if the plug-in has sidechain pins but no input yet. Any feed it had before is removed once the new one is in place. A plug-in switch labelled \"Sidechain\" (ACE Compressor, ACE Expander) is switched on with a source and off without one unless set_switch is false. Not in the undo history: call again with previousSources to put it back. Read it with plugin_get_sidechain; the gain reduction shows in plugin_get_description's output ports.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4424,7 +4424,7 @@ R"mcp(
     {
       "name": "group_remove",
       "title": "Remove Tracks from Group",
-      "description": "Hypnomix: take tracks out of a group: they leave the route group and their outputs go to the master again (they keep their place). Taking the last ones out removes the group and its bus; when the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history: group_add undoes it.",
+      "description": "Hypnomix: take tracks out of a group: they leave the route group and, when they were routed to its bus, their outputs go to the master again (members of a plain route group, or routed elsewhere, keep their routing; they keep their place). Taking the last ones out removes the group and its bus; when the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history: group_add undoes it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4456,7 +4456,7 @@ R"mcp(
     {
       "name": "group_delete",
       "title": "Ungroup",
-      "description": "Hypnomix: ungroup (Live's Ungroup): every member goes to the master again, the group bus is removed and the route group with it. When the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history.",
+      "description": "Hypnomix: ungroup (Live's Ungroup): every member routed to the group bus goes to the master again (others keep their routing), the group bus is removed and the route group with it. When the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history.",
       "inputSchema": {
         "type": "object",
         "properties": {
