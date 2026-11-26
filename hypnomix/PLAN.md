@@ -62,3 +62,9 @@ On the website's /download/ page and in Setup, people choose:
 
 The Assistant installer can add the DAW later (Setup → Extras); the full one includes everything. Both use
 the same updater and the same virus-scanned release process. The full download carries GPL source and a link to it.
+
+## Known issues (2026-11-26)
+
+- Warp: `warp_test.py` "bounce after clear is the original" failed once under load (correlation 0.33, lag 0) and
+  passed 47/47 twice when run alone. Likely an export started right after `region_clear_warp` reading stale disk
+  buffers: make the export wait for the butler to refill (or re-locate) after a playlist change.

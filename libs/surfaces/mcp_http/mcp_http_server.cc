@@ -6298,7 +6298,7 @@ dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_
 {
 	/* Hypnomix: an export rolls the transport itself; a stop or locate in the middle silently cuts the bounce
 	 * short (a scan would then judge a half-silent mix). Only reading the state is allowed meanwhile. */
-	if (tool_name != "transport/get_state") {
+	if (tool_name.compare (0, 10, "transport/") == 0 && tool_name != "transport/get_state") {
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		if (hx_export_active) {
 			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): the transport is busy until it finishes; check export_status");
