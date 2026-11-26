@@ -4263,6 +4263,288 @@ R"mcp(
         },
         "additionalProperties": true
       }
+    },
+    {
+      "name": "plugin_set_sidechain",
+      "title": "Set Plug-in Sidechain",
+      "description": "Hypnomix: feed a plug-in's sidechain (key) input from another track, or from nothing. Makes a sidechain send on the source (pre-fader by default: after its plug-ins, before its fader, like Live's \"Post FX\"), connected to the plug-in's sidechain input; adds that input if the plug-in has sidechain pins but no input yet. Any feed it had before is removed first. A plug-in switch labelled \"Sidechain\" (ACE Compressor, ACE Expander) is switched on with a source and off without one unless set_switch is false. Not in the undo history: call again with previousSources to put it back. Read it with plugin_get_sidechain; the gain reduction shows in plugin_get_description's output ports.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id of the track with the plug-in (tracks_list)"
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Plug-in index on that track (track_get_info plugins[].index)"
+          },
+          "source_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Route id of the track that keys it, or \"none\" / null to disconnect"
+          },
+          "tap": {
+            "type": "string",
+            "enum": [
+              "pre_fader",
+              "post_fader"
+            ],
+            "description": "Where the source is tapped (default pre_fader)"
+          },
+          "set_switch": {
+            "type": "boolean",
+            "description": "Also switch the plug-in's own Sidechain switch on/off (default true)"
+          }
+        },
+        "required": [
+          "track_id",
+          "plugin_index",
+          "source_track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "plugin_get_sidechain",
+      "title": "Get Plug-in Sidechains",
+      "description": "Hypnomix: what feeds plug-in sidechains. track_id + plugin_index: that plug-in; track_id: every plug-in on the track; nothing: every plug-in in the session that can take a key. Each entry: canSidechain, sidechainPins, hasSidechainInput, the plug-in's Sidechain switch, and sources [{trackId, name, kind send|direct, tap, sendDb}].",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "sidechains"
+        ],
+        "properties": {
+          "sidechains": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_create",
+      "title": "Create Group Track",
+      "description": "Hypnomix: a group track as Live has it: an Ardour route group plus its subgroup bus, made together. The tracks' outputs are routed to the new bus (named like the group), the bus goes to the master, and the bus sits right above its tracks, which move together under it. The bus fader is the group fader; the members' own faders, mutes and solos stay independent unless gain / mute / solo is true (shared through the route group). All tracks need the same number of output channels and must not be in another group. Not in the undo history: group_delete undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "gain": {
+            "type": "boolean",
+            "description": "members' faders move together (default false)"
+          },
+          "relative": {
+            "type": "boolean",
+            "description": "shared gain moves relatively (default true)"
+          },
+          "mute": {
+            "type": "boolean",
+            "description": "muting one mutes all (default false)"
+          },
+          "solo": {
+            "type": "boolean",
+            "description": "soloing one solos all (default false)"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$"
+          }
+        },
+        "required": [
+          "name",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_add",
+      "title": "Add Tracks to Group",
+      "description": "Hypnomix: add tracks to a group: they join the route group, their outputs go to the group bus, and they move under it. They must not be in another group, and need as many output channels as the bus has inputs. Not in the undo history: group_remove undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "group_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_remove",
+      "title": "Remove Tracks from Group",
+      "description": "Hypnomix: take tracks out of a group: they leave the route group and their outputs go to the master again (they keep their place). Taking the last ones out removes the group and its bus; when the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history: group_add undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_delete",
+      "title": "Ungroup",
+      "description": "Hypnomix: ungroup (Live's Ungroup): every member goes to the master again, the group bus is removed and the route group with it. When the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_set",
+      "title": "Set Group Properties",
+      "description": "Hypnomix: rename a group (and its bus), choose what its members share (gain, relative, mute, solo), switch the group on or off (active), fold or unfold it (folded: Ardour hides the members' lanes) and set its colour (group and bus). Only the fields given change. Not in the undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "gain": {
+            "type": "boolean"
+          },
+          "relative": {
+            "type": "boolean"
+          },
+          "mute": {
+            "type": "boolean"
+          },
+          "solo": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "folded": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_list",
+      "title": "List Groups",
+      "description": "Hypnomix: every route group with its subgroup bus (busId, or null for a plain route group), what it shares, folded, colour and members [{trackId, name, routedToBus}] in track order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
     }
   ]
 }

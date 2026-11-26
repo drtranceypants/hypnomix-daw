@@ -21,6 +21,10 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
   `region_clear_warp`.
 
+- **Sidechains and group tracks** (branch `groups`): MCP `plugin_set_sidechain` / `plugin_get_sidechain` and
+  `group_create` / `group_add` / `group_remove` / `group_delete` / `group_set` / `group_list` (a Live group track =
+  a RouteGroup plus its subgroup bus, made together); test `hypnomix/tests/groups_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
