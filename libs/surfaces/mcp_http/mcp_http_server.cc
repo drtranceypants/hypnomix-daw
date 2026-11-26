@@ -3045,6 +3045,7 @@ MCPHttpServer::start ()
 #endif
 
 	_info.port      = _port;
+	_info.iface     = "127.0.0.1"; /* Hypnomix: loopback only, never the LAN (the surface has no auth) */
 	_info.protocols = _protocols;
 	_info.gid       = -1;
 	_info.uid       = -1;
@@ -3162,6 +3163,23 @@ MCPHttpServer::handle_http (struct lws* wsi, ClientContext& ctx)
 		path = uri;
 
 		if (path == "/mcp") {
+			/* Hypnomix: the server is on by default, so a web page in the person's browser must not be
+			 * able to drive the DAW. Requests with no Origin (local tools, proxies) or a local one pass. */
+			char origin[256];
+			if (lws_hdr_copy (wsi, origin, sizeof (origin), WSI_TOKEN_ORIGIN) > 0) {
+				std::string o (origin);
+				bool local = false;
+				for (const char* ok : { "http://127.0.0.1", "http://localhost", "http://[::1]" }) {
+					std::string p (ok);
+					if (o == p || (o.compare (0, p.size (), p) == 0 && o.size () > p.size () && o[p.size ()] == ':')) {
+						local = true;
+					}
+				}
+				if (!local) {
+					PBD::warning << "MCPHttp: refused a request from origin " << o << endmsg;
+					return send_http_status (wsi, 403);
+				}
+			}
 			ctx.mcp_post = true;
 			return 0;
 		}
@@ -3190,7 +3208,14 @@ MCPHttpServer::handle_http_body_completion (struct lws* wsi, ClientContext& ctx)
 		return send_http_status (wsi, 400);
 	}
 
-	ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+	try {
+		ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+	} catch (std::exception const& e) {
+		/* Hypnomix: a tool call missing a required argument threw out of the service thread */
+		ctx.response_body = jsonrpc_error ("null", -32602, std::string ("Invalid params: ") + e.what ());
+	} catch (...) {
+		ctx.response_body = jsonrpc_error ("null", -32603, "Internal error");
+	}
 
 	if (ctx.response_body.empty ()) {
 		return send_http_status (wsi, 202);

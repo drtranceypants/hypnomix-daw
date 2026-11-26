@@ -141,7 +141,7 @@ ContourDesignGUI::ContourDesignGUI (ContourDesignControlProtocol& ccp)
 	sj_table->attach (*jog_label, 0,1, 1,2, FILL|EXPAND, FILL|EXPAND, /* xpadding = */ 12);
 	sj_table->attach (_jog_distance, 1,2, 1,2);
 
-	_keep_rolling.set_tooltip_text (_("If checked Ardour keeps rolling after jog or shuttle events. If unchecked it stops."));
+	_keep_rolling.set_tooltip_text (string_compose (_("If checked %1 keeps rolling after jog or shuttle events. If unchecked it stops."), PROGRAM_NAME));
 	_keep_rolling.signal_toggled().connect (sigc::mem_fun (*this, &ContourDesignGUI::toggle_keep_rolling));
 	_keep_rolling.set_active (_ccp.keep_rolling ());
 

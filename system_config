@@ -2,5 +2,9 @@
 <Ardour>
 	<Config/>
 	<Metadata/>
-	<ControlProtocols/>
+	<ControlProtocols>
+		<!-- Hypnomix: the MCP HTTP surface is on for new users (no user rc yet).
+		     A user's own config, or a session's saved surface state, overrides this. -->
+		<Protocol name="MCP HTTP Server (Experimental)" active="1" config="" feedback="0" port="4820" debug-level="0"/>
+	</ControlProtocols>
 </Ardour>

@@ -647,9 +647,23 @@ About::About ()
 	set_translator_credits (t);
 	set_copyright (_("Copyright (C) 1999-2026 Paul Davis\n"));
 	set_license (gpl);
-	set_name (X_("Ardour"));
-	set_website (X_("https://ardour.org/"));
-	set_website_label (_("http://ardour.org/"));
+	set_name (X_(PROGRAM_NAME));
+	if (std::string (PROGRAM_NAME) != X_("Ardour")) {
+		/* A renamed build of Ardour (here: Hypnomix). Ardour is GPLv2+;
+		 * keep every author, translator and licence credit above and
+		 * say plainly what this program is built on.
+		 */
+		set_comments (string_compose (_("Built on Ardour %2 by Paul Davis and the Ardour community.\n"
+		                                "https://ardour.org\n\n"
+		                                "%1 is not made or endorsed by the Ardour project.\n"
+		                                "Credits lists Ardour's authors and translators."),
+		                              PROGRAM_NAME, VERSIONSTRING));
+		set_website (X_("https://hypnomix.bradfieldenterprises.org/"));
+		set_website_label (X_("hypnomix.bradfieldenterprises.org"));
+	} else {
+		set_website (X_("https://ardour.org/"));
+		set_website_label (_("http://ardour.org/"));
+	}
 	set_version ((string_compose(_("%1%2\n(rev %3)\n%4%5"),
 				     VERSIONSTRING,
 				     codename,

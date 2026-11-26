@@ -14,6 +14,7 @@ fi
 mkdir -p "$CACHEDIR"
 
 MIXBUS=
+HYPNOMIX=
 VBM=
 WITH_HARVID=1
 WITH_XJADEO=1
@@ -77,6 +78,18 @@ while [ $# -gt 0 ] ; do
 		APPNAME=MixbusVBM ;
 		BUNDLENAME=MixbusVBM${major_version} ;
 		X42PLUGINS="$X42PLUGINS x42-testsignal x42-nodelay"
+		shift ;;
+	--hypnomix)
+		# Hypnomix (this fork, built with --program-name=Hypnomix).
+		# The bundle has no version suffix ("Hypnomix.app") and the
+		# bundle id is fixed (org.drtrance.hypnomix), not base.executable.
+		HYPNOMIX=1 ;
+		PRODUCT_PKG_DIR=Hypnomix;
+		APPNAME=Hypnomix ;
+		BUNDLENAME=Hypnomix ;
+		lower_case_appname=hypnomix;
+		BUNDLE_ID_BASE=org.drtrance ;
+		BUNDLE_ID_SUFFIX=hypnomix ;
 		shift ;;
 	--public)
 		WITH_HARRISON_LV2=1 ;
@@ -169,7 +182,7 @@ for file in $APPROOT/MacOS/* $Frameworks/* ; do
 	if ! file $file | grep -qs Mach-O ; then
 	    continue
 	fi
-	otool -L $file | awk '{print $1}' | egrep -v "(^@executable_path|^Ardour[0-9][.0-9]*.app)"
+	otool -L $file | awk '{print $1}' | egrep -v "(^@executable_path|^Ardour[0-9][.0-9]*.app|^${BUNDLENAME}.app)"
 	done | sort | uniq
 	exit 0
 fi
@@ -222,11 +235,11 @@ sed -e "s?@ENV@?$env?g" \
     -e "s?@VERSION@?$release_version?g" \
     -e "s?@INFOSTRING@?$info_string?g" \
     -e "s?@IDBASE@?$BUNDLE_ID_BASE?g" \
-    -e "s?@IDSUFFIX@?$EXECUTABLE?g" \
+    -e "s?@IDSUFFIX@?${BUNDLE_ID_SUFFIX:-$EXECUTABLE}?g" \
     -e "s?@BUNDLENAME@?$BUNDLENAME?g" \
     -e "s?@EXECUTABLE@?$EXECUTABLE?g" < Info.plist.in > Info.plist
 # and plist strings
-sed -e "s?@APPNAME@?$appname?" \
+sed -e "s?@APPNAME@?$APPNAME?g" \
     -e "s?@ENV@?$env?g" \
     -e "s?@VERSION@?$release_version?g" \
     -e "s?@INFOSTRING@?$info_string?g" < InfoPlist.strings.in > Resources/InfoPlist.strings || exit 1
@@ -264,6 +277,8 @@ elif test x$LIVETRAX != x ; then
 	cp  LiveTrax.icns $Resources/appIcon.icns
 elif test x$VBM != x ; then
 	cp  MixbusVBM.icns $Resources/appIcon.icns
+elif test x$HYPNOMIX != x ; then
+	cp  Hypnomix.icns $Resources/appIcon.icns
 else
 	cp  Ardour.icns $Resources/appIcon.icns
 fi
@@ -398,6 +413,13 @@ fi
 
 # recursively copy web-surface html/js
 cp -R $BUILD_ROOT/../share/web_surfaces $WebSurfaces
+
+# Hypnomix: the bridge the editor's Hypnomix panel runs (share/hypnomix -> Resources/hypnomix)
+if test -d $BUILD_ROOT/../share/hypnomix ; then
+	mkdir -p $Shared/hypnomix
+	cp $BUILD_ROOT/../share/hypnomix/hypnomix-bridge.sh $BUILD_ROOT/../share/hypnomix/hypnomix_bridge.py $Shared/hypnomix/
+	chmod +x $Shared/hypnomix/hypnomix-bridge.sh
+fi
 rm $WebSurfaces/wscript
 
 # recursively copy clips/media

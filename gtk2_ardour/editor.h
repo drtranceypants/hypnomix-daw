@@ -127,6 +127,7 @@ class EditorSources;
 class EditorRoutes;
 class EditorRouteGroups;
 class EditorSnapshots;
+class HypnomixPanel;
 class EditorSummary;
 class EditorVSummary;
 class GUIObjectState;
@@ -1865,6 +1866,7 @@ private:
 	EditorSections*    _sections;
 	EditorSources*     _sources;
 	EditorSnapshots*   _snapshots;
+	HypnomixPanel*     _hypnomix;
 	EditorLocations*   _locations;
 
 	/* diskstream/route display management */

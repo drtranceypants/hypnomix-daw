@@ -124,6 +124,7 @@
 #include "editor_section_box.h"
 #include "editor_sections.h"
 #include "editor_snapshots.h"
+#include "hypnomix_panel.h"
 #include "editor_sources.h"
 #include "editor_summary.h"
 #include "editor_vsummary.h"
@@ -344,6 +345,7 @@ Editor::Editor ()
 	, _regions (nullptr)
 	, _sections (nullptr)
 	, _snapshots (nullptr)
+	, _hypnomix (nullptr)
 	, _locations (nullptr)
 	, show_gain_after_trim (false)
 	, _no_not_select_reimported_tracks (false)
@@ -535,6 +537,7 @@ Editor::Editor ()
 	_sources = new EditorSources (*this);
 	_sections = new EditorSections (*this);
 	_snapshots = new EditorSnapshots ();
+	_hypnomix = new HypnomixPanel ();
 	_locations = new EditorLocations (*this);
 	_properties_box = new SelectionPropertiesBox (SelectionPropertiesBox::DispositionMask (SelectionPropertiesBox::ShowRegions | SelectionPropertiesBox::ShowRoutes));
 
@@ -684,6 +687,7 @@ Editor::Editor ()
 	_midi_inspector->chord_box->InvertChord.connect ([this](bool up) { invert_selected_chord (up); });
 	_midi_inspector->chord_box->DropChord.connect ([this](std::vector<int> which_notes) { drop_selected_chord (which_notes); });
 
+	add_notebook_page (_("Hypnomix"), _("Hypnomix: scan, review, fix"), _hypnomix->widget ());
 	add_notebook_page (_("Tracks"), _("Tracks & Busses"), _routes->widget ());
 	add_notebook_page (_("Sources"), _("Sources"), _sources->widget ());
 	add_notebook_page (_("Regions"), _("Regions"), _regions->widget ());
@@ -821,6 +825,7 @@ Editor::~Editor()
 	delete _group_tabs;
 	delete _regions;
 	delete _snapshots;
+	delete _hypnomix;
 	delete _sections;
 	delete _locations;
 	delete _properties_box;
@@ -1294,6 +1299,7 @@ Editor::set_session (Session *t)
 	_regions->set_session (_session);
 	_sources->set_session (_session);
 	_snapshots->set_session (_session);
+	_hypnomix->set_session (_session);
 	_sections->set_session (_session);
 	_routes->set_session (_session);
 	_locations->set_session (_session);
