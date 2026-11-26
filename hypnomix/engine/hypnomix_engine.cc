@@ -389,6 +389,7 @@ struct Options {
 	bool     websockets = true;
 	bool     create    = false;
 	bool     save_on_exit = false;
+	long     parent_pid = 0;
 	bool     hw_opt    = true;
 	string   dir;
 	string   snapshot;
@@ -425,6 +426,7 @@ print_help ()
 	     << "  -p, --port <n>              MCP HTTP port (default 4820)\n"
 	     << "      --no-websockets         do not start the WebSockets surface (port 3818)\n"
 	     << "      --save-on-exit          save the session when stopped by SIGTERM/SIGINT\n"
+	     << "      --parent-pid <pid>      stop (as on SIGTERM) when process <pid> is gone\n"
 	     << "  -c, --name <name>           backend client name (default hypnomix)\n"
 	     << "  -D, --debug <flags>         Ardour debug flags (\"-D list\" lists them)\n"
 	     << "  -O, --no-hw-optimizations   disable hardware-specific optimizations\n"
@@ -457,6 +459,7 @@ enum {
 	OPT_OUTPUT_DEVICE,
 	OPT_NO_WS,
 	OPT_SAVE_ON_EXIT,
+	OPT_PARENT_PID,
 };
 
 static void
@@ -477,6 +480,7 @@ parse_options (int argc, char* argv[], Options& o)
 		{ "port",                required_argument, 0, 'p' },
 		{ "no-websockets",       no_argument,       0, OPT_NO_WS },
 		{ "save-on-exit",        no_argument,       0, OPT_SAVE_ON_EXIT },
+		{ "parent-pid",          required_argument, 0, OPT_PARENT_PID },
 		{ "name",                required_argument, 0, 'c' },
 		{ "debug",               required_argument, 0, 'D' },
 		{ "no-hw-optimizations", no_argument,       0, 'O' },
@@ -508,6 +512,7 @@ parse_options (int argc, char* argv[], Options& o)
 			case 'p': o.port = (int)std::min (parse_number ("--port", optarg), 1L << 20); break;
 			case OPT_NO_WS: o.websockets = false; break;
 			case OPT_SAVE_ON_EXIT: o.save_on_exit = true; break;
+			case OPT_PARENT_PID: o.parent_pid = parse_number ("--parent-pid", optarg); break;
 			case 'c': o.client_name = optarg; break;
 			case 'D':
 				if (PBD::parse_debug_options (optarg)) {
@@ -781,7 +786,13 @@ main (int argc, char* argv[])
 	say ("READY port=" + std::to_string (o.port) + " ws=" + (ws ? "1" : "0") + " backend=" + quote (o.backend) + " rate=" + std::to_string (s->nominal_sample_rate ()) + " session=" + quote (o.dir) + " snapshot=" + quote (o.snapshot) + " new=" + (is_new ? "1" : "0") + " pid=" + std::to_string ((long)getpid ()));
 
 	/* poll the quit flag from the main loop (signal handlers only set it) */
-	Glib::signal_timeout ().connect ([ui] () {
+	/* --parent-pid: the app that started us is gone (killed, crashed): stop as on SIGTERM, so no orphan
+	 * engine keeps the session and the MCP port */
+	const long parent = o.parent_pid;
+	Glib::signal_timeout ().connect ([ui, parent] () {
+		if (parent > 0 && (kill ((pid_t) parent, 0) != 0 && errno == ESRCH)) {
+			quit_requested = 1;
+		}
 		if (quit_requested) {
 			ui->quit_main ();
 			return false;

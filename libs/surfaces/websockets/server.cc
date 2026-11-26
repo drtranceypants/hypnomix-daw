@@ -100,6 +100,8 @@ WebsocketsServer::WebsocketsServer (ArdourSurface::ArdourWebsockets& surface)
 
 	memset (&_lws_info, 0, sizeof (lws_context_creation_info));
 	_lws_info.port      = WEBSOCKET_LISTEN_PORT;
+	/* Hypnomix: the surface has no authentication: listen on this computer only */
+	_lws_info.iface     = "127.0.0.1";
 	_lws_info.protocols = _lws_proto;
 	_lws_info.mounts    = &_lws_mnt_root;
 	_lws_info.uid       = -1;
