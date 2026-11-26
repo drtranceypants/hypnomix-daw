@@ -168,9 +168,18 @@ class LuaMeters(unittest.TestCase):
 
     def test_chain_built_in_order_before_main(self):
         order = [c.split(" ", 1)[1] for c in self.C if c.startswith("master[")]
-        names = ["ACE High/Low Pass Filter", "ACE EQ", "ACE Compressor (stereo)", "Hypnomix Bass Mono",
-                 "ACE Amplifier", "ACE Compressor (stereo)", "Hypnomix Main", "Fader"]
-        self.assertEqual(order[-len(names):], names, order)
+        names = ["ACE High/Low Pass Filter", "ACE EQ", "ACE Compressor (stereo)", "Width",
+                 "ACE Amplifier", "Limiter", "Hypnomix Main", "Fader"]
+        # Width and Limiter are the Hypnomix LV2 devices when this build has them (libs/plugins/hx-*.lv2),
+        # else the fallbacks the action uses (the Lua bass mono; x42 dpl or ACE Compressor as a peak catcher)
+        alt = {"Width": {"Hypnomix Utility", "Hypnomix Bass Mono"},
+               "Limiter": {"Hypnomix Limiter", "x42-dpl Digital Peak Limiter Stereo", "ACE Compressor (stereo)"}}
+        got = order[-len(names):]
+        self.assertEqual(len(got), len(names), order)
+        for g, n in zip(got, names):
+            self.assertIn(g, alt.get(n, {n}), order)
+        if os.environ.get("HM_LUA") == "build":
+            self.assertEqual((got[3], got[5]), ("Hypnomix Utility", "Hypnomix Limiter"), order)
         self.assertEqual([c for c in self.C if c.startswith("missed")], [])
 
     def test_chain_rebuild_replaces_and_respects_no(self):

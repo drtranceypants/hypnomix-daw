@@ -388,6 +388,8 @@ children = [
         'libs/plugins/a-eq.lv2',
         'libs/plugins/a-reverb.lv2',
         'libs/plugins/a-fluidsynth.lv2',
+        'libs/plugins/hx-utility.lv2',
+        'libs/plugins/hx-limiter.lv2',
         #'libs/plugins/a-vapor.lv2',
         # arch independent data
         'share/export',

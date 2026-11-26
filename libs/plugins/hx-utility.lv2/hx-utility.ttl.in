@@ -1,0 +1,165 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<http://ardour.org/credits.html>
+	a foaf:Person ;
+	foaf:name "Ardour Community" ;
+	foaf:homepage <http://ardour.org/> .
+
+<urn:hypnomix:utility>
+    a lv2:Plugin, doap:Project, lv2:UtilityPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Gain" ;
+        lv2:symbol "gain" ;
+        lv2:default 0 ;
+        lv2:minimum -70 ;
+        lv2:maximum 35 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Width" ;
+        lv2:symbol "width" ;
+        lv2:default 100 ;
+        lv2:minimum 0 ;
+        lv2:maximum 200 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Mono" ;
+        lv2:symbol "mono" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Bass Mono" ;
+        lv2:symbol "bassmono" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Bass Mono Frequency" ;
+        lv2:symbol "bassfreq" ;
+        lv2:default 120 ;
+        lv2:minimum 20 ;
+        lv2:maximum 500 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Phase Invert L" ;
+        lv2:symbol "phase_l" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "Phase Invert R" ;
+        lv2:symbol "phase_r" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:name "DC Filter" ;
+        lv2:symbol "dc" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:name "Mute" ;
+        lv2:symbol "mute" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 9 ;
+        lv2:name "Balance" ;
+        lv2:symbol "balance" ;
+        lv2:default 0 ;
+        lv2:minimum -100 ;
+        lv2:maximum 100 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 10 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 11 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 12 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 13 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 14 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+Gain, stereo width (0-200 %), mono, bass mono below a crossover (Linkwitz-Riley, phase-coherent:
+the highs keep their stereo image), polarity per side, DC filter, balance and mute. Zero latency, smoothed controls.
+Like Live's Utility.
+""" ;
+
+    doap:name "Hypnomix Utility" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <http://ardour.org/credits.html> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

@@ -10,9 +10,10 @@ limiter character (clean, punch, loud) sets its release and the glue's attack.
   1 Low cut   ACE High/Low Pass Filter: 12 dB/oct at 25 Hz (rumble the limiter would react to)
   2 Tone      ACE EQ: low shelf 90 Hz, bells 300 Hz and 3 kHz, high shelf 10 kHz, all at 0 dB, ready to move
   3 Glue      ACE Compressor: 2:1, attack 30 ms, release 150 ms, threshold -12 dB
-  4 Width     Hypnomix Bass Mono: mono below 120 Hz
+  4 Width     Hypnomix Utility: bass mono below 120 Hz, width 100 % (else the Lua Hypnomix Bass Mono)
   5 Drive     ACE Amplifier: 0 dB; "Hypnomix: Match target" turns it until the master lands on the target
-  6 Limiter   x42-limiter (dpl) when it is installed, else ACE Compressor as a peak catcher (20:1, 0.1 ms;
+  6 Limiter   Hypnomix Limiter: true-peak ceiling from the song card (4x oversampled, look-ahead 1.5 ms);
+              else x42-limiter (dpl) when it is installed, else ACE Compressor as a peak catcher (20:1, 0.1 ms;
               not a brickwall: Hypnomix Main shows the true peak against the ceiling)
 Not built (Ardour ships no equivalent): Tame (multiband dynamics) and Warmth (saturation). Plug-ins already before
 Hypnomix Main on the master are replaced only after you say so.]]
@@ -31,13 +32,17 @@ local STOCK = {
 	{ stage = "Glue", lv2 = "urn:ardour:a-comp#stereo",
 	  set = { { "Attack", "glue_attack" }, { "Release", 150 }, { "Knee", 2 }, { "Ratio", 2 },
 	          { "Threshold", -12 }, { "Makeup", 0 } } },
-	{ stage = "Width", lua = "Hypnomix Bass Mono", set = { { "Mono below", 120 } } },
+	{ stage = "Width", lv2 = "urn:hypnomix:utility",
+	  set = { { "Bass Mono", 1 }, { "Bass Mono Frequency", 120 }, { "Width", 100 } },
+	  fallback = { stage = "Width", lua = "Hypnomix Bass Mono", set = { { "Mono below", 120 } } } },
 	{ stage = "Drive", lua = "ACE Amplifier", set = { { "Gain", 0 } } },
-	{ stage = "Limiter", lv2 = "http://gareus.org/oss/lv2/dpl#stereo",
+	{ stage = "Limiter", lv2 = "urn:hypnomix:limiter",
+	  set = { { "Gain", 0 }, { "Ceiling", "ceiling" }, { "Release", "release" }, { "Lookahead", 1.5 }, { "True Peak", 1 } },
+	  fallback = { stage = "Limiter", lv2 = "http://gareus.org/oss/lv2/dpl#stereo",
 	  set = { { "Input Gain", 0 }, { "Threshold", "ceiling" }, { "Release", "release_s" } },
 	  fallback = { stage = "Limiter", lv2 = "urn:ardour:a-comp#stereo",
 	               set = { { "Attack", 0.1 }, { "Release", "release" }, { "Knee", 0 }, { "Ratio", 20 },
-	                       { "Threshold", "ceiling" }, { "Makeup", 0 } } } },
+	                       { "Threshold", "ceiling" }, { "Makeup", 0 } } } } },
 }
 -- the song card's limiter character (the same as the REAPER chain's)
 local CHARACTER = { [0] = { release = 120, glue_attack = 30 }, [1] = { release = 60, glue_attack = 30 },
@@ -147,7 +152,7 @@ function factory (unused_params)
 		local built, missed = {}, {}
 		for _, st in ipairs (STOCK) do
 			local p = new_proc (st)
-			if not p and st.fallback then st = st.fallback; p = new_proc (st) end
+			while not p and st.fallback do st = st.fallback; p = new_proc (st) end
 			if not p then
 				missed[#missed + 1] = st.stage .. " (" .. (st.lua or st.lv2) .. " is not installed)"
 			else

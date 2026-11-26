@@ -35,10 +35,10 @@ CHAIN = [
       "Frequency H": 10000, "Gain H": 0, "Master Gain": 0, "Filter 3": 0, "Filter 4": 0}),
     ("Glue", "ACE Compressor (stereo)", "urn:ardour:a-comp#stereo",
      {"Attack": "glue_attack", "Release": 150, "Knee": 2, "Ratio": 2, "Threshold": -12, "Makeup": 0}),
-    ("Width", "Hypnomix Bass Mono", None, {"Mono below": 120}),
+    ("Width", "Hypnomix Utility", "urn:hypnomix:utility", {"Bass Mono": 1, "Bass Mono Frequency": 120, "Width": 100}),
     ("Drive", "ACE Amplifier", None, {"Gain": 0}),
-    ("Limiter", "ACE Compressor (stereo)", "urn:ardour:a-comp#stereo",
-     {"Attack": 0.1, "Release": "release", "Knee": 0, "Ratio": 20, "Threshold": "ceiling", "Makeup": 0}),
+    ("Limiter", "Hypnomix Limiter", "urn:hypnomix:limiter",
+     {"Gain": 0, "Ceiling": "ceiling", "Release": "release", "Lookahead": 1.5, "True Peak": 1}),
 ]
 CHARACTER = {0: {"release": 120, "glue_attack": 30}, 1: {"release": 60, "glue_attack": 30},
              2: {"release": 20, "glue_attack": 10}}

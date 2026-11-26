@@ -8,7 +8,9 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | HypnomixMain: song card + meter | `jsfx/hypnomix_main.jsfx` | **Hypnomix Main**, Lua DSP `share/scripts/hypnomix_main.lua` | done, tested |
 | HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script is not run against a live session yet |
 | HypnomixMain: Match target | `masterchain.lua` Match | Lua action **Hypnomix: Match target (one round)** (`hypnomix_match_target.lua`), or `hypnomix_devices_mcp.py match` (automatic rounds) | Lua action done, tested; the MCP script not run live |
-| Utility "Bass Mono" stage | JS M/S + ReaEQ | **Hypnomix Bass Mono**, Lua DSP `hypnomix_bass_mono.lua` | done, tested |
+| Utility "Bass Mono" stage | JS M/S + ReaEQ | **Hypnomix Utility** LV2 (`libs/plugins/hx-utility.lv2`), else Lua `hypnomix_bass_mono.lua` | done, tested offline |
+| Live's Utility (gain, width, mono, bass mono, polarity, DC, balance, mute) | JS: Stereo Field Manipulator etc. | **Hypnomix Utility** LV2 `urn:hypnomix:utility` | done, tested offline |
+| Live's Limiter (true peak) | ReaLimit (sample peak) | **Hypnomix Limiter** LV2 `urn:hypnomix:limiter` (`libs/plugins/hx-limiter.lv2`) | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -56,9 +58,51 @@ limiter character at build time:
 | Glue | Glue Compressor 2:1, 30 ms, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), 150 ms, -12 dB, knee 2; **no Range** |
 | Tame | Multiband Dynamics (off) | **left out**: Ardour ships no multiband |
 | Warmth | Saturator (off) | **left out**: Ardour ships no saturator |
-| Width | Utility bass mono 120 Hz | Hypnomix Bass Mono (LR4 side high-pass + matching mid all-pass) |
+| Width | Utility bass mono 120 Hz | Hypnomix Utility (bass mono 120 Hz, width 100 %); else Hypnomix Bass Mono (Lua) |
 | Drive | (Limiter's gain) | ACE Amplifier: what Match target turns |
-| Limiter | Limiter, true-peak ceiling | x42-limiter (dpl) when installed (untested: not installed here; its control labels are guessed and a mismatch is reported, not set), else ACE Compressor 20:1, 0.1 ms, threshold = ceiling: **not a brickwall**; Main's "Max true peak vs ceiling dB" shows any overs |
+| Limiter | Limiter, true-peak ceiling | **Hypnomix Limiter**: ceiling = the card's Ceiling dBTP, release from the character, look-ahead 1.5 ms, True Peak on. Fallbacks when a build lacks it: x42-limiter (dpl) when installed (untested), else ACE Compressor 20:1 (not a brickwall) |
+
+## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)
+
+Plain C, no GUI, no libraries beyond LV2; built and installed like the ACE plug-ins (top `wscript` children list).
+
+**Hypnomix Utility** `urn:hypnomix:utility`, latency 0. Controls: Gain (-70..+35 dB), Width (0-200 %), Mono, Bass
+Mono, Bass Mono Frequency (20-500 Hz, default 120), Phase Invert L / R, DC Filter (5 Hz), Mute, Balance, Enable.
+Flow: polarity → DC → mid/side → bass mono (side through a Linkwitz-Riley 24 dB/oct high-pass, mid through the
+matching 2nd-order all-pass, so LP4 + HP4 = AP2 and above the crossover mid and side share the same phase: the
+highs keep their image and their magnitude, one all-pass common to L and R) → width → balance → gain → mute. Every
+control is smoothed (10 ms one-pole that lands exactly on its target: width 0 gives L == R bit for bit), switches
+crossfade, the crossover glides in the log domain.
+
+**Hypnomix Limiter** `urn:hypnomix:limiter`. Controls: Gain (-12..+24 dB into the limiter), Ceiling (-12..0 dBTP),
+Release (5-1000 ms), Lookahead (0.5-10 ms, default 1.5), True Peak (on), Enable; outputs Gain Reduction and the
+latency (10 + lookahead samples - 1, reported to Ardour). Stereo-linked. Detection: 4x polyphase windowed-sinc
+(81 taps, Kaiser 5, the filter `resample_poly(.., 4, 1)` uses, which is how hypnomix measures dBTP); each sample's
+peak includes the inter-sample points on both sides; required gain → running minimum over the lookahead →
+release follower → box filter over the lookahead. The box of a held minimum can never exceed the gain the peak
+needs, so the ceiling holds by construction (aimed 0.05 dB under the setting for the gain moving inside the
+interpolator's span). Bypass keeps the latency.
+
+Why not x42-limiter (dpl, GPLv2+, license-compatible): vendoring it means downloading and carrying its source and
+its C++ resampler, which was not approved for this branch; the ACE-style limiter is ~400 lines of C in the tree's
+own style, with the ports the toolkit needs, measured against the toolkit's own true-peak meter. x42 stays the
+action's fallback when a user has it installed.
+
+Tested offline (`hypnomix/tests/test_mastering_plugins.py`, the binaries through `hypnomix/tests/lv2host.py`, the
+same run() calls Ardour makes): Utility default transparent (< 1e-6), width 0 exact mono, width 200 doubles the
+side, bass mono on the Hollow stems (side under 60 Hz -20 dB or more, output above 1 kHz equal to the shared
+all-pass of the input within -60 dB, per-channel level above 1 kHz within 0.01 dB, side/mid ratio unchanged),
+crossover moves, polarity/gain/balance/mute/DC, no zipper on jumps, CPU. Limiter: latency reported and equal to the
+output delay, true peak <= ceiling + 0.1 dB on hard sines (fs/4 at 45 degrees, 7.35, 15, 19 kHz) with +12 dB of
+gain, on clicks + noise at every lookahead, while every control moves, on the Hollow stems summed (+6 dB into
+-1 dBTP: -1.044 dBTP) and on the Hollow remix master (+4 / +8 dB into -1 dBTP: -1.044; into -2: -2.044), measured
+with hypnomix's `dsp.true_peak`; identical output for 1- and 1024-sample blocks. In Ardour: `HM_LUA=build
+test_lua_meters.py` builds the chain in this build's luasession and gets Hypnomix Utility and Hypnomix Limiter
+(Match target still lands on -14 LUFS through them); lilv's `lv2info` / `lv2_validate` read both bundles cleanly.
+
+AAC (memory: masters clipped after AAC): the limiter holds the FILE's true peak; encoding still adds overs. Hollow
+remix master limited to -1 dBTP: -0.44 dBTP after AAC 256 (afconvert); to -2 dBTP: -1.59. So a -1 dBTP ceiling
+alone is not codec-safe on these masters: keep `translate --preview` / master's codec check, or use -2.
 
 Match target (Lua action): one round per press while the loudest part plays: Main's short-term loudness plus the
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
