@@ -8075,7 +8075,8 @@ hxm_monitor_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	if (!hx_arg_number (root, { "since" }, since_d) || !hx_arg_number (root, { "max_events", "maxEvents" }, max_d)) {
 		return jsonrpc_error (id, -32602, "since and max_events must be numbers");
 	}
-	if ((since_d && (*since_d < 0 || *since_d != std::floor (*since_d))) || (max_d && (*max_d < 0 || *max_d > ARDOUR::MidiInputTap::RingSize || *max_d != std::floor (*max_d)))) {
+	/* since above 2^53 is refused: a double that large is not a whole count, and casting it to uint64_t is undefined */
+	if ((since_d && (*since_d < 0 || *since_d > 9007199254740992.0 || *since_d != std::floor (*since_d))) || (max_d && (*max_d < 0 || *max_d > ARDOUR::MidiInputTap::RingSize || *max_d != std::floor (*max_d)))) {
 		return jsonrpc_error (id, -32602, string_compose ("since must be a whole number >= 0; max_events 0..%1", (int)ARDOUR::MidiInputTap::RingSize));
 	}
 	std::optional<bool> all_ch, reset;
@@ -8175,6 +8176,9 @@ hxm_monitor_stop (const pt::ptree& root, const std::string& id)
 		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
 	}
 	const std::optional<std::string> tid = hx_arg_string (root, { "track_id", "trackId" });
+	if (tid && !is_decimal_pbd_id_string (*tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
 	int n = 0;
 	{
 		std::lock_guard<std::mutex> lk (hxm_taps_mutex);

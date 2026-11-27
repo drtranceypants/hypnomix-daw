@@ -5743,7 +5743,7 @@ R"mcp(
           "since": {
             "type": "integer",
             "minimum": 0,
-            "description": "Return events with index >= since (nextSince of the previous call)"
+            "description": "Return events with index >= since (nextSince of the previous call); a since beyond the event count (the monitor was reset) reads from 0"
           },
           "max_events": {
             "type": "integer",

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 
 #include "ardour/libardour_visibility.h"
 
@@ -169,9 +170,12 @@ public:
 	/** Copy the state. Returns false only if the writer kept it busy (very unlikely). */
 	bool read_state (State& out) const
 	{
-		for (int tries = 0; tries < 1000; ++tries) {
+		/* the reader is never the process thread: it yields between tries so a writer that was preempted
+		 * mid-cycle (seq odd) can finish */
+		for (int tries = 0; tries < 20000; ++tries) {
 			const uint32_t s1 = _seq.load (std::memory_order_acquire);
 			if (s1 & 1) {
+				std::this_thread::yield ();
 				continue;
 			}
 			std::memcpy (&out, &_state, sizeof (State));
@@ -179,41 +183,65 @@ public:
 			if (_seq.load (std::memory_order_relaxed) == s1) {
 				return true;
 			}
+			std::this_thread::yield ();
 		}
 		return false;
 	}
 
 	/** Copy events with write index >= @a since (at most @a max, the newest ones) into @a out.
-	 * Returns how many were copied; @a first gets the index of out[0], @a total the write count. */
+	 * Returns how many were copied; @a first gets the index of out[0], @a total the write count.
+	 * A @a since beyond the write count means the monitor was reset since: it reads from 0.
+	 *
+	 * The copy is retried while the writer is inside begin_write ()/end_write () (the sequence counter is
+	 * odd or changed), so no slot can be torn or replaced under the reader. Only if the writer kept it busy
+	 * for every try does it fall back to dropping the slots the writer may have reached. */
 	size_t read_events (uint64_t since, Event* out, size_t max, uint64_t& first, uint64_t& total) const
 	{
-		const uint64_t c1  = _count.load (std::memory_order_acquire);
-		uint64_t       beg = since;
-		if (c1 > RingSize && beg < c1 - RingSize) {
-			beg = c1 - RingSize;
+		for (int tries = 0;; ++tries) {
+			const bool     last = tries >= 20000;
+			const uint32_t s1   = _seq.load (std::memory_order_acquire);
+			if ((s1 & 1) && !last) {
+				std::this_thread::yield ();
+				continue;
+			}
+			const uint64_t c1  = _count.load (std::memory_order_acquire);
+			uint64_t       beg = since > c1 ? 0 : since;
+			if (c1 > RingSize && beg < c1 - RingSize) {
+				beg = c1 - RingSize;
+			}
+			if (c1 > max && beg < c1 - max) {
+				beg = c1 - max;
+			}
+			size_t n = 0;
+			for (uint64_t i = beg; i < c1; ++i) {
+				out[n++] = _ring[i % RingSize];
+			}
+			std::atomic_thread_fence (std::memory_order_acquire);
+			if (!(s1 & 1) && _seq.load (std::memory_order_relaxed) == s1) {
+				first = beg;
+				total = c1;
+				return n;
+			}
+			if (!last) {
+				std::this_thread::yield ();
+				continue;
+			}
+			/* fallback: the writer may be writing index c2 (its slot is that of c2 - RingSize) and may already
+			 * have stored the next ones of this cycle: drop a margin of slots, not just those below c2 - RingSize */
+			const uint64_t c2   = _count.load (std::memory_order_relaxed) + 256;
+			size_t         drop = 0;
+			if (c2 > RingSize && beg < c2 - RingSize) {
+				drop = (size_t)std::min<uint64_t> (n, (c2 - RingSize) - beg);
+			}
+			if (drop) {
+				std::memmove (out, out + drop, (n - drop) * sizeof (Event));
+				n -= drop;
+				beg += drop;
+			}
+			first = beg;
+			total = c1;
+			return n;
 		}
-		if (c1 > max && beg < c1 - max) {
-			beg = c1 - max;
-		}
-		size_t n = 0;
-		for (uint64_t i = beg; i < c1; ++i) {
-			out[n++] = _ring[i % RingSize];
-		}
-		std::atomic_thread_fence (std::memory_order_acquire);
-		const uint64_t c2 = _count.load (std::memory_order_relaxed);
-		/* slots below c2 - RingSize were overwritten while we copied */
-		size_t drop = 0;
-		if (c2 > RingSize && beg < c2 - RingSize) {
-			drop = (size_t)std::min<uint64_t> (n, (c2 - RingSize) - beg);
-		}
-		if (drop) {
-			std::memmove (out, out + drop, (n - drop) * sizeof (Event));
-			n -= drop;
-			beg += drop;
-		}
-		first = beg;
-		total = c1;
-		return n;
 	}
 
 	/** Ask the writer to clear everything before its next event. */
