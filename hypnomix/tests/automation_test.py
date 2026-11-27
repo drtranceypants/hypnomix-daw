@@ -243,6 +243,8 @@ def main():
         check("refuse: a jump (two values at one time) is refused", "jumps" in e, e)
         e = m.error("automation_write", {"track_id": tid, "control": "trim", "points": [[0, 0], [1, 8]]})
         check("refuse: a trim move of 8 dB/s is refused too", "Refused" in e, e)
+        e = m.error("automation_write", {"track_id": tid, "control": "trim", "points": [[0, 0], [10, None]], "force": True})
+        check("refuse: silence on the trim (its bottom is -20 dB), even with force", "no silence" in e, e)
         check("refuse: nothing changed", m.call("automation_get", {"track_id": tid, "control": "gain"})["points"] == n_before)
         f = m.call("automation_write", {"track_id": tid, "control": "gain", "points": [[15, 0], [15.5, -12]], "force": True})
         check("force: written, and the reply says forced with the steepest move", f["forced"] is True

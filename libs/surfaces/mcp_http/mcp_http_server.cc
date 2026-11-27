@@ -8725,6 +8725,10 @@ hx_auto_internal (const HxAuto& a, std::optional<double> n, double& out, std::st
 	const ARDOUR::ParameterDescriptor& d = a.ctl->desc ();
 	if (hx_auto_db_kind (a.kind)) {
 		if (!n || *n <= -192.0) {
+			if (d.lower > 0) {
+				err = string_compose ("this control has no silence: its bottom is %1 dB", hx_auto_num (accurate_coefficient_to_dB (d.lower), 2));
+				return false;
+			}
 			out = 0.0;
 			return true;
 		}
