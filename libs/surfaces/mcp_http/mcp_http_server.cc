@@ -62,6 +62,7 @@
 #include "ardour/audio_track.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_list.h"
+#include "ardour/automation_control.h" /* Hypnomix: automation tools */
 #include "ardour/export_analysis.h"
 #include "ardour/export_channel_configuration.h"
 #include "ardour/export_filename.h"
@@ -123,6 +124,7 @@
 #include "ardour/session_playlists.h"
 #include "ardour/tempo.h"
 #include "ardour/track.h"
+#include "pbd/control_math.h" /* Hypnomix: automation slope check */
 
 #include "ardour/audio_port.h"
 #include "ardour/export_channel.h"
@@ -291,7 +293,8 @@ canonical_tool_name (std::string tool_name)
 		"group", /* Hypnomix: group_create etc. */
 		"cue",   /* Hypnomix: cue_list, cue_set_clip, ... */
 		"scene", /* Hypnomix: scene_launch */
-		"ab"     /* Hypnomix: ab_list, ab_use_playlist */
+		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
+		"automation"  /* Hypnomix: automation_list, automation_get, ... */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -8460,6 +8463,978 @@ dispatch_hx_mpe_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const
 
 /* ---- end of Hypnomix MPE ---- */
 
+/* ==== Hypnomix automation (LIVE_GAPS #13): automation_list, automation_get, automation_write, automation_clear,
+ * automation_set_state. One block with its own dispatcher (dispatch_hx_auto_tool_call). Writes and clears are one
+ * undo step each (a MementoCommand on the AutomationList, as the editor's automation lines use); a state change on
+ * its own is not an undo step (as in the editor). ==== */
+
+static const double hx_auto_floor_db     = -90.0; /* silence counts as this in the slope check and the S-curves */
+static const double hx_auto_max_db_per_s = 7.0;   /* steepest gain-like move allowed without force */
+
+struct HxAuto {
+	std::string                                control; /* the id the other automation tools take */
+	std::string                                kind;    /* gain, trim, pan_azimuth, pan_width, mute, send, plugin */
+	std::string                                name;
+	std::shared_ptr<ARDOUR::AutomationControl> ctl;
+	std::string                                processor_id;
+	std::string                                processor_name;
+	int                                        plugin_index = -1;
+	int                                        param_index  = -1;
+	uint32_t                                   control_id   = 0;
+	int                                        send_index   = -1;
+	std::string                                target_id, target_name;
+};
+
+static bool
+hx_auto_db_kind (const std::string& k)
+{
+	return k == "gain" || k == "trim" || k == "send";
+}
+
+static const char*
+hx_auto_state_name (ARDOUR::AutoState s)
+{
+	switch (s) {
+		case ARDOUR::Play:
+			return "play";
+		case ARDOUR::Write:
+			return "write";
+		case ARDOUR::Touch:
+			return "touch";
+		case ARDOUR::Latch:
+			return "latch";
+		default:
+			return "manual";
+	}
+}
+
+static bool
+hx_auto_state_from_name (const std::string& s, ARDOUR::AutoState& out)
+{
+	if (s == "manual" || s == "off") {
+		out = ARDOUR::Off;
+	} else if (s == "play") {
+		out = ARDOUR::Play;
+	} else if (s == "write") {
+		out = ARDOUR::Write;
+	} else if (s == "touch") {
+		out = ARDOUR::Touch;
+	} else if (s == "latch") {
+		out = ARDOUR::Latch;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static const char*
+hx_auto_interp_name (Evoral::ControlList::InterpolationStyle s)
+{
+	switch (s) {
+		case Evoral::ControlList::Discrete:
+			return "discrete";
+		case Evoral::ControlList::Logarithmic:
+			return "logarithmic";
+		case Evoral::ControlList::Exponential:
+			return "fader";
+		case Evoral::ControlList::Curved:
+			return "curved";
+		default:
+			return "linear";
+	}
+}
+
+static std::vector<HxAuto>
+hx_auto_controls (const std::shared_ptr<ARDOUR::Route>& r)
+{
+	std::vector<HxAuto> v;
+	auto add = [&v] (HxAuto a, std::shared_ptr<ARDOUR::AutomationControl> c) {
+		if (!c || (c->flags () & PBD::Controllable::NotAutomatable) || !c->alist ()) {
+			return;
+		}
+		a.ctl = c;
+		v.push_back (a);
+	};
+	HxAuto a;
+	a.control = a.kind = "gain";
+	a.name             = "Fader";
+	add (a, r->gain_control ());
+	if (r->trim () && r->trim ()->active ()) {
+		a.control = a.kind = "trim";
+		a.name             = "Trim";
+		add (a, r->trim_control ());
+	}
+	a.control = a.kind = "pan_azimuth";
+	a.name             = "Pan";
+	add (a, r->pan_azimuth_control ());
+	a.control = a.kind = "pan_width";
+	a.name             = "Width";
+	add (a, r->pan_width_control ());
+	a.control = a.kind = "mute";
+	a.name             = "Mute";
+	add (a, r->mute_control ());
+
+	for (uint32_t i = 0;; ++i) {
+		std::shared_ptr<ARDOUR::Processor> p = r->nth_send (i);
+		if (!p) {
+			break;
+		}
+		HxAuto s;
+		s.kind           = "send";
+		s.control        = "send:" + p->id ().to_s ();
+		s.name           = "Send " + r->send_name (i);
+		s.processor_id   = p->id ().to_s ();
+		s.processor_name = r->send_name (i);
+		s.send_index     = (int)i;
+		if (std::shared_ptr<ARDOUR::InternalSend> is = std::dynamic_pointer_cast<ARDOUR::InternalSend> (p)) {
+			if (std::shared_ptr<ARDOUR::Route> t = is->target_route ()) {
+				s.target_id   = t->id ().to_s ();
+				s.target_name = t->name ();
+			}
+		}
+		add (s, r->send_level_controllable (i));
+	}
+
+	for (uint32_t n = 0;; ++n) {
+		std::shared_ptr<ARDOUR::Processor> proc = r->nth_plugin (n);
+		if (!proc) {
+			break;
+		}
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!pi || !pi->plugin ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+		for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+			bool           ok  = false;
+			const uint32_t cid = pip->nth_parameter (ppi, ok);
+			if (!ok || !pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+				continue;
+			}
+			const Evoral::Parameter param (ARDOUR::PluginAutomation, 0, cid);
+			const std::string       label = pip->describe_parameter (param);
+			if (label == "hidden") {
+				continue;
+			}
+			HxAuto p;
+			p.kind           = "plugin";
+			p.control        = "plugin:" + proc->id ().to_s () + ":" + std::to_string (ppi);
+			p.name           = proc->display_name () + ": " + label;
+			p.processor_id   = proc->id ().to_s ();
+			p.processor_name = proc->display_name ();
+			p.plugin_index   = (int)n;
+			p.param_index    = (int)ppi;
+			p.control_id     = cid;
+			add (p, pi->automation_control (param));
+		}
+	}
+	return v;
+}
+
+static bool
+hx_auto_find (const std::shared_ptr<ARDOUR::Route>& r, const std::string& control, HxAuto& out, std::string& err)
+{
+	std::string want = control;
+	if (want == "fader" || want == "volume") {
+		want = "gain";
+	} else if (want == "pan") {
+		want = "pan_azimuth";
+	} else if (want == "width") {
+		want = "pan_width";
+	}
+	for (auto const& a : hx_auto_controls (r)) {
+		if (a.control == want) {
+			out = a;
+			return true;
+		}
+	}
+	if (want == "trim" || want == "pan_azimuth" || want == "pan_width" || want == "gain" || want == "mute") {
+		err = "This route has no automatable " + want + " (automation_list shows what it has)";
+	} else if (want.compare (0, 5, "send:") == 0 || want.compare (0, 7, "plugin:") == 0) {
+		err = "No such control on this route: " + control + " (automation_list gives each send and plug-in parameter's control id)";
+	} else {
+		err = "control must be gain, trim, pan_azimuth, pan_width, mute, send:<id> or plugin:<id>:<parameter> (from automation_list)";
+	}
+	return false;
+}
+
+/* natural unit <-> the list's internal value */
+static double
+hx_auto_natural (const HxAuto& a, double v)
+{
+	if (hx_auto_db_kind (a.kind)) {
+		return v <= 1e-10 ? -std::numeric_limits<double>::infinity () : accurate_coefficient_to_dB (v);
+	}
+	if (a.kind == "pan_azimuth") {
+		return 2.0 * v - 1.0;
+	}
+	return v;
+}
+
+/* natural for the slope check and S-curves (dB floored) */
+static double
+hx_auto_natural_floored (const HxAuto& a, double v)
+{
+	double n = hx_auto_natural (a, v);
+	if (hx_auto_db_kind (a.kind) && !(n > hx_auto_floor_db)) {
+		n = hx_auto_floor_db;
+	}
+	return n;
+}
+
+static std::string
+hx_auto_num (double v, int prec = 6)
+{
+	if (!std::isfinite (v)) {
+		return "null";
+	}
+	char buf[48];
+	snprintf (buf, sizeof (buf), "%.*f", prec, v);
+	return buf;
+}
+
+static std::string
+hx_auto_natural_json (const HxAuto& a, double internal)
+{
+	return hx_auto_num (hx_auto_natural (a, internal), hx_auto_db_kind (a.kind) ? 3 : 6);
+}
+
+static std::string
+hx_auto_unit (const HxAuto& a)
+{
+	if (hx_auto_db_kind (a.kind)) {
+		return "dB";
+	}
+	if (a.kind == "pan_azimuth") {
+		return "pan (-1 left .. 1 right)";
+	}
+	if (a.kind == "pan_width") {
+		return "width (-1 .. 1, 1 = full stereo)";
+	}
+	if (a.kind == "mute") {
+		return "toggle (0 or 1)";
+	}
+	return "plug-in value";
+}
+
+/* natural (nullopt = silence for dB kinds) -> internal, range-checked */
+static bool
+hx_auto_internal (const HxAuto& a, std::optional<double> n, double& out, std::string& err)
+{
+	const ARDOUR::ParameterDescriptor& d = a.ctl->desc ();
+	if (hx_auto_db_kind (a.kind)) {
+		if (!n || *n <= -192.0) {
+			out = 0.0;
+			return true;
+		}
+		out = dB_to_coefficient (*n);
+		if (out > d.upper * (1.0 + 1e-6)) {
+			err = string_compose ("%1 dB is above this control's top, %2 dB", hx_auto_num (*n, 2), hx_auto_num (accurate_coefficient_to_dB (d.upper), 2));
+			return false;
+		}
+		if (d.lower > 0 && out < d.lower * (1.0 - 1e-6)) {
+			err = string_compose ("%1 dB is below this control's bottom, %2 dB", hx_auto_num (*n, 2), hx_auto_num (accurate_coefficient_to_dB (d.lower), 2));
+			return false;
+		}
+		out = std::min ((double)d.upper, std::max ((double)d.lower, out));
+		return true;
+	}
+	if (!n) {
+		err = "a value is missing";
+		return false;
+	}
+	if (a.kind == "pan_azimuth") {
+		if (*n < -1.0 - 1e-9 || *n > 1.0 + 1e-9) {
+			err = "pan values go from -1 (left) to 1 (right)";
+			return false;
+		}
+		out = std::min (1.0, std::max (0.0, (*n + 1.0) / 2.0));
+		return true;
+	}
+	if (a.kind == "mute" || d.toggled) {
+		if (*n != 0.0 && *n != 1.0) {
+			err = "this control is a switch: values are 0 or 1";
+			return false;
+		}
+		out = *n == 0.0 ? d.lower : d.upper;
+		return true;
+	}
+	const double lo = std::min (d.lower, d.upper), hi = std::max (d.lower, d.upper);
+	const double eps = (hi - lo) * 1e-6;
+	if (*n < lo - eps || *n > hi + eps) {
+		err = string_compose ("%1 is outside this control's range %2 .. %3", hx_auto_num (*n, 4), hx_auto_num (lo, 4), hx_auto_num (hi, 4));
+		return false;
+	}
+	out = std::min (hi, std::max (lo, *n));
+	return true;
+}
+
+static double
+hx_sc_seconds (Temporal::superclock_t sc)
+{
+	return (double)sc / (double)Temporal::superclock_ticks_per_second ();
+}
+
+static Temporal::superclock_t
+hx_seconds_sc (double s)
+{
+	return (Temporal::superclock_t)llround (s * (double)Temporal::superclock_ticks_per_second ());
+}
+
+typedef std::vector<std::pair<Temporal::superclock_t, double>> HxAutoEvents;
+
+static HxAutoEvents
+hx_auto_events (const std::shared_ptr<ARDOUR::AutomationList>& l)
+{
+	HxAutoEvents ev;
+	for (Evoral::ControlList::const_iterator i = l->begin (); i != l->end (); ++i) {
+		ev.push_back (std::make_pair ((*i)->when.superclocks (), (*i)->value));
+	}
+	return ev;
+}
+
+static double
+hx_auto_interp (Evoral::ControlList::InterpolationStyle st, double a, double b, double f, double lower, double upper)
+{
+	switch (st) {
+		case Evoral::ControlList::Discrete:
+			return a;
+		case Evoral::ControlList::Logarithmic:
+			return interpolate_logarithmic (a, b, f, lower, upper);
+		case Evoral::ControlList::Exponential:
+			return interpolate_gain (a, b, f, upper);
+		default:
+			return interpolate_linear (a, b, f);
+	}
+}
+
+struct HxAutoSlope {
+	bool   any  = false;
+	bool   jump = false; /* a step: two values at one time, or a discrete list */
+	double rate = 0;     /* natural units per second, steepest */
+	double t0 = 0, t1 = 0, v0 = 0, v1 = 0;
+};
+
+/* the steepest slope (natural units per second, as the list plays it) of the segments that touch [lo, hi] */
+static HxAutoSlope
+hx_auto_steepest (const HxAuto& a, const HxAutoEvents& ev, Temporal::superclock_t lo, Temporal::superclock_t hi)
+{
+	HxAutoSlope                                   s;
+	const Evoral::ControlList::InterpolationStyle st = a.ctl->alist ()->interpolation ();
+	const double                                  lower = a.ctl->desc ().lower, upper = a.ctl->desc ().upper;
+	for (size_t i = 1; i < ev.size (); ++i) {
+		const Temporal::superclock_t t0 = ev[i - 1].first, t1 = ev[i].first;
+		if (t1 < lo || t0 > hi) {
+			continue;
+		}
+		const double n0 = hx_auto_natural_floored (a, ev[i - 1].second), n1 = hx_auto_natural_floored (a, ev[i].second);
+		bool         jump = false;
+		double       rate = 0;
+		if (std::fabs (n1 - n0) < 1e-9) {
+			rate = 0;
+		} else if (t1 <= t0 || st == Evoral::ControlList::Discrete) {
+			jump = true;
+		} else {
+			const int    K  = 32;
+			const double dt = hx_sc_seconds (t1 - t0) / K;
+			double       prev = n0;
+			for (int k = 1; k <= K; ++k) {
+				const double v = hx_auto_natural_floored (a, hx_auto_interp (st, ev[i - 1].second, ev[i].second, (double)k / K, lower, upper));
+				rate           = std::max (rate, std::fabs (v - prev) / dt);
+				prev           = v;
+			}
+		}
+		if (!s.any || (jump && !s.jump) || (jump == s.jump && rate > s.rate)) {
+			s.any  = true;
+			s.jump = jump;
+			s.rate = rate;
+			s.t0 = hx_sc_seconds (t0), s.t1 = hx_sc_seconds (t1), s.v0 = n0, s.v1 = n1;
+		}
+	}
+	return s;
+}
+
+static std::string
+hx_auto_slope_json (const HxAuto& a, const HxAutoSlope& s)
+{
+	if (!s.any) {
+		return "null";
+	}
+	std::ostringstream ss;
+	ss << "{\"perSecond\":" << (s.jump ? "null" : hx_auto_num (s.rate, 3)) << ",\"jump\":" << (s.jump ? "true" : "false")
+	   << ",\"unit\":\"" << (hx_auto_db_kind (a.kind) ? "dB/s" : "units/s") << "\",\"from\":{\"time\":" << hx_auto_num (s.t0)
+	   << ",\"value\":" << hx_auto_num (s.v0, 3) << "},\"to\":{\"time\":" << hx_auto_num (s.t1) << ",\"value\":" << hx_auto_num (s.v1, 3) << "}}";
+	return ss.str ();
+}
+
+static std::string
+hx_auto_route_json (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r)
+{
+	std::ostringstream ss;
+	const bool         bus = !r->is_track () && !r->is_master () && !r->is_monitor ();
+	ss << "\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (r->name ()) << "\""
+	   << ",\"routeType\":\"" << route_type_string (r) << "\",\"isBus\":" << (bus ? "true" : "false")
+	   << ",\"isMaster\":" << (r->is_master () ? "true" : "false");
+
+	/* the group this route belongs to, and the group whose bus it is */
+	std::shared_ptr<ARDOUR::RouteGroup> mg = r->route_group ();
+	if (mg) {
+		std::shared_ptr<ARDOUR::Route> gb = mg->subgroup_bus ().lock ();
+		ss << ",\"memberOf\":{\"groupId\":\"" << json_escape (mg->id ().to_s ()) << "\",\"name\":\"" << json_escape (mg->name ()) << "\",\"busId\":"
+		   << (gb ? "\"" + json_escape (gb->id ().to_s ()) + "\"" : std::string ("null")) << "}";
+	} else {
+		ss << ",\"memberOf\":null";
+	}
+	std::shared_ptr<ARDOUR::RouteGroup> of;
+	for (auto const& g : s.route_groups ()) {
+		if (g->subgroup_bus ().lock () == r) {
+			of = g;
+		}
+	}
+	if (of) {
+		ss << ",\"busOfGroup\":{\"groupId\":\"" << json_escape (of->id ().to_s ()) << "\",\"name\":\"" << json_escape (of->name ()) << "\",\"members\":[";
+		bool first = true;
+		for (auto const& m : *of->route_list ()) {
+			ss << (first ? "" : ",") << "{\"trackId\":\"" << json_escape (m->id ().to_s ()) << "\",\"name\":\"" << json_escape (m->name ())
+			   << "\",\"routeType\":\"" << route_type_string (m) << "\"}";
+			first = false;
+		}
+		ss << "]}";
+	} else {
+		ss << ",\"busOfGroup\":null";
+	}
+
+	/* every route that feeds this one directly (its output wired to our input, or an internal send to us) */
+	ss << ",\"feeders\":[";
+	bool                                 first  = true;
+	std::shared_ptr<ARDOUR::RouteList const> routes = s.get_routes ();
+	for (auto const& o : *routes) {
+		if (o == r || o->is_monitor ()) {
+			continue;
+		}
+		const bool wired = o->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (r->input ()));
+		const bool send  = (bool)o->internal_send_for (r);
+		if (!wired && !send) {
+			continue;
+		}
+		ss << (first ? "" : ",") << "{\"trackId\":\"" << json_escape (o->id ().to_s ()) << "\",\"name\":\"" << json_escape (o->name ())
+		   << "\",\"routeType\":\"" << route_type_string (o) << "\",\"via\":\"" << (wired ? "output" : "send") << "\"}";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_auto_control_json (const HxAuto& a)
+{
+	std::shared_ptr<ARDOUR::AutomationList> l = a.ctl->alist ();
+	const ARDOUR::ParameterDescriptor&      d = a.ctl->desc ();
+	std::ostringstream                      ss;
+	ss << "{\"control\":\"" << json_escape (a.control) << "\",\"kind\":\"" << a.kind << "\",\"name\":\"" << json_escape (a.name) << "\""
+	   << ",\"unit\":\"" << hx_auto_unit (a) << "\",\"state\":\"" << hx_auto_state_name (l->automation_state ()) << "\""
+	   << ",\"points\":" << l->size () << ",\"interpolation\":\"" << hx_auto_interp_name (l->interpolation ()) << "\""
+	   << ",\"toggled\":" << ((a.kind == "mute" || d.toggled) ? "true" : "false")
+	   << ",\"min\":" << hx_auto_natural_json (a, std::min (d.lower, d.upper)) << ",\"max\":" << hx_auto_natural_json (a, std::max (d.lower, d.upper))
+	   << ",\"normal\":" << hx_auto_natural_json (a, d.normal) << ",\"current\":" << hx_auto_natural_json (a, a.ctl->get_value ());
+	if (a.kind == "send") {
+		ss << ",\"processorId\":\"" << json_escape (a.processor_id) << "\",\"sendIndex\":" << a.send_index << ",\"sendName\":\"" << json_escape (a.processor_name) << "\"";
+		if (!a.target_id.empty ()) {
+			ss << ",\"targetId\":\"" << json_escape (a.target_id) << "\",\"targetName\":\"" << json_escape (a.target_name) << "\"";
+		}
+	} else if (a.kind == "plugin") {
+		ss << ",\"processorId\":\"" << json_escape (a.processor_id) << "\",\"pluginIndex\":" << a.plugin_index << ",\"pluginName\":\""
+		   << json_escape (a.processor_name) << "\",\"parameterIndex\":" << a.param_index << ",\"controlId\":" << a.control_id
+		   << ",\"parameterName\":\"" << json_escape (d.label) << "\"";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::shared_ptr<ARDOUR::Route>
+hx_auto_route (ARDOUR::Session& s, const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_arg_string (root, { "track_id" }).value_or ("");
+	if (rid.empty ()) {
+		err = "Missing track_id (a route id from tracks_list)";
+		return std::shared_ptr<ARDOUR::Route> ();
+	}
+	std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, rid);
+	if (!r) {
+		err = "Track not found (track_id must be a route id from tracks_list)";
+	}
+	return r;
+}
+
+/* optional start / end seconds; false (and err) when invalid */
+static bool
+hx_auto_range_args (const pt::ptree& root, std::optional<double>& start, std::optional<double>& end, std::string& err)
+{
+	if (!hx_arg_number (root, { "start" }, start) || !hx_arg_number (root, { "end" }, end)) {
+		err = "start and end are seconds (numbers)";
+		return false;
+	}
+	if ((start && *start < 0) || (end && *end < 0)) {
+		err = "start and end must be 0 or more seconds";
+		return false;
+	}
+	if (start && end && *end < *start) {
+		err = "end must not be before start";
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_auto_points_json (const HxAuto& a, const HxAutoEvents& ev, Temporal::superclock_t lo, Temporal::superclock_t hi, size_t& n)
+{
+	std::ostringstream ss;
+	ss << "[";
+	n = 0;
+	for (auto const& e : ev) {
+		if (e.first < lo || e.first > hi) {
+			continue;
+		}
+		ss << (n ? "," : "") << "{\"time\":" << hx_auto_num (hx_sc_seconds (e.first)) << ",\"value\":" << hx_auto_natural_json (a, e.second) << "}";
+		++n;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_auto_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "only_automated" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const bool       only = hx_arg_bool (root, { "only_automated" }, false);
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, only] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_auto_route (*sess, root, err);
+		if (!r) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::ostringstream ss;
+		ss << "{" << hx_auto_route_json (*sess, r) << ",\"controls\":[";
+		size_t n = 0, automated = 0;
+		for (auto const& a : hx_auto_controls (r)) {
+			const bool has = a.ctl->alist ()->size () > 0 || a.ctl->alist ()->automation_state () != ARDOUR::Off;
+			automated += has ? 1 : 0;
+			if (only && !has) {
+				continue;
+			}
+			ss << (n ? "," : "") << hx_auto_control_json (a);
+			++n;
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 automatable controls on %2, %3 with automation", n, r->name (), automated), ss.str ());
+	});
+}
+
+static std::string
+hx_auto_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "track_id", "control", "start", "end" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> start, end;
+	if (!hx_auto_range_args (root, start, end, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const std::string control = hx_arg_string (root, { "control" }).value_or ("");
+	if (control.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing control (gain, trim, pan_azimuth, pan_width, mute, send:<id>, plugin:<id>:<parameter>)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, control, start, end] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_auto_route (*sess, root, err);
+		HxAuto                         a;
+		if (!r || !hx_auto_find (r, control, a, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const HxAutoEvents           ev = hx_auto_events (a.ctl->alist ());
+		const Temporal::superclock_t lo = start ? hx_seconds_sc (*start) : std::numeric_limits<Temporal::superclock_t>::min ();
+		const Temporal::superclock_t hi = end ? hx_seconds_sc (*end) : std::numeric_limits<Temporal::superclock_t>::max ();
+		size_t                       n  = 0;
+		const std::string            pts = hx_auto_points_json (a, ev, lo, hi, n);
+		const HxAutoSlope            sl  = hx_auto_steepest (a, ev, lo, hi);
+		std::string                  st  = hx_auto_control_json (a);
+		st.insert (st.size () - 1, std::string (",\"trackId\":\"") + json_escape (r->id ().to_s ()) + "\",\"trackName\":\"" + json_escape (r->name ()) +
+		                               "\",\"start\":" + (start ? hx_auto_num (*start) : "null") + ",\"end\":" + (end ? hx_auto_num (*end) : "null") +
+		                               ",\"returned\":" + std::to_string (n) + ",\"steepest\":" + hx_auto_slope_json (a, sl) + ",\"pointList\":" + pts);
+		return hx_result (id, string_compose ("%1 points (%2)", n, hx_auto_state_name (a.ctl->alist ()->automation_state ())), st);
+	});
+}
+
+/* points: [{time, value}] or [[time, value]]; value null (or "-inf") is silence on dB controls */
+static bool
+hx_auto_parse_points (const pt::ptree& root, std::vector<std::pair<double, std::optional<double>>>& out, std::string& err)
+{
+	const pt::ptree* pn = hx_arg_node (root, { "points" });
+	if (!pn || (pn->empty () && !pn->data ().empty ())) {
+		err = "Missing points: [{\"time\": seconds, \"value\": v}, ...] (dB for gain, trim and sends)";
+		return false;
+	}
+	auto num = [] (const pt::ptree& n, std::optional<double>& v, bool& ok) {
+		ok = true;
+		v  = std::nullopt;
+		if (!n.empty ()) {
+			ok = false;
+			return;
+		}
+		const std::string& s = n.data ();
+		if (s == "null" || s == "-inf" || s == "-Infinity") {
+			return;
+		}
+		if (s == "true" || s == "false") {
+			v = s == "true" ? 1.0 : 0.0;
+			return;
+		}
+		char*        end = 0;
+		const double d   = std::strtod (s.c_str (), &end);
+		if (s.empty () || !end || *end != '\0' || !std::isfinite (d)) {
+			ok = false;
+			return;
+		}
+		v = d;
+	};
+	for (auto const& kv : *pn) {
+		const pt::ptree&      p = kv.second;
+		std::optional<double> t, v;
+		bool                  ok1 = false, ok2 = false;
+		if (p.find ("time") != p.not_found () || p.find ("value") != p.not_found ()) {
+			if (p.find ("time") == p.not_found () || p.find ("value") == p.not_found ()) {
+				err = "each point needs time and value";
+				return false;
+			}
+			num (p.find ("time")->second, t, ok1);
+			num (p.find ("value")->second, v, ok2);
+		} else {
+			std::vector<const pt::ptree*> e;
+			for (auto const& c : p) {
+				e.push_back (&c.second);
+			}
+			if (e.size () != 2) {
+				err = "each point is {\"time\": s, \"value\": v} or [s, v]";
+				return false;
+			}
+			num (*e[0], t, ok1);
+			num (*e[1], v, ok2);
+		}
+		if (!ok1 || !ok2 || !t) {
+			err = "point times are seconds and values are numbers (null for silence on dB controls)";
+			return false;
+		}
+		if (*t < 0) {
+			err = "point times must be 0 or more seconds";
+			return false;
+		}
+		out.push_back (std::make_pair (*t, v));
+	}
+	if (out.size () > 20000) {
+		err = "at most 20000 points per call";
+		return false;
+	}
+	std::stable_sort (out.begin (), out.end (), [] (auto const& x, auto const& y) { return x.first < y.first; });
+	return true;
+}
+
+static std::string
+hx_auto_write (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "track_id", "control", "points", "mode", "curve", "state", "start", "end", "guard", "force" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string control = hx_arg_string (root, { "control" }).value_or ("");
+	if (control.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing control (gain, trim, pan_azimuth, pan_width, mute, send:<id>, plugin:<id>:<parameter>)");
+	}
+	std::string mode = hx_arg_string (root, { "mode" }).value_or ("replace-range");
+	std::replace (mode.begin (), mode.end (), '_', '-');
+	if (mode != "replace-range" && mode != "replace-all") {
+		return jsonrpc_error (id, -32602, "mode must be replace-range or replace-all");
+	}
+	std::string curve = hx_arg_string (root, { "curve" }).value_or ("linear");
+	std::replace (curve.begin (), curve.end (), '-', '_');
+	if (curve != "linear" && curve != "s_curve") {
+		return jsonrpc_error (id, -32602, "curve must be linear or s_curve");
+	}
+	const std::string state_s = hx_arg_string (root, { "state" }).value_or ("play");
+	ARDOUR::AutoState state   = ARDOUR::Play;
+	if (state_s != "keep" && !hx_auto_state_from_name (state_s, state)) {
+		return jsonrpc_error (id, -32602, "state must be play, manual, touch, latch, write or keep");
+	}
+	std::optional<double> start, end;
+	if (!hx_auto_range_args (root, start, end, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (mode == "replace-all" && (start || end)) {
+		return jsonrpc_error (id, -32602, "start and end go with mode replace-range");
+	}
+	std::vector<std::pair<double, std::optional<double>>> pts;
+	if (!hx_auto_parse_points (root, pts, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (pts.empty () && mode == "replace-range" && !(start && end)) {
+		return jsonrpc_error (id, -32602, "No points: give points, or start and end to empty a range (automation_clear does the same)");
+	}
+	if (mode == "replace-range") {
+		for (auto const& p : pts) {
+			if ((start && p.first < *start - 1e-9) || (end && p.first > *end + 1e-9)) {
+				return jsonrpc_error (id, -32602, string_compose ("the point at %1 s is outside start .. end", hx_auto_num (p.first, 3)));
+			}
+		}
+	}
+	const bool guard = hx_arg_bool (root, { "guard" }, true);
+	const bool force = hx_arg_bool (root, { "force" }, false);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_auto_route (*sess, root, err);
+		HxAuto                         a;
+		if (!r || !hx_auto_find (r, control, a, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::AutomationList> l       = a.ctl->alist ();
+		const bool                              toggled = a.kind == "mute" || a.ctl->desc ().toggled;
+		if (curve == "s_curve" && toggled) {
+			return jsonrpc_error (id, -32602, "s_curve needs a continuous control: this one is a switch (use curve linear)");
+		}
+
+		/* the new points, in internal values, with the S-curve points in between */
+		HxAutoEvents nw;
+		for (size_t i = 0; i < pts.size (); ++i) {
+			double v;
+			if (!hx_auto_internal (a, pts[i].second, v, err)) {
+				return jsonrpc_error (id, -32602, string_compose ("point %1 (%2 s): %3", i + 1, hx_auto_num (pts[i].first, 3), err));
+			}
+			const Temporal::superclock_t t = hx_seconds_sc (pts[i].first);
+			if (curve == "s_curve" && !nw.empty ()) {
+				const Temporal::superclock_t t0 = nw.back ().first;
+				const double                 n0 = hx_auto_natural_floored (a, nw.back ().second), n1 = hx_auto_natural_floored (a, v);
+				const double                 dur = hx_sc_seconds (t - t0);
+				if (dur > 0 && std::fabs (n1 - n0) > 1e-9) {
+					const int N = std::max (8, std::min (64, (int)std::ceil (dur / 0.05)));
+					for (int k = 1; k < N; ++k) {
+						const double f  = (1.0 - std::cos (M_PI * (double)k / N)) / 2.0;
+						const double nk = n0 + (n1 - n0) * f;
+						double       vk;
+						std::string  e2;
+						if (!hx_auto_internal (a, (hx_auto_db_kind (a.kind) && nk <= hx_auto_floor_db) ? std::optional<double> () : std::optional<double> (nk), vk, e2)) {
+							vk = v;
+						}
+						nw.push_back (std::make_pair (t0 + (Temporal::superclock_t)llround ((double)(t - t0) * k / N), vk));
+					}
+				}
+			}
+			nw.push_back (std::make_pair (t, v));
+		}
+
+		/* the whole new list */
+		const HxAutoEvents     old = hx_auto_events (l);
+		HxAutoEvents           fin;
+		Temporal::superclock_t lo = 0, hi = std::numeric_limits<Temporal::superclock_t>::max ();
+		int                    guards = 0;
+		size_t                 removed = 0;
+		if (mode == "replace-all") {
+			fin     = nw;
+			removed = old.size ();
+		} else {
+			lo = start ? hx_seconds_sc (*start) : nw.front ().first;
+			hi = end ? hx_seconds_sc (*end) : nw.back ().first;
+			const double gs = old.empty () ? a.ctl->get_value () : l->eval (Temporal::timepos_t::from_superclock (lo));
+			const double ge = old.empty () ? a.ctl->get_value () : l->eval (Temporal::timepos_t::from_superclock (hi));
+			for (auto const& e : old) {
+				if (e.first < lo) {
+					fin.push_back (e);
+				}
+			}
+			if (guard && (nw.empty () || nw.front ().first != lo)) {
+				fin.push_back (std::make_pair (lo, gs));
+				++guards;
+			}
+			fin.insert (fin.end (), nw.begin (), nw.end ());
+			if (guard && (nw.empty () || nw.back ().first != hi) && hi != lo) {
+				fin.push_back (std::make_pair (hi, ge));
+				++guards;
+			}
+			for (auto const& e : old) {
+				if (e.first > hi) {
+					fin.push_back (e);
+				} else if (e.first >= lo) {
+					++removed;
+				}
+			}
+		}
+
+		/* the slope check covers every segment that touches what was written */
+		const Temporal::superclock_t clo = fin.empty () ? 0 : (mode == "replace-all" ? fin.front ().first : lo);
+		const Temporal::superclock_t chi = fin.empty () ? 0 : (mode == "replace-all" ? fin.back ().first : hi);
+		const HxAutoSlope            sl  = hx_auto_steepest (a, fin, clo, chi);
+		const bool                   dbk = hx_auto_db_kind (a.kind);
+		if (dbk && sl.any && (sl.jump || sl.rate > hx_auto_max_db_per_s) && !force) {
+			const double change = std::fabs (sl.v1 - sl.v0);
+			if (sl.jump) {
+				return jsonrpc_error (id, -32602, string_compose ("Refused: the move at %1 s jumps from %2 dB to %3 dB at once; gain moves must stay under %4 dB/s (spread it over at least %5 s, or pass force:true)",
+				                                                  hx_auto_num (sl.t1, 3), hx_auto_num (sl.v0, 1), hx_auto_num (sl.v1, 1), hx_auto_num (hx_auto_max_db_per_s, 0), hx_auto_num (change / hx_auto_max_db_per_s, 2)));
+			}
+			return jsonrpc_error (id, -32602, string_compose ("Refused: the move from %1 s (%2 dB) to %3 s (%4 dB) reaches %5 dB/s, steeper than %6 dB/s (spread it over at least %7 s, or pass force:true)",
+			                                                  hx_auto_num (sl.t0, 3), hx_auto_num (sl.v0, 1), hx_auto_num (sl.t1, 3), hx_auto_num (sl.v1, 1), hx_auto_num (sl.rate, 1), hx_auto_num (hx_auto_max_db_per_s, 0),
+			                                                  hx_auto_num ((sl.t1 - sl.t0) * sl.rate / hx_auto_max_db_per_s, 2)));
+		}
+
+		const ARDOUR::AutoState prev = l->automation_state ();
+		XMLNode&                before = l->get_state ();
+		l->freeze ();
+		l->clear ();
+		for (auto const& e : fin) {
+			l->fast_simple_add (Temporal::timepos_t::from_superclock (e.first), e.second);
+		}
+		l->thaw ();
+		if (state_s != "keep") {
+			a.ctl->set_automation_state (state);
+		}
+		XMLNode& after = l->get_state ();
+		sess->begin_reversible_command ("write automation");
+		sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*l.get (), &before, &after));
+		sess->commit_reversible_command ();
+		sess->set_dirty ();
+
+		std::string st = hx_auto_control_json (a);
+		st.insert (st.size () - 1, std::string (",\"trackId\":\"") + json_escape (r->id ().to_s ()) + "\",\"trackName\":\"" + json_escape (r->name ()) + "\",\"mode\":\"" + mode +
+		                               "\",\"curve\":\"" + curve + "\",\"written\":" + std::to_string (nw.size ()) + ",\"given\":" + std::to_string (pts.size ()) +
+		                               ",\"guards\":" + std::to_string (guards) + ",\"removed\":" + std::to_string (removed) + ",\"previousState\":\"" + hx_auto_state_name (prev) +
+		                               "\",\"steepest\":" + hx_auto_slope_json (a, sl) + ",\"forced\":" + ((force && dbk && sl.any && (sl.jump || sl.rate > hx_auto_max_db_per_s)) ? "true" : "false") +
+		                               ",\"undoable\":true");
+		std::string text = string_compose ("Automation written on %1 %2: %3 points (%4)", r->name (), a.name, l->size (), hx_auto_state_name (l->automation_state ()));
+		if (dbk && sl.any && !sl.jump) {
+			text += string_compose ("; steepest move %1 dB/s", hx_auto_num (sl.rate, 2));
+		}
+		return hx_result (id, text, st);
+	});
+}
+
+static std::string
+hx_auto_clear (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "track_id", "control", "start", "end" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> start, end;
+	if (!hx_auto_range_args (root, start, end, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if ((bool)start != (bool)end) {
+		return jsonrpc_error (id, -32602, "give both start and end to clear a range, or neither to clear it all");
+	}
+	const std::string control = hx_arg_string (root, { "control" }).value_or ("");
+	if (control.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing control (gain, trim, pan_azimuth, pan_width, mute, send:<id>, plugin:<id>:<parameter>)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_auto_route (*sess, root, err);
+		HxAuto                         a;
+		if (!r || !hx_auto_find (r, control, a, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::AutomationList> l   = a.ctl->alist ();
+		const HxAutoEvents                      old = hx_auto_events (l);
+		HxAutoEvents                            fin;
+		const Temporal::superclock_t            lo = start ? hx_seconds_sc (*start) : 0, hi = end ? hx_seconds_sc (*end) : 0;
+		for (auto const& e : old) {
+			if (start && (e.first < lo || e.first > hi)) {
+				fin.push_back (e);
+			}
+		}
+		const size_t removed = old.size () - fin.size ();
+		if (removed > 0) {
+			XMLNode& before = l->get_state ();
+			l->freeze ();
+			l->clear ();
+			for (auto const& e : fin) {
+				l->fast_simple_add (Temporal::timepos_t::from_superclock (e.first), e.second);
+			}
+			l->thaw ();
+			XMLNode& after = l->get_state ();
+			sess->begin_reversible_command ("clear automation");
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*l.get (), &before, &after));
+			sess->commit_reversible_command ();
+			sess->set_dirty ();
+		}
+		std::string st = hx_auto_control_json (a);
+		st.insert (st.size () - 1, std::string (",\"trackId\":\"") + json_escape (r->id ().to_s ()) + "\",\"removed\":" + std::to_string (removed) +
+		                               ",\"undoable\":" + (removed ? "true" : "false"));
+		return hx_result (id, removed ? string_compose ("Removed %1 points (the state stays %2)", removed, hx_auto_state_name (l->automation_state ())) : std::string ("Nothing to remove"), st);
+	});
+}
+
+static std::string
+hx_auto_set_state (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "control", "state" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string control = hx_arg_string (root, { "control" }).value_or ("");
+	if (control.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing control");
+	}
+	ARDOUR::AutoState state;
+	if (!hx_auto_state_from_name (hx_arg_string (root, { "state" }).value_or (""), state)) {
+		return jsonrpc_error (id, -32602, "state must be manual, play, write, touch or latch");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [=] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_auto_route (*sess, root, err);
+		HxAuto                         a;
+		if (!r || !hx_auto_find (r, control, a, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const ARDOUR::AutoState prev = a.ctl->alist ()->automation_state ();
+		a.ctl->set_automation_state (state);
+		if (prev != state) {
+			sess->set_dirty ();
+		}
+		std::string st = hx_auto_control_json (a);
+		st.insert (st.size () - 1, std::string (",\"trackId\":\"") + json_escape (r->id ().to_s ()) + "\",\"previous\":\"" + hx_auto_state_name (prev) + "\",\"undoable\":false");
+		return hx_result (id, string_compose ("%1 %2: %3 (was %4; not an undo step: set it back with this tool)", r->name (), a.name, hx_auto_state_name (state), hx_auto_state_name (prev)), st);
+	});
+}
+
+static bool
+dispatch_hx_auto_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "automation/list") {
+		response = hx_guarded (id, [&] () { return hx_auto_list (session, loop, root, id); });
+	} else if (tool_name == "automation/get") {
+		response = hx_guarded (id, [&] () { return hx_auto_get (session, loop, root, id); });
+	} else if (tool_name == "automation/write") {
+		response = hx_guarded (id, [&] () { return hx_auto_write (session, loop, root, id); });
+	} else if (tool_name == "automation/clear") {
+		response = hx_guarded (id, [&] () { return hx_auto_clear (session, loop, root, id); });
+	} else if (tool_name == "automation/set_state") {
+		response = hx_guarded (id, [&] () { return hx_auto_set_state (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix automation ---- */
+
+
+
 } // namespace
 
 MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug_level, PBD::EventLoop* event_loop)
@@ -13681,6 +14656,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_mpe_tool_response; /* Hypnomix: track MPE mode */
 		if (dispatch_hx_mpe_tool_call (_session, _event_loop, tool_name, root, id, hx_mpe_tool_response)) {
 			return hx_mpe_tool_response;
+		}
+
+		std::string hx_auto_tool_response; /* Hypnomix: automation */
+		if (dispatch_hx_auto_tool_call (_session, _event_loop, tool_name, root, id, hx_auto_tool_response)) {
+			return hx_auto_tool_response;
 		}
 
 		std::string midi_region_tool_response;

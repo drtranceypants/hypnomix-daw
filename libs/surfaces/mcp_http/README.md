@@ -384,6 +384,35 @@ The setup goes to the track's first MIDI buffer before its plug-ins, so with no 
 output. The track's own recording never captures it (the disk writer skips immediate events). Undo does not turn
 Discrete sources back to Linear.
 
+## Hypnomix automation
+
+LIVE_GAPS.md #13. Own block in `mcp_http_server.cc` (`dispatch_hx_auto_tool_call`). Test:
+`hypnomix/tests/automation_test.py`.
+
+A control is named by a string `automation_list` gives: `gain` (the fader; `fader` works too), `trim`, `pan_azimuth`
+(`pan`), `pan_width` (`width`, stereo panners only), `mute`, `send:<processorId>` (each send's level) and
+`plugin:<processorId>:<parameterIndex>` (each plug-in input parameter; the index is the one `plugin_get_description`
+and `plugin_set_parameter` use). Values are in the control's natural unit: dB for the fader, trim and sends (null is
+silence), -1 (left) .. 1 (right) for pan, -1 .. 1 for width (1 = full stereo), 0 or 1 for mute, and the plug-in's own
+value for a plug-in parameter. Times are seconds from the session start.
+
+| tool | what it does | undo |
+|---|---|---|
+| `automation_list {track_id, only_automated?}` | every automatable control with `state` (`manual`, `play`, `write`, `touch`, `latch`), `points`, `interpolation` (`fader` = along the fader's travel, as the engine plays gain and sends; `logarithmic` for trim; `linear`, `discrete`), `min`/`max`/`normal`/`current`; for sends the target, for plug-ins `processorId`, `pluginIndex`, `parameterIndex`, `controlId`, `parameterName`. Also `isBus`, `memberOf` (the route group it is in), `busOfGroup` (when it is a group's bus: the group and its member tracks) and `feeders` (routes wired or sent to it) | read only |
+| `automation_get {track_id, control, start?, end?}` | the points (`pointList` of `{time, value}`), state, interpolation, and `steepest` (the steepest move as it plays) | read only |
+| `automation_write {track_id, control, points, mode?, curve?, state?, start?, end?, guard?, force?}` | `mode` `replace-range` (default: the points from `start` to `end`, default the first to the last given point, are replaced; with `guard` (default true) the old line's value is kept as a point at both edges, so what lies outside plays as before) or `replace-all`. `curve` `s_curve` puts points between each pair so every move is a cosine S (one per 50 ms, 8 to 64 a move), `linear` (default) leaves the engine's interpolation between the given points. `state` (default `play`, or `keep`) is set in the same step | yes: one undo step (a `MementoCommand` on the AutomationList, as the editor uses) holding the points and the state |
+| `automation_clear {track_id, control, start?, end?}` | removes all points, or those from `start` to `end`; the state stays | yes: one undo step |
+| `automation_set_state {track_id, control, state}` | sets the state; `previous` in the reply | no (as in the editor): set it back with the same tool |
+
+The slope check: on the fader, trim and sends a write is refused when any segment it touches moves faster than
+7 dB/s as it plays (each segment sampled 32 times along the list's own interpolation; silence counts as -90 dB;
+two values at one time, or a discrete list, is a jump and always too steep). The error names the segment (times and
+values), its rate and the shortest time that move needs. `force: true` writes it anyway and the reply says
+`forced`. Every write reports `steepest`. A cosine S peaks at pi/2 times its average slope, so 20 dB as an S needs at
+least 4.5 s. Plug-in parameters, pan and mute have no limit. The engine does not know what a track holds: rules like
+"no gain automation on a bus that holds non-vocal tracks" belong to the caller, which can read `isBus`,
+`busOfGroup.members` and `feeders` from `automation_list`.
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
