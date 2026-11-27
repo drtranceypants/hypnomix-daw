@@ -193,6 +193,10 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: controllers at exactly tick 0 were lost when the model was written back (save) after a play, and on a
     second play from the region start: `ControlList`'s search cache had stepped past the point at `left == start`
     and an inclusive search did not re-search (`setup_tick0`).
+  - Changed: MIDI events in the record-start window (the first recorded cycle plus the capture latency) were
+    skipped; channel state, SysEx and notes struck there (with their note-offs) are now kept at the take's first
+    sample. Not exercised on the Dummy backend (no capture latency); a latency longer than one cycle is not
+    covered.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

@@ -41,10 +41,10 @@ Damaging (each is an expected failure in the harness):
 - **Dense playback with Linear lists.** A dense 16-channel stream stops arriving part way: hundreds of written
   events are missing, a whole note can be lost, the other note-offs arrive only at stop, and with Linear lists a
   note-on can come before its own initial bend. With Discrete lists the same stream plays whole.
-- **Record start.** Events within the capture-latency window of the record start are skipped by design
-  (`disk_writer.cc`, the `_first_recordable_sample` check). On the Dummy backend the measured capture offset is
-  usually 0 (the window is then empty and nothing is lost); it was 22 ticks (about 5.7 ms) in some runs, which is
-  when a chord at the very start loses its initial values.
+- **Record start (policy changed by B4(b)).** Events within the capture-latency window of the record start were
+  skipped (`disk_writer.cc`, the `_first_recordable_sample` check), so a chord at the very start could lose its
+  initial values. They are now kept at the take's first sample (see below). On the Dummy backend the measured
+  capture offset is usually 0 (the window is then empty); it was 22 ticks (about 5.7 ms) in some runs.
 - A repeated value is not an event: the engine keeps one point per value change, so a curve that repeats a value
   plays it once. Harmless for MPE; the harness writes curves without repeats.
 
@@ -83,6 +83,10 @@ Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lo
 the rewritten file `file_order`, `file_tick0_lost`, `file_collapsed` (a tick-0 controller's second value at
 one tick, told apart from a lost one).
 
+Since B4(b) the diff expects an event due in the record-start window before the take's first event at that
+first event (where the engine now keeps it), and measures the capture offset from note-ons and note-offs, leaving
+out notes kept at the take start.
+
 Each scenario has an expected verdict. A known defect is an expected failure (XFAIL): the scenario must fail and
 its failure must include the named tags and none of its `absent` tags (defects a landed step fixed: they
 must not come back). When a fix lands the scenario passes, the harness reports XPASS (a
@@ -99,10 +103,11 @@ every scenario matched its expectation.
 | setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
 | dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL truncated | B4(e); A2 avoids it |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
-| record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | XFAIL start_lost in a take with capture latency, else pass | B4(b) record-start policy |
+| record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | pass | B4(b) record-start window |
 
-`record_start_chord` depends on timing: a take with no capture latency has an empty window and passes. If no
-take shows latency, the defect was not exercised in that run: the summary line says how many takes had it.
+`record_start_chord` depends on timing: a take with no capture latency has an empty window and passes either
+way. The summary line says how many takes had latency; if none did, the window policy was not exercised in that
+run (it could not be forced on the Dummy backend).
 
 ## B4: keeping MPE data in order (branch `mpe-order`)
 
@@ -130,6 +135,20 @@ at exactly `start` instead of reporting the list as ended (which a cache re-sear
 Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); only the collapsed
 configuration message is left (`file_collapsed`, B3).
 
+**(b) Record-start window** (`libs/ardour/disk_writer.{h,cc}`). Before, an event whose (latency-compensated) time
+fell before the take's first recordable sample was skipped. The choice: keep a bounded pre-roll rather than
+special-case "setup" events. In the first recorded cycle, events up to one cycle plus the capture latency before
+the first sample are kept and moved to that first sample, in arrival order, if the take starts with them:
+controllers, pitch bend, channel and poly pressure, program changes and SysEx (an MPE configuration message, RPN
+0, a note's initial bend, slide and pressure, sent just before its note-on), and notes struck in the window, with
+their note-offs when those also fall in the window. A note-off whose note-on was before the window is still
+dropped. Why: the MPE values are only meaningful with their note, and a chord played on the record start
+(latency-compensated to just before it) should be in the take, not half in it; a note struck there sounds at the
+take start, which is what the player meant. The window is bounded, so a punch-in only gains what was played in the
+last few milliseconds before it. Not covered: a capture latency longer than one cycle (the cycles before the first
+recorded one are not captured at all). Harness: `record_start_chord` now expects pass; the Dummy backend showed no
+capture latency in these runs, so the window was not exercised (see results).
+
 ## Build plan status (engine steps)
 
 | Step | What | Status |
@@ -138,7 +157,7 @@ configuration message is left (`file_collapsed`, B3).
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b) tick 0 done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

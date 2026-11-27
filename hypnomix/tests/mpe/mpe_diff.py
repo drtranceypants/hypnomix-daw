@@ -10,7 +10,8 @@ Defect tags (a scenario's expected failure names one of them):
   truncated   playback stopped delivering: note-offs only at stop, or written events missing after the last
               controller that did arrive
   tick0_lost  events at source tick 0 missing (outside the record-start window)
-  start_lost  events in the first capture-latency window of the recording missing
+  start_lost  events in the first capture-latency window of the recording missing (the engine keeps them at the
+              take's first sample since B4(b); an event due before the take's first event is expected there)
   collapsed   two values of one controller on one channel at one tick: only one survives
   order       same-tick events that must keep their order came out in another one (a controller written before
               its note-on, or the setup's RPN / configuration controllers)
@@ -42,15 +43,21 @@ def _items(ev, shift=0, scale=1.0):
 
 
 def offset_of(W, R):
-    by = defaultdict(list)
-    for r in R:
-        if r["k"] == "on":
-            by[(r["ch"], r["v"][0])].append(r["t"])
-    d = []
-    for w in W:
-        if w["k"] == "on" and by.get((w["ch"], w["v"][0])):
-            d.append(by[(w["ch"], w["v"][0])].pop(0) - w["t"])
-    d = [x for x in d if abs(x) < 200]
+    """The constant capture offset, from the note-ons and note-offs. Notes the engine kept from the record-start
+    window sit at the take's first event time, not at their own: they are left out when other notes remain."""
+    first = min([r["t"] for r in R] or [0])
+    d, at_start = [], []
+    key = lambda e: e["v"][0] if e["k"] == "on" else e["v"]
+    for kind in ("on", "off"):
+        by = defaultdict(list)
+        for r in R:
+            if r["k"] == kind:
+                by[(r["ch"], key(r))].append(r["t"])
+        for w in W:
+            if w["k"] == kind and by.get((w["ch"], key(w))):
+                t = by[(w["ch"], key(w))].pop(0)
+                (at_start if t <= first + TOL else d).append(t - w["t"])
+    d = [x for x in d if abs(x) < 200] or [x for x in at_start if abs(x) < 200]
     if not d:                             # no note-on came through: use the nearest same-value event of any kind
         wk = defaultdict(list)
         for w in W:
@@ -71,6 +78,9 @@ def compare(written, region_at, rec_ppq, recorded, global_ch=1):
     off, measured = offset_of(W, R)
     for r in R:
         r["t"] -= off
+    # the engine keeps what arrives in the record-start window (before the take's first sample) at that first
+    # sample: an event due in that window before the take's first event is expected there
+    floor = min([r["t"] for r in R] or [0])
     gw, gr = defaultdict(list), defaultdict(list)
     for w in W:
         gw[(w["ch"], w["k"])].append(w)
@@ -82,12 +92,13 @@ def compare(written, region_at, rec_ppq, recorded, global_ch=1):
         used = [False] * len(rs)
         p = 0
         for w in ws:
+            wt = max(w["t"], floor) if w["t"] < START_WINDOW else w["t"]
             j, hit = p, None
             while j < len(rs):
                 r = rs[j]
-                if r["t"] > w["t"] + TOL:
+                if r["t"] > wt + TOL:
                     break
-                if not used[j] and r["v"] == w["v"] and abs(r["t"] - w["t"]) <= TOL:
+                if not used[j] and r["v"] == w["v"] and abs(r["t"] - wt) <= TOL:
                     hit = j
                     break
                 j += 1

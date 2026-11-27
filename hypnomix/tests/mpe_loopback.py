@@ -148,11 +148,12 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": None, "end": BAR,
                  "notes": [note(c, k, 5, PPQ, b) for c, k, b in CHORD]},
         "region_at": 0, "discrete": True, "repeat": 4,
-        "expect": "xfail_if_latency", "defects": ["start_lost"],
-        "flips": "B4(b) (record-start policy: do not skip the first capture-latency window, or a pre-roll)",
-        "why": "events within the capture latency of the record start are skipped by design "
-                "(disk_writer.cc); with no capture latency the window is empty, so this is expected to fail only "
-                "when the measured offset shows latency (the research runs saw about 5.7 ms)",
+        "expect": "pass", "fixed_by": "B4(b) (record-start window: what the take starts with is kept at its "
+                                      "first sample)",
+        "why": "events in the record-start window (the first recorded cycle plus the capture latency) used to be "
+                "skipped; the engine now keeps controllers, bend, pressure, program, SysEx and notes struck there "
+                "(with their note-offs) at the take's first sample. A take with no capture latency has an empty "
+                "window, so the summary says how many takes exercised it",
     },
 ]
 
