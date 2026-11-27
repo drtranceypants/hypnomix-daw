@@ -62,7 +62,10 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   latency). The mastering chain's Glue uses Range 3 dB and Auto Release, and its Warmth stage is the saturator,
   added switched off, as in Live. No new MCP tools (the plug-ins are driven by the existing `plugin_*` tools).
   Tests: `test_eq_comp_saturator.py`, `devices3_engine_test.py`, and `lua_meters_build` (the chain in this
-  tree's luasession), all in `run_all.sh`.
+  tree's luasession), all in `run_all.sh`. Found on the way and fixed: MCP `plugin_add` (macOS path) notified its
+  waiter after releasing the lock, so the waiter could destroy the condition variable first; the engine crashed
+  (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
+  Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
