@@ -2708,3 +2708,20 @@ AUPlugin::parameter_change_listener (void* /*arg*/, void* src, const AudioUnitEv
                 break;
         }
 }
+
+/* HypnoMix: ask an instrument whether it supports MPE (kAudioUnitProperty_SupportsMPE, macOS 10.13+). */
+int
+AUPlugin::supports_mpe () const
+{
+	if (!unit) {
+		return -1;
+	}
+	UInt32 v  = 0;
+	UInt32 sz = sizeof (v);
+	const AudioUnitPropertyID supports_mpe_property = 58; /* kAudioUnitProperty_SupportsMPE */
+	OSStatus err = AudioUnitGetProperty (unit->AU (), supports_mpe_property, kAudioUnitScope_Global, 0, &v, &sz);
+	if (err != noErr || sz != sizeof (v)) {
+		return -1;
+	}
+	return v ? 1 : 0;
+}

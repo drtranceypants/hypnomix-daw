@@ -63,6 +63,9 @@ class LIBARDOUR_API AUPlugin : public ARDOUR::Plugin
 	AUPlugin (const AUPlugin& other);
 	virtual ~AUPlugin ();
 
+	/** HypnoMix: kAudioUnitProperty_SupportsMPE: 1 yes, 0 no, -1 not answered */
+	int supports_mpe () const;
+
 	std::string unique_id () const;
 	const char * label () const;
 	const char * name () const { return _info->name.c_str(); }

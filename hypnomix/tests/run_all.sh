@@ -40,6 +40,8 @@ run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev -
 run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Hollow"
 # MPE loopback: known MPE defects are expected failures; passes when every scenario matches (hypnomix/MPE.md)
 run mpe_loopback "$PY" hypnomix/tests/mpe_loopback.py --engine hypnomix/engine/engine-dev --port 4945 --scratch "$SCR/mpe"
+# Track MPE mode (plan step B3): track_get_mpe / track_set_mpe, setup burst, Discrete takes, refusals
+run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

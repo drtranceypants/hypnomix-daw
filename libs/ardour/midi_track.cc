@@ -65,6 +65,12 @@
 #include "ardour/types_convert.h"
 #include "ardour/utils.h"
 #include "ardour/velocity_control.h"
+#include "ardour/plugin_insert.h"
+#include "ardour/smf_source.h"
+#include "ardour/mpe.h"
+#ifdef AUDIOUNIT_SUPPORT
+#include "ardour/audio_unit.h"
+#endif
 
 #include "pbd/i18n.h"
 
@@ -92,6 +98,11 @@ MidiTrack::MidiTrack (Session& sess, string name, TrackMode mode)
 	, _restore_pgm_on_load (true)
 	, _last_seen_external_midi_note (-1)
 	, _chase_notes (true)
+	, _mpe_rt (0)
+	, _mpe_pending (0)
+	, _mpe_writer (0)
+	, _mpe_sent (0)
+	, _mpe_was_rolling (false)
 {
 	_session.SessionLoaded.connect_same_thread (*this, std::bind (&MidiTrack::restore_controls, this));
 
@@ -122,6 +133,9 @@ MidiTrack::init ()
 	_disk_reader->reset_tracker ();
 
 	_disk_writer->DataRecorded.connect_same_thread (*this, std::bind (&MidiTrack::data_recorded, this, _1));
+
+	/* HypnoMix MPE: a new or replaced instrument gets the setup */
+	processors_changed.connect_same_thread (*this, std::bind (&MidiTrack::mpe_processors_changed, this, _1));
 
 #ifdef HAVE_BEATBOX
 	_beatbox.reset (new BeatBox (_session));
@@ -247,8 +261,29 @@ MidiTrack::set_state (const XMLNode& node, int version)
 		capture_channel_mask = playback_channel_mask;
 	}
 
-	set_playback_channel_mode (playback_channel_mode, playback_channel_mask);
-	set_capture_channel_mode (capture_channel_mode, capture_channel_mask);
+	/* HypnoMix MPE: off unless the session says otherwise; MPE refuses filter and force modes */
+	{
+		MPEConfig c;
+		XMLNode*  mn = 0;
+		for (auto const* child : node.children ()) {
+			if (child->name () == X_("MPE")) {
+				mn = const_cast<XMLNode*> (child);
+			}
+		}
+		if (mn && c.set_state (*mn) != 0) {
+			warning << string_compose (_("%1: the MPE setting in the session is not valid; MPE is off"), name ()) << endmsg;
+			c = MPEConfig ();
+		}
+		set_mpe (MPEConfig (), false); /* channel modes are applied with MPE off */
+		set_playback_channel_mode (playback_channel_mode, playback_channel_mask);
+		set_capture_channel_mode (capture_channel_mode, capture_channel_mask);
+		if (c.on ()) {
+			if (playback_channel_mode != AllChannels || capture_channel_mode != AllChannels) {
+				warning << string_compose (_("%1: MPE is on, so the channel filter or force mode in the session is set back to all channels"), name ()) << endmsg;
+			}
+			set_mpe (c, true);
+		}
+	}
 
 	pending_state = const_cast<XMLNode*> (&node);
 
@@ -300,6 +335,10 @@ MidiTrack::state(bool save_template) const
 	root.set_property ("input-active", _input_active);
 	root.set_property ("restore-pgm", _restore_pgm_on_load);
 	root.set_property ("chase-notes", _chase_notes);
+
+	if (_mpe.on ()) {
+		root.add_child_nocopy (_mpe.get_state ());
+	}
 
 	for (Controls::const_iterator c = _controls.begin(); c != _controls.end(); ++c) {
 		if (std::dynamic_pointer_cast<MidiTrack::MidiControl>(c->second)) {
@@ -383,8 +422,16 @@ MidiTrack::restore_controls ()
 	for (Controls::const_iterator c = _controls.begin(); c != _controls.end(); ++c) {
 		std::shared_ptr<MidiTrack::MidiControl> mctrl = std::dynamic_pointer_cast<MidiTrack::MidiControl>(c->second);
 		if (mctrl && mctrl->parameter().type () != MidiPgmChangeAutomation) {
+			if (_mpe.on () && mctrl->parameter ().type () == MidiCCAutomation && MPEConfig::is_setup_cc (mctrl->parameter ().id ())) {
+				continue; /* HypnoMix MPE: the engine sends its own setup (below) */
+			}
 			mctrl->restore_value();
 		}
+	}
+
+	/* HypnoMix MPE: at session start, after the restored controllers */
+	if (_mpe.on ()) {
+		mpe_send_setup ();
 	}
 
 	if (!_restore_pgm_on_load) {
@@ -451,6 +498,39 @@ MidiTrack::non_realtime_locate (samplepos_t spos)
 
 	Track::non_realtime_locate (spos);
 
+	/* HypnoMix MPE: the controller replay below skips the setup controllers, and the setup goes out after
+	 * it, on every path out of here (the burst is queued behind the replay in the same FIFO). The burst
+	 * starts with reset all controllers on the global channel, so the replayed values are sent once more
+	 * after it. */
+	struct MpeAfterReplay {
+		MidiTrack* t;
+		bool       on;
+		bool       have_writer;
+		std::vector<std::shared_ptr<MidiTrack::MidiControl>> replayed;
+		~MpeAfterReplay () {
+			if (!on) {
+				return;
+			}
+			if (have_writer || t->mpe_acquire_writer (true)) {
+				const uint32_t p = t->_mpe_pending.exchange (0) | MpeSendSetup; /* anything queued goes in this burst */
+				if (!t->mpe_write_burst (p, t->_mpe_rt.load ())) {
+					t->_mpe_pending.fetch_or (p); /* no room: the process thread sends it */
+				} else {
+					for (auto const& c : replayed) {
+						c->restore_value ();
+					}
+				}
+				t->_mpe_writer.store (0);
+			} else {
+				t->mpe_send_setup ();
+			}
+		}
+	} mpe_after { this, _mpe_rt.load () != 0, false, {} };
+	if (mpe_after.on) {
+		/* hold the burst writer for the replay too, so a process-thread burst cannot land inside it */
+		mpe_after.have_writer = mpe_acquire_writer (true);
+	}
+
 	/* always clear this state on every locate */
 	clear_midi_chase ();
 
@@ -507,12 +587,19 @@ MidiTrack::non_realtime_locate (samplepos_t spos)
 
 		std::shared_ptr<Evoral::Control> rcontrol;
 
+		if (midi_control && mpe_after.on && midi_control->parameter ().type () == MidiCCAutomation && MPEConfig::is_setup_cc (midi_control->parameter ().id ())) {
+			continue; /* HypnoMix MPE: never replay recorded setup controllers */
+		}
+
 		if (midi_control && (rcontrol = region->control (midi_control->parameter()))) {
 			if (rcontrol->list()->size() > 0) {
 				/* this both sets the AutomationControl value
 				 * and* sends a MIDI message.
 				 */
 				midi_control->set_value (rcontrol->list()->eval (pos_beats), Controllable::NoGroup);
+				if (mpe_after.on && midi_control->parameter ().type () != MidiPgmChangeAutomation) {
+					mpe_after.replayed.push_back (midi_control);
+				}
 			}
 		}
 	}
@@ -547,6 +634,25 @@ MidiTrack::push_midi_input_to_step_edit_ringbuffer (samplecnt_t nframes)
 void
 MidiTrack::snapshot_out_of_band_data (samplecnt_t nframes)
 {
+	/* HypnoMix MPE (process thread): the setup on transport start, and whatever another thread queued */
+	{
+		const uint32_t packed  = _mpe_rt.load ();
+		const bool     rolling = _session.transport_rolling ();
+		if (packed && rolling && !_mpe_was_rolling) {
+			_mpe_pending.fetch_or (MpeSendSetup);
+		}
+		_mpe_was_rolling = rolling;
+		if (_mpe_pending.load ()) {
+			if (mpe_acquire_writer (false)) {
+				const uint32_t p = _mpe_pending.exchange (0);
+				if (p && !mpe_write_burst (p, packed)) {
+					_mpe_pending.fetch_or (p); /* no room this cycle */
+				}
+				_mpe_writer.store (0);
+			}
+		}
+	}
+
 	_immediate_event_buffer.clear ();
 	if (0 == _immediate_events.read_space()) {
 		goto user;
@@ -852,6 +958,10 @@ MidiTrack::write_source (uint32_t)
 void
 MidiTrack::set_playback_channel_mode(ChannelMode mode, uint16_t mask)
 {
+	if (_mpe.on () && mode != AllChannels) {
+		warning << string_compose (_("%1: MPE is on: the playback channel filter and force modes are not available (turn MPE off first)"), name ()) << endmsg;
+		return;
+	}
 	if (_playback_filter.set_channel_mode(mode, mask)) {
 		_session.set_dirty();
 	}
@@ -860,6 +970,10 @@ MidiTrack::set_playback_channel_mode(ChannelMode mode, uint16_t mask)
 void
 MidiTrack::set_capture_channel_mode(ChannelMode mode, uint16_t mask)
 {
+	if (_mpe.on () && mode != AllChannels) {
+		warning << string_compose (_("%1: MPE is on: the capture channel filter and force modes are not available (turn MPE off first)"), name ()) << endmsg;
+		return;
+	}
 	if (_capture_filter.set_channel_mode(mode, mask)) {
 		_session.set_dirty();
 	}
@@ -1069,4 +1183,178 @@ void
 MidiTrack::note_on_handler (int notenum)
 {
 	_last_seen_external_midi_note = notenum;
+}
+
+/* ---- HypnoMix: MPE mode ---- */
+
+std::string
+MidiTrack::set_mpe (MPEConfig const& c_in, bool clear_channel_modes)
+{
+	MPEConfig   c = c_in;
+	std::string why;
+	if (!c.on ()) {
+		c = MPEConfig (); /* off has no other fields */
+	} else if (!c.valid (&why)) {
+		return why;
+	}
+
+	if (c.on () && (get_playback_channel_mode () != AllChannels || get_capture_channel_mode () != AllChannels)) {
+		if (!clear_channel_modes) {
+			return "the track uses a channel filter or force mode, which MPE cannot work with: set clear_channel_filter to put both back to all channels";
+		}
+		_mpe = MPEConfig (); /* so that the modes can change */
+		set_playback_channel_mode (AllChannels, get_playback_channel_mask ());
+		set_capture_channel_mode (AllChannels, get_capture_channel_mask ());
+	}
+
+	const MPEConfig old = _mpe;
+	if (old == c) {
+		return std::string ();
+	}
+
+	_mpe = c;
+	_mpe_rt.store (c.pack ());
+
+	uint32_t pending = 0;
+	if (old.on () && (!c.on () || old.zone != c.zone)) {
+		pending |= old.zone == MPEConfig::Upper ? MpeCloseUpper : MpeCloseLower;
+	}
+	if (c.on ()) {
+		pending |= MpeSendSetup;
+	}
+	if (pending && !_session.loading ()) {
+		_mpe_pending.fetch_or (pending);
+	}
+
+	if (_playback_filter.set_drop_mpe_setup (c.on ())) {
+		playlist_modified (); /* render the playlist again, with or without the recorded setup */
+	}
+
+	if (c.on () && _disk_writer) {
+		mpe_prepare_source (_disk_writer->midi_write_source ());
+	}
+
+	if (!_session.loading ()) {
+		_session.set_dirty ();
+	}
+	MpeChanged (); /* EMIT SIGNAL */
+	return std::string ();
+}
+
+void
+MidiTrack::mpe_send_setup ()
+{
+	if (_mpe_rt.load ()) {
+		_mpe_pending.fetch_or (MpeSendSetup);
+	}
+}
+
+void
+MidiTrack::mpe_prepare_source (std::shared_ptr<MidiSource> src) const
+{
+	if (src && _mpe.on ()) {
+		mpe_make_source_discrete (src);
+	}
+}
+
+void
+MidiTrack::mpe_processors_changed (RouteProcessorChange c)
+{
+	/* any change of the chain: an instrument may have been added, replaced or re-configured */
+	(void)c;
+	if (_mpe.on () && !_session.loading ()) { /* while loading, restore_controls sends it at the end */
+		mpe_send_setup ();
+	}
+}
+
+bool
+MidiTrack::mpe_acquire_writer (bool wait)
+{
+	for (int i = 0; i < (wait ? 200 : 1); ++i) {
+		int expected = 0;
+		if (_mpe_writer.compare_exchange_strong (expected, 1)) {
+			return true;
+		}
+		if (wait) {
+			g_usleep (250);
+		}
+	}
+	return false;
+}
+
+bool
+MidiTrack::mpe_write_burst (uint32_t pending, uint32_t packed)
+{
+	/* realtime-safe: no allocation, no lock. The burst goes in whole or not at all. */
+	uint8_t msgs[MPEConfig::max_setup_messages + 6][3];
+	size_t  n = 0;
+	if (pending & MpeCloseLower) {
+		n += MPEConfig::off_messages (MPEConfig::Lower, msgs + n);
+	}
+	if (pending & MpeCloseUpper) {
+		n += MPEConfig::off_messages (MPEConfig::Upper, msgs + n);
+	}
+	if ((pending & MpeSendSetup) && packed) {
+		n += MPEConfig::unpack (packed).setup_messages (msgs + n);
+	}
+	if (n == 0) {
+		return true;
+	}
+	const size_t per = sizeof (samplepos_t) + sizeof (Evoral::EventType) + sizeof (uint32_t) + 3;
+	if (_immediate_events.write_space () < n * per + 16) {
+		return false;
+	}
+	for (size_t i = 0; i < n; ++i) {
+		_immediate_events.write (0, Evoral::MIDI_EVENT, 3, msgs[i]);
+	}
+	if (pending & MpeSendSetup) {
+		_mpe_sent.fetch_add (1);
+	}
+	return true;
+}
+
+int
+MidiTrack::mpe_instrument_support (std::string& name, std::string& type) const
+{
+	name.clear ();
+	type.clear ();
+	std::shared_ptr<PluginInsert> pi = std::dynamic_pointer_cast<PluginInsert> (the_instrument ());
+	if (!pi || !pi->plugin ()) {
+		return -1;
+	}
+	std::shared_ptr<Plugin> p = pi->plugin ();
+	name                      = p->name ();
+	type                      = "other";
+	if (p->get_info ()) switch (p->get_info ()->type) {
+	case ARDOUR::AudioUnit:
+		type = "AU";
+		break;
+	case ARDOUR::LV2:
+		type = "LV2";
+		break;
+	case ARDOUR::VST3:
+		type = "VST3";
+		break;
+	case ARDOUR::LXVST:
+	case ARDOUR::MacVST:
+	case ARDOUR::Windows_VST:
+		type = "VST";
+		break;
+	case ARDOUR::LADSPA:
+		type = "LADSPA";
+		break;
+	case ARDOUR::Lua:
+		type = "Lua";
+		break;
+	default:
+		type = "other";
+		break;
+	}
+#ifdef AUDIOUNIT_SUPPORT
+	std::shared_ptr<AUPlugin> au = std::dynamic_pointer_cast<AUPlugin> (p);
+	if (au) {
+		return au->supports_mpe ();
+	}
+#endif
+	return -1;
 }

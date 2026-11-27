@@ -64,8 +64,10 @@ SCENARIOS = [
                  "notes": [note(2, 60, PPQ // 2, 3 * PPQ, -1.0)]},
         "region_at": BAR, "discrete": False,
         "expect": "xfail", "defects": ["glide"],
-        "flips": "A2 (mpe-fix writes Discrete lists into the session) for this file; B3 (track MPE mode sets "
-                 "Discrete on new captures) for new recordings",
+        "flips": "A2 (mpe-fix writes Discrete lists into the session) for this file. New recordings already play "
+                 "it 1:1 (mpe_track_test.py glide_take; the engine makes a capture's recorded lists Discrete, and "
+                 "B3's MPE mode makes all 48 bend / pressure / CC 74 lists Discrete); this hand-written Linear "
+                 "file stays a failure until A2",
         "why": "bend and pressure lists are Linear: two stored points play back as a ramp across the note",
     },
     {
@@ -87,7 +89,9 @@ SCENARIOS = [
         "expect": "xfail", "defects": ["order", "collapsed", "file_order"],
         "flips": "B4(a) (break same-tick controller ties by original order) for order and file_order; collapsed "
                  "(the global channel's configuration message overwritten by its RPN 0 at the same tick) needs "
-                 "B3 (the engine sends the setup itself) or a model that keeps same-tick values",
+                 "a model that keeps same-tick values. On a track in MPE mode (B3, done) this clip's own setup "
+                 "is kept out of playback and the engine sends the setup itself, in order (mpe_track_test.py tap); "
+                 "this scenario plays it on a track without MPE, so it stays a failure",
         "why": "same-tick controllers come out sorted by controller number (CC 6, 38 before CC 100, 101) on "
                 "playback and in the rewritten file, and a controller's two values at one tick keep only one",
     },

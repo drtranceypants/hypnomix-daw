@@ -21,8 +21,12 @@
 
 #pragma once
 
+#include <atomic>
+#include <vector>
+
 #include "ardour/midi_channel_filter.h"
 #include "ardour/midi_ring_buffer.h"
+#include "ardour/mpe.h"
 #include "ardour/track.h"
 
 namespace ARDOUR
@@ -153,6 +157,27 @@ public:
 
 	int last_seen_external_midi_note () const { return _last_seen_external_midi_note; }
 
+	/* ---- HypnoMix: MPE mode (see ardour/mpe.h) ----
+	 * While on: the channel filter and force modes are refused; captured and created sources get Discrete
+	 * bend, pressure and CC 74; the setup is sent to the instrument (immediate events) at session load,
+	 * after a plug-in is added or replaced, on transport start, after every locate (after the controller
+	 * replay, which skips the setup controllers) and on every change; recorded setup controllers are kept
+	 * out of playback (a filter, nothing is deleted). Call from the UI/event-loop thread. */
+	MPEConfig mpe () const { return _mpe; }
+	/** @return empty on success, else why not. With @a clear_channel_modes a channel filter or force mode
+	 *  is set back to all channels when MPE goes on; without it that is refused. No undo record. */
+	std::string set_mpe (MPEConfig const&, bool clear_channel_modes = false);
+	/** queue the setup burst (any thread; sent by the process thread on its next cycle) */
+	void mpe_send_setup ();
+	/** Discrete bend / pressure / CC 74 on @a src when MPE is on */
+	void mpe_prepare_source (std::shared_ptr<MidiSource> src) const;
+	/** how many setup bursts the process thread has sent since load */
+	uint32_t mpe_setups_sent () const { return _mpe_sent.load (); }
+	/** the first instrument plug-in: 1 if it says it supports MPE, 0 if it says not, -1 when it cannot be
+	 *  asked (no instrument, not an Audio Unit, or the property is not answered) */
+	int mpe_instrument_support (std::string& name, std::string& type) const;
+	PBD::Signal<void()> MpeChanged;
+
 protected:
 
 	XMLNode& state (bool save_template) const;
@@ -203,6 +228,18 @@ private:
 
 	PBD::ScopedConnectionList note_connections;
 	void note_on_handler (int);
+
+	/* HypnoMix: MPE mode */
+	enum MpePending { MpeSendSetup = 0x1, MpeCloseLower = 0x2, MpeCloseUpper = 0x4 };
+	MPEConfig             _mpe;
+	std::atomic<uint32_t> _mpe_rt;      ///< MPEConfig::pack () of _mpe, for the process thread
+	std::atomic<uint32_t> _mpe_pending; ///< MpePending bits
+	std::atomic<int>      _mpe_writer;  ///< 1 while one thread writes a burst into _immediate_events
+	std::atomic<uint32_t> _mpe_sent;
+	bool                  _mpe_was_rolling;
+	bool mpe_acquire_writer (bool wait);
+	bool mpe_write_burst (uint32_t pending, uint32_t packed);
+	void mpe_processors_changed (RouteProcessorChange);
 };
 
 } /* namespace ARDOUR*/

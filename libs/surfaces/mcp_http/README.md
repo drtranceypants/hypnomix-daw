@@ -313,6 +313,40 @@ calls wait meanwhile; a file no audio (or MIDI) reader opens is refused at once 
 reads it stopped, and a `cue_launch` right after starts the clip; a stopped transport is not restarted by `cue_stop` or
 a launch that was queued before the stop.
 
+## Hypnomix: track MPE mode
+
+A MIDI track's MPE (MIDI Polyphonic Expression, MMA/AMEI RP-053) mode, saved in the session (`<MPE>` under the
+route). Engine side in `ardour/mpe.h` (`MPEConfig`, `MidiTrackMpeCommand`) and `MidiTrack::set_mpe`; tools in their
+own block in `mcp_http_server.cc` (`dispatch_hx_mpe_tool_call`). Test: `hypnomix/tests/mpe_track_test.py`; see
+`hypnomix/MPE.md`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `track_get_mpe {track_id}` | `on`, `zone` (`off`, `lower`: global channel 1, members 2 up; `upper`: global 16, members 15 down), `members`, `memberBendRange`, `globalBendRange` (semitones), `globalChannel`, `memberChannels` (1..16), `playbackChannelMode`/`captureChannelMode` (`all`, `filter`, `force`), `recordedSetupFiltered`, `setupsSent` (bursts sent since the session opened), `instrument` (`{name, type, supportsMpe, hint}` for the first instrument plug-in, or null; `supportsMpe` is an Audio Unit's own answer to `kAudioUnitProperty_SupportsMPE`, null for other formats or when it does not answer) | read only |
+| `track_set_mpe {track_id, zone, members?, member_bend_range?, global_bend_range?, clear_channel_filter?, resend?}` | turns MPE on (`lower`/`upper`) or `off`; fields not given keep the track's values (defaults 15 members, 48 and 2 semitones); a track with a channel filter or force mode is refused unless `clear_channel_filter` (both modes go back to all channels); `resend` sends the setup again when nothing changes. Answers with the `track_get_mpe` fields plus `changed`, `channelModesCleared`, `setupQueued`, `undoable` | yes: one undo step (`session_undo`), which also puts cleared channel modes back |
+
+While MPE is on:
+
+- the channel filter and force modes are refused (`set_playback_channel_mode`/`set_capture_channel_mode` log a
+  warning and change nothing; a session that has both is loaded with the modes cleared);
+- every source the track captures, and every MIDI region `midi_region_add_*` / `midi_note_import_json_to_new_region_*`
+  creates on it, gets Discrete interpolation for bend, channel pressure and CC 74 on all 16 channels (and per-note
+  pressure lists it holds), so a held value plays back as recorded with no ramp. Existing clips are not changed
+  (plan step A2 does that);
+- the engine sends the instrument the setup through its immediate-event path, as one burst in one cycle: reset all
+  controllers (CC 121) on the global channel, the MPE Configuration Message (RPN 6), then RPN 0 on the global channel
+  and every member channel (CC 101 0, CC 100 0, CC 6 range, CC 38 0), in that order. It is sent on the change, at
+  session start (after the restored controllers), after a plug-in is added, removed or replaced, on transport start
+  and after every locate. On a locate the engine's own controller replay goes first and skips the setup controllers;
+  the controllers it replayed are sent once more after the burst (the burst's reset would otherwise clear them).
+  Turning MPE off, or moving to the other zone, sends a Configuration Message with 0 members for the old zone;
+- recorded setup messages (CC 6, 38, 96 to 101 and 121, every channel) are kept out of playback by the track's
+  playback filter; the clip keeps them (nothing is deleted). This also hides recorded NRPN data from the instrument.
+
+The setup goes to the track's first MIDI buffer before its plug-ins, so with no instrument it leaves on the track's MIDI
+output. The track's own recording never captures it (the disk writer skips immediate events). Undo does not turn
+Discrete sources back to Linear.
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:

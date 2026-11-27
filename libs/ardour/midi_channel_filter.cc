@@ -19,6 +19,7 @@
 #include "ardour/buffer_set.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/midi_channel_filter.h"
+#include "ardour/mpe.h"
 #include "pbd/ffs.h"
 
 namespace ARDOUR {
@@ -26,6 +27,7 @@ namespace ARDOUR {
 MidiChannelFilter::MidiChannelFilter()
 {
 	_mode_mask.store (0x0000FFFF);
+	_drop_mpe_setup.store (false);
 }
 
 void
@@ -34,8 +36,9 @@ MidiChannelFilter::filter(BufferSet& bufs)
 	ChannelMode mode;
 	uint16_t    mask;
 	get_mode_and_mask(&mode, &mask);
+	const bool drop_setup = _drop_mpe_setup.load ();
 
-	if (mode == AllChannels) {
+	if (mode == AllChannels && !drop_setup) {
 		return;
 	}
 
@@ -43,6 +46,11 @@ MidiChannelFilter::filter(BufferSet& bufs)
 
 	for (MidiBuffer::iterator e = buf.begin(); e != buf.end(); ) {
 		Evoral::Event<samplepos_t> ev(*e, false);
+
+		if (drop_setup && MPEConfig::is_setup_message (ev.buffer (), ev.size ())) {
+			e = buf.erase (e);
+			continue;
+		}
 
 		if (ev.is_channel_event()) {
 			switch (mode) {
@@ -79,6 +87,10 @@ MidiChannelFilter::filter(uint8_t* buf, uint32_t len)
 	const bool    is_channel_event = (0x80 <= type) && (type <= 0xE0);
 	if (!is_channel_event) {
 		return false;
+	}
+
+	if (_drop_mpe_setup.load () && MPEConfig::is_setup_message (buf, len)) {
+		return true;
 	}
 
 	const uint8_t channel = buf[0] & 0x0F;

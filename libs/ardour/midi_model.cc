@@ -1707,7 +1707,13 @@ MidiModel::source_interpolation_changed (Evoral::Parameter const& p, AutomationL
 {
 	{
 		PBD::Mutex::Lock lm (_control_lock);
-		control(p)->list()->set_interpolation (s);
+		/* the parameter may have no control yet (no data): its list takes the style when it is made
+		 * (control_factory asks the source) */
+		std::shared_ptr<Evoral::Control> c = control (p);
+		if (!c) {
+			return;
+		}
+		c->list()->set_interpolation (s);
 	}
 	/* re-read MIDI */
 	ContentsChanged (); /* EMIT SIGNAL */
