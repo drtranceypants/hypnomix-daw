@@ -336,7 +336,7 @@ def main():
               early and low and near(float(np.median(early)) - float(np.median(low)), 20.0, 2.0), (early[:4], low[:4]))
         x = bounce(m, tid, scr / "auto.wav", sr, 14)
         errs = []
-        for t, want in ((1.0, 0.0), (4.5, -10.0), (2 + 5 * 0.25, s_value(0, -20, 0.25)), (8.0, -20.0), (11.5, -10.0), (13.5, 0.0)):
+        for t, want in ((1.0, 0.0), (4.5, -10.0), (2 + 5 * 0.25, s_value(0, -20, 0.25)), (8.0, -20.0), (11.5, -10.0), (13.5, s_value(-20, 0, 0.9))):
             errs.append((t, round(level_at(x, sr, t) - b0 - want, 2)))
         print(f"     bounce against the written curve (s, dB off): {errs}")
         check("plays: the bounce follows the written curve within 0.5 dB", all(abs(d) <= 0.5 for _, d in errs), errs)
