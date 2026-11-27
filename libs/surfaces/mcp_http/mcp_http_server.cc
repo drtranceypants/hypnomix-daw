@@ -3182,6 +3182,29 @@ hx_wait_transport (std::function<bool ()> done, int timeout_ms)
 	return true;
 }
 
+/* Hypnomix: wait until the process thread has run two full cycles (bounded). A transport request is queued
+ * for the next cycle; until then the state still reads as before the request (a stop sent right after a play
+ * reads "stopped" while the play is still in the queue, and the stop then lands after the caller moved on). */
+static void
+hx_wait_process_cycles (int timeout_ms)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return;
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	samplecnt_t last = ae->processed_samples ();
+	int changes = 0;
+	while (changes < 2 && !hx_stopping.load () && std::chrono::steady_clock::now () < deadline) {
+		std::this_thread::sleep_for (std::chrono::milliseconds (1));
+		const samplecnt_t now = ae->processed_samples ();
+		if (now != last) {
+			last = now;
+			++changes;
+		}
+	}
+}
+
 /* a stop that is still under way (declicking, or its butler work queued) */
 static bool
 hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
@@ -9050,6 +9073,8 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 	/* Hypnomix: reply only once the transport has really stopped (declick done, butler work finished), so the
 	 * next call (a locate, a cue launch, a get_state) sees a stopped transport. Stop-on-grid waits for the bar. */
 	const int timeout_ms = ARDOUR::Config->get_stop_on_grid () ? 12000 : 2000;
+	/* first let the process thread take the request (and any play queued just before it) */
+	hx_wait_process_cycles (250);
 	if (!hx_wait_transport ([&session] () { return hx_transport_stop_settled (session); }, timeout_ms)) {
 		return jsonrpc_error (id, -32000, string_compose ("The transport did not stop within %1 s (now %2 at sample %3)", timeout_ms / 1000,
 		                                                  transport_state_string (session), session.transport_sample ()));

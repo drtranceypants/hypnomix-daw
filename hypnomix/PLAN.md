@@ -167,6 +167,9 @@ the same updater and the same virus-scanned release process. The full download c
     way and launches once more if a stop landing just after it took the clip. Checked also with the stop wait
     switched off (as a stop from the editor would be): 50/50 locates and launches kept; with the old FSM rule
     50/50 locates were lost. `hypnomix/tests/transport_stop_test.py`: 50x play, stop, locate and 50x play, stop, launch.
+    Checker follow-up: a stop sent 0-80 ms after a play read "stopped" at once (the play was still queued), so the
+    stop landed after the next `cue_launch` and took the clip (3+/40 lost); `transport_stop` now waits two process
+    cycles before it checks (40/40 kept; test step 3).
   - Fixed (2026-11-26): `cue_set_clip {clear:true}` on a stopped clip left the track's Arrangement silent until
     the session was reopened (the clear went round `TriggerBox::maybe_swap_pending`, so `_active_slots` kept
     counting the slot). The box now recounts its playable slots at its next cycle and emits

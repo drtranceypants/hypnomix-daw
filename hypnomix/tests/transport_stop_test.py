@@ -13,6 +13,7 @@ DIR is made fresh (an APFS clone of the source session where it can be). On the 
    (TransportFSM: Locate in DeclickToStop was a bad transition), so the playhead stayed where it stopped.
 2. --reps times in a row: transport_play, roll a little, transport_stop, then at once cue_launch a clip on a
    loops track; the clip must start running (on its next bar line) and the transport roll. Then cue_stop now:true.
+3. The same with the stop sent 0-60 ms after transport_play, before the transport has started rolling.
 Exit status = number of failed checks.
 """
 import argparse, json, os, random, shutil, signal, socket, subprocess, sys, time, urllib.request
@@ -185,6 +186,31 @@ try:
             missed.append((i, st))
         must("cue_stop", {"now": True})
     check(f"{a.reps}x play -> stop -> cue_launch: the clip runs", not missed, f"{len(missed)} missed, e.g. {missed[:3]}")
+
+    # 3. the same with the stop sent before the play has even started rolling (0-60 ms after transport_play): the
+    #    stop must not answer "stopped" while the play is still queued (it then landed after the launch and took it)
+    missed = []
+    for i in range(max(10, a.reps // 2)):
+        must("transport_play")
+        time.sleep(rng.uniform(0.0, 0.06))
+        must("transport_stop")
+        must("cue_launch", {"track_id": lt, "slot": 0})
+        ok, st = False, None
+        t0 = time.time()
+        while time.time() - t0 < 4.5:
+            c = must("cue_list", {"track_id": lt})
+            sl = next(x for x in c["tracks"][0]["slots"] if x["slot"] == 0)
+            st = (sl["state"], c["rolling"])
+            if sl["state"] == "running" and c["rolling"]:
+                ok = True
+                break
+            time.sleep(0.03)
+        if not ok:
+            missed.append((i, st))
+        must("cue_stop", {"now": True})
+        must("transport_stop")
+    check(f"{max(10, a.reps // 2)}x play -> (0-60 ms) -> stop -> cue_launch: the clip runs", not missed,
+          f"{len(missed)} missed, e.g. {missed[:3]}")
     must("transport_stop")
 finally:
     stop()

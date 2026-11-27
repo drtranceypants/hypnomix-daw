@@ -67,7 +67,8 @@ The server applies port changes immediately after committing the setting.
 - `transport/play`
 - `transport/stop`
 
-`transport/stop` answers once the transport has really stopped (the declick is done and the engine's
+`transport/stop` first lets the engine take the request (two process cycles, so a play sent just before it is
+not still queued), then answers once the transport has really stopped (the declick is done and the engine's
 non-realtime stop work has finished; up to 2 s, longer with stop-on-grid), with the real state; if it has not
 stopped by then it answers with an error (`-32000`). `transport/locate` answers once the playhead is at the
 target (up to 2 s; `landed: false` and the requested position if not). A locate sent while a stop is still
