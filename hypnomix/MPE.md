@@ -123,7 +123,9 @@ channel's reset. `Sequence` now remembers, for each time at which more than one 
 they were (last) appended in, and the iterator breaks ties by it. It applies to playback (the playlist render)
 and to every rewrite of the file (save, `write_to`, `write_section_to`). Only times with a tie are stored; a
 controller repeated at one time counts where it was last (its list keeps that value). Edits that move points
-keep working: a time with no recorded tie falls back to the old order. Harness: `setup_order` no longer shows
+keep working: a time with no recorded tie falls back to the old order. `Sequence::shift` (the model's
+`ShiftCommand`, used when a trim drag inserts silence at a region's start, and its undo) moves the recorded ties
+with the controllers; without that a shifted clip lost its order again (found by the independent check). Harness: `setup_order` no longer shows
 `order` or `file_order`; the new `setup_spaced` (configuration message one tick before the RPN 0s, so nothing
 collapses) passes whole.
 

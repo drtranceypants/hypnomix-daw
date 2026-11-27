@@ -1515,6 +1515,14 @@ Sequence<Time>::shift (Time const & d)
 		for (auto & p : _patch_changes) {
 			p->set_time (p->time() + d);
 		}
+
+		/* the same-time controller order moves with the controllers */
+		ControlTies shifted;
+		for (auto const & [t, order] : _control_ties) {
+			shifted.insert (shifted.end (), std::make_pair (t + d, order));
+		}
+		_control_ties.swap (shifted);
+		_tie_run.clear ();
 	}
 
 	/* We cannot hold the write lock for this; MidiModel will catch the
