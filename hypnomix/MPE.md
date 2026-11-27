@@ -38,9 +38,10 @@ Damaging (each is an expected failure in the harness):
 - **Tick-0 loss in the rewritten file (fixed by B4(b)).** Controllers at exactly tick 0 played the first time, but
   the file the engine writes back on save lost them (68 of 75 events gone in the harness), and so did a second
   play from the region start.
-- **Dense playback with Linear lists.** A dense 16-channel stream stops arriving part way: hundreds of written
-  events are missing, a whole note can be lost, the other note-offs arrive only at stop, and with Linear lists a
-  note-on can come before its own initial bend. With Discrete lists the same stream plays whole.
+- **Dense takes cut short (fixed by B4(e)).** A dense 16-channel stream stopped arriving part way: hundreds of
+  events missing, a whole note lost, the other note-offs only at stop. It was the recorder, not playback: its MIDI
+  ring holds about 2500 events and was written out only every write chunk (about 3 s). Linear lists made it
+  likely (they play about 6500 events for 2368 written); Discrete lists only fitted under the limit.
 - **Record start (policy changed by B4(b)).** Events within the capture-latency window of the record start were
   skipped (`disk_writer.cc`, the `_first_recordable_sample` check), so a chord at the very start could lose its
   initial values. They are now kept at the take's first sample (see below). On the Dummy backend the measured
@@ -101,8 +102,9 @@ every scenario matched its expectation.
 | setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs B3 |
 | setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
 | setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
-| dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL truncated | B4(e); A2 avoids it |
+| dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL glide (truncated absent) | A2 / B3 |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
+| dense16_long | 16 channels, 150 points per curve, about 7300 events in 2 s; Discrete | pass | B4(e) |
 | record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | pass | B4(b) record-start window |
 
 `record_start_chord` depends on timing: a take with no capture latency has an empty window and passes either
@@ -159,6 +161,20 @@ past the object), sending a stray CC 127 (Poly Mode On, a channel mode message) 
 have 128. Checked by `hypnomix/tests/mpe/state_tracker_check.sh` (builds a small program against the
 built libraries).
 
+**(e) Dense takes recorded whole** (`libs/ardour/disk_writer.cc`). Not the control-list pointer the plan
+suspected: `rt_safe_earliest_event_linear_unlocked` does dereference the search cache before its end check, but it
+only reads a value it then ignores, and an offline run of the model's iterator over the `dense16` file (Linear,
+6528 events) delivered everything, all 16 note-offs included. The loss was in the recorder: a MIDI track's capture
+ring is `midi-track-buffer-seconds` (1 s) times the rate in bytes, about 2500 three-byte events at 48 kHz, and
+`DiskWriter::do_flush` wrote MIDI only once a whole write chunk was pending (131072 samples, about 2.7 s, with the
+default buffering). `run()` already asked for the butler when the ring was half full, but `do_flush` then did
+nothing, so a denser take overflowed and `run()` silently dropped what did not fit: events missing in stretches,
+then the note-offs came only from the stuck-note resolution at stop. `do_flush` now writes everything pending once
+the ring is half full. A real MPE take (several voices of continuous bend, pressure and slide) easily passes 1000
+events a second, so this mattered for every long expressive take, Discrete lists or not. Harness: `dense16` no
+longer shows `truncated` (it still glides: A2 / B3), and the new `dense16_long` (about 7300 events in 2 s,
+Discrete) passes; on the engine before the fix it lost 2924 events and all 16 note-offs.
+
 ## Build plan status (engine steps)
 
 | Step | What | Status |
@@ -167,7 +183,7 @@ built libraries).
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d), (e) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

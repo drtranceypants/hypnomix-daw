@@ -1119,9 +1119,19 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 
 		const samplecnt_t total = _samples_pending_write.load ();
 
+		/* The ring holds midi-track-buffer-seconds worth of bytes (one byte
+		 * per sample: about 2500 three-byte events at 48 kHz), far less than a write
+		 * chunk (131072 samples, about 3 s, with the default buffering) of
+		 * dense MIDI such as MPE (per-note bend, pressure and slide on 16
+		 * channels). run() asks for the butler once the ring is half full,
+		 * so write it out then too: waiting for a whole chunk let the ring
+		 * overflow, and run() drops what does not fit.
+		 */
+		const bool midi_ring_filling = _midi_buf->read_space() >= _midi_buf->bufsize() / 2;
+
 		if (total == 0 ||
 		    _midi_buf->read_space() == 0 ||
-		    (!force_flush && (total < _chunk_samples) && _was_recording)) {
+		    (!force_flush && (total < _chunk_samples) && _was_recording && !midi_ring_filling)) {
 			goto out;
 		}
 
@@ -1143,11 +1153,14 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 		if (force_flush) {
 			/* push out everything we have, right now */
 			to_write = UINT32_MAX;
+		} else if (midi_ring_filling && total < _chunk_samples) {
+			/* everything captured so far */
+			to_write = total;
 		} else {
 			to_write = _chunk_samples;
 		}
 
-		if ((total > _chunk_samples) || force_flush) {
+		if ((total > _chunk_samples) || force_flush || midi_ring_filling) {
 			Source::WriterLock lm(_midi_write_source->mutex());
 			timepos_t start_sample;
 			if (ctxt == TransportContext) {

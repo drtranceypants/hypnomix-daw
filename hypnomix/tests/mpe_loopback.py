@@ -44,6 +44,16 @@ def note(ch, key, on, off, bend=0.0, steps=0, every=90, bend_step=0.05, **kw):
     return n
 
 
+def dense_note(ch, key, on, steps, every):
+    """A note with STEPS points of bend / pressure / slide every EVERY ticks, every value new (they cycle)."""
+    off = on + (steps + 1) * every
+    pts = [on + k * every for k in range(1, steps + 1)]
+    return {"ch": ch, "key": key, "vel": 90 + ch, "on": on, "off": off, "bend": 0.0, "slide": 40, "pressure": 0,
+            "bend_curve": [(t, 0.01 * k) for k, t in enumerate(pts, 1)],
+            "pressure_curve": [(t, 1 + k % 120) for k, t in enumerate(pts, 1)],
+            "slide_curve": [(t, 41 + k % 80) for k, t in enumerate(pts, 1)]}
+
+
 CHORD = [(2, 60, -1.0), (3, 64, 0.5), (4, 67, 0.0), (5, 72, 0.25)]
 
 SCENARIOS = [
@@ -125,11 +135,11 @@ SCENARIOS = [
                  "notes": [note(c, 48 + 2 * c, PPQ // 2 + 20 * c, PPQ // 2 + 20 * c + 2 * PPQ, 0.0, steps=48,
                                 every=80, bend_step=0.02) for c in range(1, 17)]},
         "region_at": BAR, "discrete": False,
-        "expect": "xfail", "defects": ["truncated"],
-        "flips": "B4(e) (the cause of the truncation with Linear lists); A2's Discrete lists avoid it "
-                 "(see dense16_discrete)",
-        "why": "with Linear lists playback stops delivering after about 870 controller events; note-offs only "
-                "at stop",
+        "expect": "xfail", "defects": ["glide"], "absent": ["truncated"],
+        "fixed_by": "B4(e) (the recorder writes its MIDI ring out once it is half full)",
+        "flips": "A2 (Discrete lists) for this file; B3 for new takes",
+        "why": "Linear lists still glide (about 6500 events played for 2368 written), but the whole stream is "
+                "recorded now, note-offs on time",
     },
     {
         "name": "dense16_discrete",
@@ -140,6 +150,17 @@ SCENARIOS = [
         "region_at": BAR, "discrete": True,
         "expect": "pass", "flips": None,
         "why": "control for A2: Discrete lists play a dense clip whole",
+    },
+    {
+        "name": "dense16_long",
+        "what": "notes on all 16 channels for four beats, 150 points each of bend, pressure and slide (about 7400 "
+                "events, three times what the recorder's MIDI ring holds); Discrete lists",
+        "spec": {"zone": "lower", "members": 15, "setup_tick": None, "end": 3 * BAR,
+                 "notes": [dense_note(c, 48 + 2 * c, PPQ // 2 + 10 * c, 150, 48) for c in range(1, 17)]},
+        "region_at": BAR, "discrete": True,
+        "expect": "pass", "fixed_by": "B4(e) (the recorder writes its MIDI ring out once it is half full)",
+        "why": "the recorder's ring holds about 2500 events and was written out only every write chunk (about "
+               "3 s): a denser take lost everything that did not fit, and its note-offs came only at stop",
     },
     {
         "name": "record_start_chord",

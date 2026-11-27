@@ -201,6 +201,9 @@ the same updater and the same virus-scanned release process. The full download c
     edited while playing) wrote pitch bend as 2 bytes with only the low byte, and 0x80 data bytes for pressure
     the new state has not seen; its controller and poly-pressure arrays had 127 entries, so CC 127 and key 127
     overran them and `resolve_diff` sent a stray CC 127 (`hypnomix/tests/mpe/state_tracker_check.sh`).
+  - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
+    every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
+    (`dense16`, `dense16_long`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
