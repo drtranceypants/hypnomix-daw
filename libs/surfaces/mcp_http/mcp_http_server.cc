@@ -10936,12 +10936,13 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 			std::condition_variable add_cv;
 			bool                    add_done = false;
 
+			/* Notify while holding the lock: once add_done is seen the waiter returns and add_cv (on its stack)
+			 * is gone, so a notify after the unlock could touch a destroyed condition variable (seen as a
+			 * SIGBUS in pthread_cond_signal on the event loop: 2 of the first 5 runs of devices3_engine_test, 0 of 8 after). */
 			const bool queued = _event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
 				perform_add ();
-				{
-					std::lock_guard<std::mutex> lk (add_mutex);
-					add_done = true;
-				}
+				std::lock_guard<std::mutex> lk (add_mutex);
+				add_done = true;
 				add_cv.notify_one (); });
 
 			if (queued) {
