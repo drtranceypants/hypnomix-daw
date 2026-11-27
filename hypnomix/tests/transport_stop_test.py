@@ -2,7 +2,7 @@
 """transport_stop really stops, and what comes right after it is not lost: end-to-end through hypnomix-engine + MCP.
 
   transport_stop_test.py [--engine hypnomix/engine/engine-dev] [--port 4943] --session DIR [--reps 50]
-                         [--source ~/hypnomix-daw/test-sessions/e2e/Hollow]
+                         [--source ~/hypnomix-daw/test-sessions/e2e/Demo]
 
 DIR is made fresh (an APFS clone of the source session where it can be). On the Dummy backend:
 
@@ -28,7 +28,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
 ap.add_argument("--port", type=int, default=4943)
 ap.add_argument("--session", required=True, help="a folder to make (removed first)")
-ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Hollow"))
+ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Demo"))
 ap.add_argument("--reps", type=int, default=50)
 ap.add_argument("--keep", action="store_true", help="keep the session copy")
 a = ap.parse_args()
@@ -59,7 +59,7 @@ for f in os.listdir(sess):
 af = os.path.join(sess, "interchange", name, "audiofiles")
 L, SR = sf.read(os.path.join(af, "Drums%L.wav"), dtype="float32")
 R, _ = sf.read(os.path.join(af, "Drums%R.wav"), dtype="float32")
-BAR = 4 * 60 * SR // 120                       # Hollow: 120 BPM, 4/4
+BAR = 4 * 60 * SR // 120                       # the session: 120 BPM, 4/4
 loop = os.path.join(sess, "loop-in.wav")
 sf.write(loop, np.stack([L[20 * BAR:22 * BAR], R[20 * BAR:22 * BAR]], 1), SR, subtype="PCM_24")
 

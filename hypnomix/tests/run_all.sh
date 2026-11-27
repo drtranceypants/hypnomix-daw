@@ -37,17 +37,17 @@ else
 	summary+=("SKIP lua_meters_build (no build/luasession)")
 fi
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
-run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Hollow" --record
-# sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Hollow copy)
-GSRC=${GROUPS_SOURCE:-$HOME/hypnomix-daw/test-sessions/e2e/Hollow}
+run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Demo" --record
+# sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Demo copy)
+GSRC=${GROUPS_SOURCE:-$HOME/hypnomix-daw/test-sessions/e2e/Demo}
 if test -f "$GSRC/$(basename "$GSRC").ardour"; then
 	run groups "$PY" hypnomix/tests/groups_test.py --engine hypnomix/engine/engine-dev --port 4933 --source "$GSRC" --session "$SCR/groups"
 else
 	summary+=("SKIP groups (no session at $GSRC: set GROUPS_SOURCE to a session with Bass and Drums tracks)")
 fi
 run meters "$PY" hypnomix/tests/meters_test.py --engine hypnomix/engine/engine-dev --port 4935 --scratch "$SCR/meters"
-run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Hollow"
-run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Hollow"
+run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Demo"
+run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Demo"
 # MPE loopback: known MPE defects are expected failures; passes when every scenario matches (hypnomix/MPE.md)
 run mpe_loopback "$PY" hypnomix/tests/mpe_loopback.py --engine hypnomix/engine/engine-dev --port 4945 --scratch "$SCR/mpe"
 # MIDI input ports, flags, track connections and the per-note monitor on the Dummy MIDI loopback (the CoreMIDI

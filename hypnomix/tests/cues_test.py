@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Cues (Session view clips) and A/B playlists: end-to-end through hypnomix-engine + MCP on a copy of Hollow.
+"""Cues (Session view clips) and A/B playlists: end-to-end through hypnomix-engine + MCP on a copy of the e2e Demo session.
 
-  cues_test.py [--engine hypnomix/engine/engine-dev] [--port 4941] --session DIR [--source ~/hypnomix-daw/test-sessions/e2e/Hollow]
+  cues_test.py [--engine hypnomix/engine/engine-dev] [--port 4941] --session DIR [--source ~/hypnomix-daw/test-sessions/e2e/Demo]
 
 DIR is made fresh: a copy of the source session (an APFS clone where it can be, so it takes no disk), plus a
 B playlist for the Vocals track written into its .ardour (an empty copy of the Vocals playlist, as hypnomix
@@ -41,7 +41,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
 ap.add_argument("--port", type=int, default=4941)
 ap.add_argument("--session", required=True, help="a folder to make (removed first)")
-ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Hollow"))
+ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Demo"))
 ap.add_argument("--keep", action="store_true", help="keep the session copy")
 a = ap.parse_args()
 
@@ -72,7 +72,7 @@ for f in os.listdir(sess):                     # the copy starts with no pending
 tree = ET.parse(snap)
 root = tree.getroot()
 SR = int(root.get("sample-rate"))
-BAR = 4 * 60 * SR // 120                       # Hollow's session: 120 BPM, 4/4
+BAR = 4 * 60 * SR // 120                       # the session: 120 BPM, 4/4
 vroute = next(r for r in root.iter("Route") if r.get("name") == "Vocals")
 vid = vroute.get("id")
 pls = root.find("Playlists")
@@ -229,7 +229,7 @@ try:
           all(s["quantize"] == "bar" and s["followAction"] == "again" and s["launchStyle"] == "oneshot" for s in sl.values()))
     check("the track shows on the Cue page", c["tracks"][0]["cueVisible"] is True)
     call_all = must("cue_list")
-    check("cue_list of every track lists the Hollow tracks too", {"Drums", "Vocals", "Drums loops"} <= {t["name"] for t in call_all["tracks"]})
+    check("cue_list of every track lists the session tracks too", {"Drums", "Vocals", "Drums loops"} <= {t["name"] for t in call_all["tracks"]})
     r = must("cue_set_props", {"track_id": lt, "slot": 1, "follow_count": 2, "gain_db": -3})
     check("cue_set_props: follow count 2, gain -3 dB read back", r["followCount"] == 2 and abs(r["gainDb"] + 3) < 0.05, f'{r["followCount"]} {r["gainDb"]}')
     must("cue_set_props", {"track_id": lt, "slot": 1, "follow_count": 1, "gain_db": 0})

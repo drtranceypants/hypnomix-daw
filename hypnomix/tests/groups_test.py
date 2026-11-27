@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sidechains and group tracks over MCP, on a copy of a real session (Dummy backend).
 
-  python3 hypnomix/tests/groups_test.py --session COPY_DIR [--source ~/hypnomix-daw/test-sessions/e2e/Hollow]
+  python3 hypnomix/tests/groups_test.py --session COPY_DIR [--source ~/hypnomix-daw/test-sessions/e2e/Demo]
                                         [--port 4931] [--engine hypnomix/engine/engine-dev] [--keep]
 
 COPY_DIR is made from --source (a clone on APFS: no extra disk) and removed afterwards unless --keep. The source
@@ -138,7 +138,7 @@ def play_at(m, sec):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", required=True)
-    ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Hollow"))
+    ap.add_argument("--source", default=os.path.expanduser("~/hypnomix-daw/test-sessions/e2e/Demo"))
     ap.add_argument("--port", type=int, default=4931)
     ap.add_argument("--engine", default=str(TOP / "hypnomix" / "engine" / "engine-dev"))
     ap.add_argument("--at", type=float, default=75.0, help="a point in the song where Drums and Bass play (s)")

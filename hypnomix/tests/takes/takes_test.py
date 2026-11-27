@@ -4,7 +4,7 @@
   takes_test.py [--engine hypnomix/engine/engine-dev] [--port 4931] [--session DIR] [--copy SESSION_DIR]
                 [--stem Vocals.wav] [--record]
 
-Without --copy: a new 44.1 kHz session (Dummy backend). With --copy: that session folder (e.g. the e2e Hollow
+Without --copy: a new 44.1 kHz session (Dummy backend). With --copy: that session folder (e.g. the e2e Demo
 session with all four stems) is copied to --session and opened; its other tracks are muted for the bounces.
 
 1. A track "Comp" is made by importing the stem (its comp: the stem at -12 dB). Three takes: playlist_new
@@ -36,7 +36,7 @@ TOP = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
 ap.add_argument("--port", type=int, default=4931)
-ap.add_argument("--session", default=os.path.expanduser("~/hypnomix-daw/test-sessions/takes/Hollow"))
+ap.add_argument("--session", default=os.path.expanduser("~/hypnomix-daw/test-sessions/takes/Demo"))
 ap.add_argument("--copy", default=None, help="an existing session folder to copy to --session and open")
 ap.add_argument("--stem", default=os.path.expanduser("~/ai-producer/stems/Hollow/Vocals.wav"))
 ap.add_argument("--record", action="store_true", help="also record a pass (Dummy backend, silent input)")
