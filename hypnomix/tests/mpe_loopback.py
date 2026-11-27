@@ -11,7 +11,8 @@ engine, on the silent Dummy backend), record Rec from sample 0, and compare the 
 and kind, allowing for the constant capture latency (hypnomix/tests/mpe/mpe_diff.py).
 
 Each scenario has an expected verdict on the engine as it is today. Known defects are EXPECTED FAILURES (xfail):
-the scenario must fail and its failure must include the named defect tag. When a later plan step fixes a defect,
+the scenario must fail and its failure must include the named defect tag, and none of its "absent" tags (defects a
+landed step fixed, named in "fixed_by"). When a later plan step fixes a defect,
 the scenario passes, the harness reports XPASS for it (a mismatch, exit status non-zero) and names the step: flip
 its "expect" to "pass" in SCENARIOS in the same commit as the fix.
 
@@ -84,12 +85,23 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": PPQ // 8, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["order", "collapsed", "file_order"],
-        "flips": "B4(a) (break same-tick controller ties by original order) for order and file_order; collapsed "
-                 "(the global channel's configuration message overwritten by its RPN 0 at the same tick) needs "
-                 "B3 (the engine sends the setup itself) or a model that keeps same-tick values",
-        "why": "same-tick controllers come out sorted by controller number (CC 6, 38 before CC 100, 101) on "
-                "playback and in the rewritten file, and a controller's two values at one tick keep only one",
+        "expect": "xfail", "defects": ["collapsed"], "absent": ["order", "file_order"],
+        "fixed_by": "B4(a) (same-tick controllers keep the order they were written in)",
+        "flips": "collapsed (the global channel's configuration message overwritten by its RPN 0 at the same "
+                 "tick) needs B3 (the engine sends the setup itself) or a model that keeps same-tick values",
+        "why": "a controller's two values at one tick keep only one (the order was fixed by B4(a))",
+    },
+    {
+        "name": "setup_spaced",
+        "what": "the setup burst at tick 240 with the configuration message one tick before the RPN 0s, then one "
+                "note; Discrete lists for every controller (a Linear CC 6 list with two points emits an "
+                "extrapolated value at the region start)",
+        "spec": {"zone": "lower", "members": 15, "setup_tick": PPQ // 8, "config_gap": 1, "end": 2 * BAR,
+                 "notes": [note(2, 60, PPQ, 2 * PPQ)]},
+        "region_at": BAR, "discrete": "all",
+        "expect": "pass", "fixed_by": "B4(a) (same-tick controllers keep the order they were written in)",
+        "why": "with no controller written twice at one tick, the whole setup (reset, configuration message, "
+               "RPN 0 on every channel) plays and is saved in specification order",
     },
     {
         "name": "setup_tick0",
@@ -179,11 +191,15 @@ def judge(sc, res):
                               "defect cannot show on this backend)" % early)
             return (False, "FAIL (no capture latency, so expected to pass)")
     if expect == "pass":
-        return (res["ok"], "PASS" if res["ok"] else "FAIL (expected to pass)")
+        return (res["ok"], "PASS" if res["ok"] else "FAIL (expected to pass%s)"
+                % ("; fixed by " + sc["fixed_by"] if sc.get("fixed_by") else ""))
     want = sc["defects"]
     if res["ok"]:
         return (False, "XPASS (expected %s; fixed by %s: flip expect to pass)" % (",".join(want), sc["flips"]))
     gone = [d for d in want if d not in res["tags"]]
+    back = [d for d in sc.get("absent", []) if d in res["tags"]]
+    if back:
+        return (False, "FAIL with %s, which %s fixed" % (",".join(back), sc.get("fixed_by", "an earlier step")))
     if not gone:
         return (True, "XFAIL %s" % ",".join(want))
     return (False, "FAIL, but %s no longer shows (got %s): a partial fix? update the expected defects"

@@ -25,10 +25,12 @@ Damaging (each is an expected failure in the harness):
 
 - **Glide.** Bend, channel pressure and CC 74 are Linear lists by default. A held note with one initial bend and
   the reset after its note-off plays back as a ramp: 2 bend points became about 170 events. Linear lists also
-  emit a value at the region start.
-- **Setup order.** Same-tick controllers come out sorted by controller number (CC 6 and 38 before CC 100 and 101),
-  both on playback and in the file the engine writes back on save, so the configuration message and RPN 0 arrive
-  in the wrong order.
+  emit a value at the region start. A Linear controller list (every CC but 74 in the harness) with two points
+  emits an extrapolated value at the region start too, e.g. a stray CC 6 (data entry) before the setup: A2 should
+  write Discrete for every controller, not only bend, pressure and CC 74 (found with `setup_spaced`).
+- **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
+  CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
+  and RPN 0 arrived in the wrong order. They now keep the order they were written in.
 - **Collapsed setup (new finding).** A controller keeps one value per tick per channel. The global channel's
   configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick share CC 100, 101
   and 6, so the configuration message is lost: only the RPN 0 values survive. A clip cannot carry its own MPE
@@ -81,7 +83,8 @@ Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lo
 the rewritten file `file_order`, `file_tick0_lost`.
 
 Each scenario has an expected verdict. A known defect is an expected failure (XFAIL): the scenario must fail and
-its failure must include the named tags. When a fix lands the scenario passes, the harness reports XPASS (a
+its failure must include the named tags and none of its `absent` tags (defects a landed step fixed: they
+must not come back). When a fix lands the scenario passes, the harness reports XPASS (a
 mismatch, non-zero exit) naming the step, and the fix's commit flips `expect` to `pass`. Exit status 0 means
 every scenario matched its expectation.
 
@@ -90,7 +93,8 @@ every scenario matched its expectation.
 | clean_chord | 4-note chord, 10 points of each curve per note, Discrete | pass | (control) |
 | glide | one held note, one initial bend, reset after; Linear | XFAIL glide | A2 for this file, B3 for new takes |
 | glide_discrete | the same with Discrete | pass | (control for A2) |
-| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL order, collapsed, file_order | B4(a) for order; collapsed needs B3 |
+| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs B3 |
+| setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
 | setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL file_tick0_lost | B4(b) |
 | dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL truncated | B4(e); A2 avoids it |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
@@ -98,6 +102,22 @@ every scenario matched its expectation.
 
 `record_start_chord` depends on timing: a take with no capture latency has an empty window and passes. If no
 take shows latency, the defect was not exercised in that run: the summary line says how many takes had it.
+
+## B4: keeping MPE data in order (branch `mpe-order`)
+
+Small engine fixes, each its own commit, each worth sending upstream (none is MPE-specific). Verified with the
+loopback harness on the Dummy backend; (c), the live-input sorter, waits for B1's CoreMIDI order test.
+
+**(a) Same-tick controllers keep their order** (`libs/evoral/Sequence.{h,cc}`). The model keeps each controller in
+its own list, and the iterator merged the lists by time only, so same-time controllers came out in `Parameter`
+order (type, channel, number): CC 6 and 38 before CC 100 and 101, every channel's RPN before the global
+channel's reset. `Sequence` now remembers, for each time at which more than one controller was appended, the order
+they were (last) appended in, and the iterator breaks ties by it. It applies to playback (the playlist render)
+and to every rewrite of the file (save, `write_to`, `write_section_to`). Only times with a tie are stored; a
+controller repeated at one time counts where it was last (its list keeps that value). Edits that move points
+keep working: a time with no recorded tie falls back to the old order. Harness: `setup_order` no longer shows
+`order` or `file_order`; the new `setup_spaced` (configuration message one tick before the RPN 0s, so nothing
+collapses) passes whole.
 
 ## Build plan status (engine steps)
 
@@ -107,7 +127,7 @@ take shows latency, the defect was not exercised in that run: the summary line s
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | not started |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

@@ -174,8 +174,9 @@ Sequence<Time>::const_iterator::const_iterator(const Sequence<Time>&            
 		const ControlIterator new_iter(i->second->list(), xtime, y);
 		_control_iters.push_back(new_iter);
 
-		// Found a new earliest_control
-		if (xtime < earliest_control_x) {
+		// Found a new earliest_control (ties by the order they were appended)
+		if (xtime < earliest_control_x ||
+		    (found && xtime == earliest_control_x && control_earlier (_control_iters.back(), _control_iters[earliest_control_index]))) {
 			earliest_control_x     = xtime;
 			earliest_control_index = _control_iters.size() - 1;
 			found                  = true;
@@ -294,6 +295,29 @@ Sequence<Time>::const_iterator::choose_next(Time earliest_t)
 	return earliest_t;
 }
 
+/** True if controller iterator @a's next event comes before @b's: earlier in
+ * time, or at the same time and appended before it (see _control_ties).
+ */
+template<typename Time>
+bool
+Sequence<Time>::const_iterator::control_earlier (ControlIterator const& a, ControlIterator const& b) const
+{
+	if (a.x != b.x) {
+		return a.x < b.x;
+	}
+	if (!_seq || !a.list || !b.list || _seq->_control_ties.empty ()) {
+		return false;
+	}
+	typename ControlTies::const_iterator t = _seq->_control_ties.find (a.x.beats ());
+	if (t == _seq->_control_ties.end ()) {
+		return false;
+	}
+	std::vector<Parameter> const& order (t->second);
+	const size_t ra = std::find (order.begin (), order.end (), a.list->parameter ()) - order.begin ();
+	const size_t rb = std::find (order.begin (), order.end (), b.list->parameter ()) - order.begin ();
+	return ra < rb;
+}
+
 template<typename Time>
 void
 Sequence<Time>::const_iterator::set_event()
@@ -393,7 +417,7 @@ Sequence<Time>::const_iterator::operator++()
 		_control_iter = _control_iters.begin();
 		for (ControlIterators::iterator i = _control_iters.begin();
 		     i != _control_iters.end(); ++i) {
-			if (i->x < _control_iter->x) {
+			if (control_earlier (*i, *_control_iter)) {
 				_control_iter = i;
 			}
 		}
@@ -502,6 +526,9 @@ Sequence<Time>::Sequence(const Sequence<Time>& other)
 	, _overlap_pitch_resolution (other._overlap_pitch_resolution)
 	, _writing(false)
 	, _type_map(other._type_map)
+	, _control_ties (other._control_ties)
+	, _tie_time (other._tie_time)
+	, _tie_run (other._tie_run)
 	, _end_iter(*this, std::numeric_limits<Time>::max(), false, std::set<Evoral::Parameter> ())
 	, _lowest_note(other._lowest_note)
 	, _highest_note(other._highest_note)
@@ -631,6 +658,8 @@ Sequence<Time>::clear()
 	_patch_changes.clear ();
 	for (Controls::iterator li = _controls.begin(); li != _controls.end(); ++li)
 		li->second->list()->clear();
+	_control_ties.clear ();
+	_tie_run.clear ();
 }
 
 /** Begin a write of events to the model.
@@ -1130,6 +1159,23 @@ Sequence<Time>::append_control_unlocked(const Parameter& param, Time time, doubl
 	c->list()->add (Temporal::timepos_t (time), value, true, false);
 	/* XXX control events should use IDs */
 	update_duration_unlocked (time);
+
+	/* remember the order of controllers appended at one time (a list keeps
+	 * one value per time, so a repeated controller counts where it was last)
+	 */
+	if (_tie_run.empty () || time != _tie_time) {
+		typename ControlTies::const_iterator t = _control_ties.find (time);
+		_tie_run = (t == _control_ties.end ()) ? std::vector<Parameter> () : t->second;
+		_tie_time = time;
+	}
+	typename std::vector<Parameter>::iterator p = std::find (_tie_run.begin (), _tie_run.end (), param);
+	if (p != _tie_run.end ()) {
+		_tie_run.erase (p);
+	}
+	_tie_run.push_back (param);
+	if (_tie_run.size () > 1) {
+		_control_ties[time] = _tie_run;
+	}
 }
 
 template<typename Time>

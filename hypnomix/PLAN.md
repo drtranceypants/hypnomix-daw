@@ -184,6 +184,12 @@ the same updater and the same virus-scanned release process. The full download c
     takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
   - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
     (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.
+- MPE ordering fixes (branch `mpe-order`, plan step B4; upstreamable, see `hypnomix/MPE.md`; (c), the
+  same-timestamp sorter on live input, waits for the CoreMIDI order test):
+  - Fixed: same-time controllers came out of the model in `Parameter` order (type, channel, number), on playback
+    and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed.
+    `Evoral::Sequence` remembers the order controllers were appended at one time and the iterator breaks ties by
+    it (`setup_order`, `setup_spaced`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
