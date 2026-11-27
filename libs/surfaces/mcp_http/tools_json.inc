@@ -7092,6 +7092,481 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "tempo_get_map",
+      "title": "Get Tempo Map",
+      "description": "Read only. The whole tempo map: every tempo point (time in seconds and samples, bar/beat/ticks, quarter notes from the start, bpm at the point and bpmEnd the ramp reaches at the next point, ramped, note type), every meter (divisions per bar, note value) and every BBT marker.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "tempo_set_points",
+      "title": "Set Tempo Points",
+      "description": "Replace tempo points as ONE undo step (session_undo restores the map). Each point sits on a beat, given by bar (and beat, default 1) or by time in seconds (read on the map as it is before this call and moved to the nearest beat). bpm counts note_type notes per minute (default 4 = quarter notes), 20 to 400. bpm_end different from bpm ramps the tempo smoothly to bpm_end at the next tempo point (the last point cannot ramp). mode replace-range (default) removes the tempo points from start to end (seconds, or start_bar/end_bar; default the first to the last given point) and adds the given ones; replace-all removes every tempo point and needs a point at bar 1. BBT markers stay. Audio regions keep their time; MIDI and music-time regions follow the bars.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "object",
+              "properties": {
+                "bar": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "beat": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "time": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "bpm": {
+                  "type": "number",
+                  "minimum": 20,
+                  "maximum": 400
+                },
+                "bpm_end": {
+                  "type": "number",
+                  "minimum": 20,
+                  "maximum": 400
+                },
+                "note_type": {
+                  "type": "integer",
+                  "enum": [
+                    1,
+                    2,
+                    4,
+                    8,
+                    16
+                  ]
+                }
+              },
+              "required": [
+                "bpm"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replace-range",
+              "replace-all"
+            ],
+            "default": "replace-range"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0
+          },
+          "start_bar": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_bar": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "mode": {
+            "type": "string"
+          },
+          "set": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "keptBbtMarkers": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "tempo_set_meter",
+      "title": "Set Meter",
+      "description": "Set the meter (time signature) from a bar line, or remove a meter change (remove true; the first meter cannot be removed), as ONE undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bar": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "divisions_per_bar": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          },
+          "note_value": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              4,
+              8,
+              16,
+              32
+            ],
+            "default": 4
+          },
+          "remove": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "bar"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

@@ -294,7 +294,8 @@ canonical_tool_name (std::string tool_name)
 		"cue",   /* Hypnomix: cue_list, cue_set_clip, ... */
 		"scene", /* Hypnomix: scene_launch */
 		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
-		"automation"  /* Hypnomix: automation_list, automation_get, ... */
+		"automation", /* Hypnomix: automation_list, automation_get, ... */
+		"tempo"       /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -9433,6 +9434,403 @@ dispatch_hx_auto_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 
 /* ---- end of Hypnomix automation ---- */
 
+/* ==== Hypnomix tempo map (LIVE_GAPS #15): tempo_get_map, tempo_set_points, tempo_set_meter. One block with its own
+ * dispatcher (dispatch_hx_tempo_tool_call). Each change is one undo step: the TempoMap write_copy / update (or
+ * abort_update) pattern with a Temporal::TempoCommand holding the map before and after, as the editor does. ==== */
+
+static std::string
+hx_bbt_json (Temporal::BBT_Time const& b)
+{
+	std::ostringstream ss;
+	ss << "{\"bar\":" << b.bars << ",\"beat\":" << b.beats << ",\"ticks\":" << b.ticks << "}";
+	return ss.str ();
+}
+
+static double
+hx_beats_double (Temporal::Beats const& b)
+{
+	return (double)b.get_beats () + (double)b.get_ticks () / (double)Temporal::ticks_per_beat;
+}
+
+static std::string
+hx_tempo_map_json (ARDOUR::Session& s, Temporal::TempoMap::SharedPtr const& tm)
+{
+	const int          sr = std::max (1, (int)s.sample_rate ());
+	std::ostringstream ss;
+	ss << "{\"tempos\":[";
+	bool first = true;
+	for (Temporal::TempoPoint const& t : tm->tempos ()) {
+		const bool marker = dynamic_cast<Temporal::MusicTimePoint const*> (&t) != 0;
+		ss << (first ? "" : ",") << "{\"time\":" << hx_auto_num (hx_sc_seconds (t.sclock ())) << ",\"sample\":" << Temporal::superclock_to_samples (t.sclock (), sr)
+		   << ",\"bbt\":" << hx_bbt_json (t.bbt ()) << ",\"quarters\":" << hx_auto_num (hx_beats_double (t.beats ()), 4)
+		   << ",\"bpm\":" << hx_auto_num (t.note_types_per_minute (), 4) << ",\"bpmEnd\":" << hx_auto_num (t.end_note_types_per_minute (), 4)
+		   << ",\"ramped\":" << (t.ramped () ? "true" : "false") << ",\"noteType\":" << t.note_type ()
+		   << ",\"quarterBpm\":" << hx_auto_num (t.quarter_notes_per_minute (), 4) << ",\"continuing\":" << (t.continuing () ? "true" : "false")
+		   << ",\"bbtMarker\":" << (marker ? "true" : "false") << "}";
+		first = false;
+	}
+	ss << "],\"meters\":[";
+	first = true;
+	for (Temporal::MeterPoint const& m : tm->meters ()) {
+		ss << (first ? "" : ",") << "{\"time\":" << hx_auto_num (hx_sc_seconds (m.sclock ())) << ",\"bbt\":" << hx_bbt_json (m.bbt ())
+		   << ",\"divisionsPerBar\":" << m.divisions_per_bar () << ",\"noteValue\":" << m.note_value () << "}";
+		first = false;
+	}
+	ss << "],\"bbtMarkers\":[";
+	first = true;
+	for (Temporal::MusicTimePoint const& b : tm->bartimes ()) {
+		ss << (first ? "" : ",") << "{\"time\":" << hx_auto_num (hx_sc_seconds (b.sclock ())) << ",\"bbt\":" << hx_bbt_json (b.bbt ())
+		   << ",\"name\":\"" << json_escape (b.name ()) << "\",\"bpm\":" << hx_auto_num (b.note_types_per_minute (), 4) << "}";
+		first = false;
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hx_tempo_get_map (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id] () -> std::string {
+		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+		return hx_result (id, string_compose ("%1 tempo points, %2 meters, %3 BBT markers", tm->tempos ().size (), tm->meters ().size (), tm->bartimes ().size ()),
+		                  hx_tempo_map_json (*sess, tm));
+	});
+}
+
+struct HxTempoIn {
+	bool   by_bar = false;
+	int    bar = 1, beat = 1;
+	double time     = 0;
+	double bpm      = 120;
+	double bpm_end  = 120;
+	int    note_type = 4;
+};
+
+/* drops the writable copy (and its lock) unless committed */
+struct HxTempoEdit {
+	Temporal::TempoMap::WritableSharedPtr map;
+	XMLNode*                              before = 0;
+	bool                                  done   = false;
+	HxTempoEdit () : map (Temporal::TempoMap::write_copy ()) { before = &map->get_state (); }
+	~HxTempoEdit ()
+	{
+		if (!done) {
+			delete before;
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+		}
+	}
+	void commit (ARDOUR::Session& s, const std::string& what)
+	{
+		Temporal::TempoMap::update (map);
+		done            = true;
+		XMLNode& after = map->get_state ();
+		s.begin_reversible_command (what);
+		s.add_command (new Temporal::TempoCommand (what, before, &after));
+		s.commit_reversible_command ();
+		s.set_dirty ();
+		Temporal::TempoMap::fetch ();
+	}
+};
+
+static bool
+hx_tempo_parse_points (const pt::ptree& root, std::vector<HxTempoIn>& out, std::string& err)
+{
+	const pt::ptree* pn = hx_arg_node (root, { "points" });
+	if (!pn || (pn->empty () && !pn->data ().empty ())) {
+		err = "Missing points: [{\"bar\": 1, \"beat\": 1, \"bpm\": 120}, {\"time\": 30.0, \"bpm\": 118, \"bpm_end\": 112}, ...]";
+		return false;
+	}
+	for (auto const& kv : *pn) {
+		const pt::ptree& p = kv.second;
+		HxTempoIn        in;
+		auto             num = [&p] (const char* k, std::optional<double>& v) -> bool {
+                        v = std::nullopt;
+                        pt::ptree::const_assoc_iterator it = p.find (k);
+                        if (it == p.not_found ()) {
+                                return true;
+                        }
+                        char*              end = 0;
+                        const std::string& s   = it->second.data ();
+                        const double       d   = std::strtod (s.c_str (), &end);
+                        if (!it->second.empty () || s.empty () || !end || *end != '\0' || !std::isfinite (d)) {
+                                return false;
+                        }
+                        v = d;
+                        return true;
+		};
+		for (auto const& c : p) {
+			if (c.first != "bar" && c.first != "beat" && c.first != "time" && c.first != "bpm" && c.first != "bpm_end" && c.first != "note_type") {
+				err = "Unknown point field: " + c.first + " (bar, beat, time, bpm, bpm_end, note_type)";
+				return false;
+			}
+		}
+		std::optional<double> bar, beat, time, bpm, bpm_end, nt;
+		if (!num ("bar", bar) || !num ("beat", beat) || !num ("time", time) || !num ("bpm", bpm) || !num ("bpm_end", bpm_end) || !num ("note_type", nt)) {
+			err = "point fields are numbers";
+			return false;
+		}
+		if ((bool)bar == (bool)time) {
+			err = "each point needs bar (and beat) or time (seconds), not both";
+			return false;
+		}
+		if (beat && !bar) {
+			err = "beat goes with bar";
+			return false;
+		}
+		if (bar) {
+			if (*bar < 1 || *bar != std::floor (*bar) || *bar > 100000) {
+				err = "bar is a whole number from 1";
+				return false;
+			}
+			if (beat && (*beat < 1 || *beat != std::floor (*beat) || *beat > 64)) {
+				err = "beat is a whole number from 1 (tempo changes sit on a beat)";
+				return false;
+			}
+			in.by_bar = true;
+			in.bar    = (int)*bar;
+			in.beat   = beat ? (int)*beat : 1;
+		} else {
+			if (*time < 0 || *time > 86400) {
+				err = "time is seconds from the session start";
+				return false;
+			}
+			in.time = *time;
+		}
+		if (!bpm) {
+			err = "each point needs bpm";
+			return false;
+		}
+		in.bpm     = *bpm;
+		in.bpm_end = bpm_end ? *bpm_end : *bpm;
+		if (in.bpm < 20 || in.bpm > 400 || in.bpm_end < 20 || in.bpm_end > 400) {
+			err = string_compose ("tempo must be 20 to 400 BPM (got %1)", hx_auto_num ((in.bpm < 20 || in.bpm > 400) ? in.bpm : in.bpm_end, 2));
+			return false;
+		}
+		if (nt) {
+			const int n = (int)*nt;
+			if (n != *nt || (n != 1 && n != 2 && n != 4 && n != 8 && n != 16)) {
+				err = "note_type is 1, 2, 4, 8 or 16 (the note the BPM counts; 4 = quarter notes)";
+				return false;
+			}
+			in.note_type = n;
+		}
+		out.push_back (in);
+	}
+	if (out.size () > 4096) {
+		err = "at most 4096 tempo points per call";
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_tempo_set_points (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "points", "mode", "start", "end", "start_bar", "end_bar" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string mode = hx_arg_string (root, { "mode" }).value_or ("replace-range");
+	std::replace (mode.begin (), mode.end (), '_', '-');
+	if (mode != "replace-range" && mode != "replace-all") {
+		return jsonrpc_error (id, -32602, "mode must be replace-range or replace-all");
+	}
+	std::vector<HxTempoIn> pts;
+	if (!hx_tempo_parse_points (root, pts, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> start, end, sbar, ebar;
+	if (!hx_auto_range_args (root, start, end, err) || !hx_arg_number (root, { "start_bar" }, sbar) || !hx_arg_number (root, { "end_bar" }, ebar)) {
+		return jsonrpc_error (id, -32602, err.empty () ? std::string ("start_bar and end_bar are whole bar numbers") : err);
+	}
+	if ((start && sbar) || (end && ebar)) {
+		return jsonrpc_error (id, -32602, "give the range in seconds (start, end) or in bars (start_bar, end_bar), not both");
+	}
+	if ((sbar && (*sbar < 1 || *sbar != std::floor (*sbar))) || (ebar && (*ebar < 1 || *ebar != std::floor (*ebar))) || (sbar && ebar && *ebar < *sbar)) {
+		return jsonrpc_error (id, -32602, "start_bar and end_bar are whole bar numbers from 1, end_bar not before start_bar");
+	}
+	if (mode == "replace-all" && (start || end || sbar || ebar)) {
+		return jsonrpc_error (id, -32602, "a range goes with mode replace-range");
+	}
+	if (pts.empty () && (mode == "replace-all" || !((start || sbar) && (end || ebar)))) {
+		return jsonrpc_error (id, -32602, "No points: replace-all needs at least the starting tempo; an empty replace-range needs start and end");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		HxTempoEdit                           ed;
+		Temporal::TempoMap::WritableSharedPtr m = ed.map;
+
+		/* every position as a beat on the map as it is now (a tempo point keeps its bar and beat when earlier tempos change) */
+		std::vector<Temporal::Beats> at;
+		for (auto const& p : pts) {
+			Temporal::Beats q;
+			if (p.by_bar) {
+				q = m->quarters_at (Temporal::BBT_Argument (p.bar, p.beat, 0));
+			} else {
+				q = m->quarters_at (Temporal::timepos_t::from_superclock (hx_seconds_sc (p.time)));
+				q = m->metric_at (q, false).round_to_beat (q);
+			}
+			at.push_back (q);
+		}
+		std::vector<size_t> order (pts.size ());
+		for (size_t i = 0; i < order.size (); ++i) {
+			order[i] = i;
+		}
+		std::stable_sort (order.begin (), order.end (), [&at] (size_t x, size_t y) { return at[x] < at[y]; });
+		for (size_t i = 1; i < order.size (); ++i) {
+			if (at[order[i]] == at[order[i - 1]]) {
+				const Temporal::BBT_Argument b = m->bbt_at (at[order[i]]);
+				return jsonrpc_error (id, -32602, string_compose ("two points land on the same beat (bar %1 beat %2)", b.bars, b.beats));
+			}
+		}
+		if (mode == "replace-all" && (order.empty () || at[order[0]] != Temporal::Beats ())) {
+			return jsonrpc_error (id, -32602, "replace-all needs a point at bar 1 beat 1 (time 0): the tempo the session starts with");
+		}
+
+		Temporal::Beats lo, hi;
+		if (mode == "replace-all") {
+			hi = Temporal::Beats (std::numeric_limits<int32_t>::max () / 4, 0);
+		} else {
+			if (sbar) {
+				lo = m->quarters_at (Temporal::BBT_Argument ((int)*sbar, 1, 0));
+			} else if (start) {
+				lo = m->quarters_at (Temporal::timepos_t::from_superclock (hx_seconds_sc (*start)));
+			} else {
+				lo = at[order.front ()];
+			}
+			if (ebar) {
+				hi = m->quarters_at (Temporal::BBT_Argument ((int)*ebar, 1, 0));
+			} else if (end) {
+				hi = m->quarters_at (Temporal::timepos_t::from_superclock (hx_seconds_sc (*end)));
+			} else {
+				hi = at[order.back ()];
+			}
+			for (size_t i : order) {
+				if (at[i] < lo || at[i] > hi) {
+					const Temporal::BBT_Argument b = m->bbt_at (at[i]);
+					return jsonrpc_error (id, -32602, string_compose ("the point at bar %1 beat %2 is outside the range", b.bars, b.beats));
+				}
+			}
+		}
+
+		/* take out the tempo points in the range (the first one and BBT markers stay; the first is overwritten by a point at the start) */
+		std::vector<Temporal::TempoPoint const*> rm;
+		size_t                                   kept_markers = 0;
+		for (Temporal::TempoPoint const& t : m->tempos ()) {
+			if (t.beats () < lo || t.beats () > hi || t.sclock () == 0) {
+				continue;
+			}
+			if (dynamic_cast<Temporal::MusicTimePoint const*> (&t)) {
+				++kept_markers;
+				continue;
+			}
+			rm.push_back (&t);
+		}
+		for (auto const* t : rm) {
+			m->remove_tempo (*t, false);
+		}
+		for (size_t i : order) {
+			m->set_tempo (Temporal::Tempo (pts[i].bpm, pts[i].bpm_end, (int8_t)pts[i].note_type), Temporal::timepos_t (at[i]));
+		}
+		/* recompute the whole map (positions and ramps) from the start */
+		const Temporal::Tempo t0 (m->tempos ().front ());
+		m->change_tempo (const_cast<Temporal::TempoPoint&> (m->tempos ().front ()), t0);
+
+		if (m->tempos ().back ().ramped ()) {
+			const Temporal::BBT_Time b = m->tempos ().back ().bbt ();
+			return jsonrpc_error (id, -32602, string_compose ("the last tempo point (bar %1 beat %2) ramps, but no later tempo point ends the ramp: add one, or give it no bpm_end", b.bars, b.beats));
+		}
+
+		ed.commit (*sess, "set tempo map");
+		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+		std::string                   st = hx_tempo_map_json (*sess, tm);
+		st.insert (st.size () - 1, std::string (",\"mode\":\"") + mode + "\",\"set\":" + std::to_string (pts.size ()) + ",\"removed\":" + std::to_string (rm.size ()) +
+		                               ",\"keptBbtMarkers\":" + std::to_string (kept_markers) + ",\"undoable\":true");
+		return hx_result (id, string_compose ("Tempo map set: %1 points (%2 removed); one undo step", tm->tempos ().size (), rm.size ()), st);
+	});
+}
+
+static std::string
+hx_tempo_set_meter (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "bar", "divisions_per_bar", "note_value", "remove" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> bar, dpb, nv;
+	if (!hx_arg_number (root, { "bar" }, bar) || !hx_arg_number (root, { "divisions_per_bar" }, dpb) || !hx_arg_number (root, { "note_value" }, nv)) {
+		return jsonrpc_error (id, -32602, "bar, divisions_per_bar and note_value are numbers");
+	}
+	const bool remove = hx_arg_bool (root, { "remove" }, false);
+	if (!bar || *bar < 1 || *bar != std::floor (*bar) || *bar > 100000) {
+		return jsonrpc_error (id, -32602, "bar is a whole number from 1 (meter changes sit on a bar line)");
+	}
+	if (!remove) {
+		if (!dpb || *dpb < 1 || *dpb > 32 || *dpb != std::floor (*dpb)) {
+			return jsonrpc_error (id, -32602, "divisions_per_bar is a whole number from 1 to 32");
+		}
+		const int n = nv ? (int)*nv : 4;
+		if ((nv && n != *nv) || (n != 1 && n != 2 && n != 4 && n != 8 && n != 16 && n != 32)) {
+			return jsonrpc_error (id, -32602, "note_value is 1, 2, 4, 8, 16 or 32");
+		}
+	} else if (dpb || nv) {
+		return jsonrpc_error (id, -32602, "remove takes only bar");
+	}
+	const int        b    = (int)*bar;
+	const int        d    = dpb ? (int)*dpb : 4;
+	const int        n    = nv ? (int)*nv : 4;
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		HxTempoEdit                           ed;
+		Temporal::TempoMap::WritableSharedPtr m = ed.map;
+		if (remove) {
+			Temporal::MeterPoint const* found = 0;
+			for (Temporal::MeterPoint const& mp : m->meters ()) {
+				if (mp.bbt ().bars == b && mp.bbt ().beats == 1 && !dynamic_cast<Temporal::MusicTimePoint const*> (&mp)) {
+					found = &mp;
+				}
+			}
+			if (!found) {
+				return jsonrpc_error (id, -32602, string_compose ("no meter change at bar %1", b));
+			}
+			if (m->is_initial (*found)) {
+				return jsonrpc_error (id, -32602, "the first meter cannot be removed: set it instead");
+			}
+			m->remove_meter (*found);
+		} else {
+			m->set_meter (Temporal::Meter ((int8_t)d, (int8_t)n), Temporal::BBT_Argument (b, 1, 0));
+		}
+		ed.commit (*sess, remove ? "remove meter" : "set meter");
+		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+		std::string                   st = hx_tempo_map_json (*sess, tm);
+		st.insert (st.size () - 1, ",\"undoable\":true");
+		return hx_result (id, remove ? string_compose ("Meter change at bar %1 removed; one undo step", b) : string_compose ("Meter %1/%2 from bar %3; one undo step", d, n, b), st);
+	});
+}
+
+static bool
+dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "tempo/get_map") {
+		response = hx_guarded (id, [&] () { return hx_tempo_get_map (session, loop, root, id); });
+	} else if (tool_name == "tempo/set_points") {
+		response = hx_guarded (id, [&] () { return hx_tempo_set_points (session, loop, root, id); });
+	} else if (tool_name == "tempo/set_meter") {
+		response = hx_guarded (id, [&] () { return hx_tempo_set_meter (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix tempo map ---- */
 
 
 } // namespace
@@ -14661,6 +15059,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_auto_tool_response; /* Hypnomix: automation */
 		if (dispatch_hx_auto_tool_call (_session, _event_loop, tool_name, root, id, hx_auto_tool_response)) {
 			return hx_auto_tool_response;
+		}
+
+		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
+		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
+			return hx_tempo_tool_response;
 		}
 
 		std::string midi_region_tool_response;

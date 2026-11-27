@@ -413,6 +413,20 @@ least 4.5 s. Plug-in parameters, pan and mute have no limit. The engine does not
 "no gain automation on a bus that holds non-vocal tracks" belong to the caller, which can read `isBus`,
 `busOfGroup.members` and `feeders` from `automation_list`.
 
+## Hypnomix tempo map
+
+LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_call`). Test:
+`hypnomix/tests/tempo_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `tempo_get_map {}` | `tempos`: every tempo point with `time` (s), `sample`, `bbt {bar, beat, ticks}`, `quarters`, `bpm`, `bpmEnd` (what a ramp reaches at the next point; = `bpm` when constant), `ramped`, `noteType`, `quarterBpm`, `continuing`, `bbtMarker`; `meters` (`divisionsPerBar`, `noteValue`); `bbtMarkers` (`name`, `bpm`) | read only |
+| `tempo_set_points {points, mode?, start?, end?, start_bar?, end_bar?}` | each point `{bar, beat?}` or `{time}` (seconds, read on the map as it was before the call and moved to the nearest beat), `bpm` (20-400, counting `note_type` notes, default 4 = quarters), optional `bpm_end` (a ramp, linear in tempo over the beats up to the next tempo point; the last point cannot ramp). `replace-range` (default) removes the tempo points from `start`..`end` (seconds) or `start_bar`..`end_bar` (default the first to the last given point) and adds the given ones; `replace-all` removes every tempo point and needs one at bar 1. BBT markers stay | yes: one undo step (`TempoMap::write_copy` / `update` or `abort_update`, and a `Temporal::TempoCommand` with the map before and after, as the editor does) |
+| `tempo_set_meter {bar, divisions_per_bar, note_value?}` or `{bar, remove: true}` | a meter from a bar line, or removes a meter change (not the first) | yes: one undo step |
+
+Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
+follow the map is LIVE_GAPS #2.
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
