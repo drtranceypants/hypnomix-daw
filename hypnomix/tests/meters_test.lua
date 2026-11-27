@@ -135,9 +135,11 @@ while true do
 	local p = master:nth_processor (i)
 	if p:isnil () then break end
 	if p:display_to_user () then print ("C master[" .. i .. "] " .. p:display_name ()) end
+	if p:display_to_user () and not p:active () then print ("C inactive " .. p:display_name ()) end
 	i = i + 1
 end
 for _, m in ipairs (hypnomix_chain.missed or {}) do print ("C missed " .. m) end
+for _, m in ipairs (hypnomix_chain.older or {}) do print ("C older " .. m) end
 
 dofile (scripts .. "/hypnomix_match_target.lua")
 local match = factory ()

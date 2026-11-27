@@ -6,7 +6,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 |---|---|---|---|
 | HypnomixProbe (`hypnomix/app/probe.py`) | `jsfx/hypnomix_probe.jsfx` | **Hypnomix Probe**, Lua DSP `share/scripts/hypnomix_probe.lua` | done, tested |
 | HypnomixMain: song card + meter | `jsfx/hypnomix_main.jsfx` | **Hypnomix Main**, Lua DSP `share/scripts/hypnomix_main.lua` | done, tested |
-| HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script is not run against a live session yet |
+| HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script's `build` is run against the engine by `devices3_engine_test.py` |
 | HypnomixMain: Match target | `masterchain.lua` Match | Lua action **Hypnomix: Match target (one round)** (`hypnomix_match_target.lua`), or `hypnomix_devices_mcp.py match` (automatic rounds) | Lua action done, tested; the MCP script not run live |
 | Utility "Bass Mono" stage | JS M/S + ReaEQ | **Hypnomix Utility** LV2 (`libs/plugins/hx-utility.lv2`), else Lua `hypnomix_bass_mono.lua` | done, tested offline |
 | Live's Utility (gain, width, mono, bass mono, polarity, DC, balance, mute) | JS: Stereo Field Manipulator etc. | **Hypnomix Utility** LV2 `urn:hypnomix:utility` | done, tested offline |
@@ -58,9 +58,9 @@ limiter character at build time:
 |---|---|---|
 | Low cut 25 Hz | EQ Eight band 1 | ACE High/Low Pass Filter (12 dB/oct) |
 | Tone | EQ Eight (shelves 90 Hz / 10 kHz, bells 300 Hz / 3 kHz) | ACE EQ, the same, bands 3 and 4 off |
-| Glue | Glue Compressor 2:1, 30 ms, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), 150 ms, -12 dB, knee 2; **no Range** |
+| Glue | Glue Compressor 2:1, 30 ms, release Auto, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), Auto Release, -12 dB, knee 2, Range 3 dB, Mix 100 % (an older ACE Compressor without them: release 150 ms, no Range; the action notes it) |
 | Tame | Multiband Dynamics (off) | **left out**: Ardour ships no multiband |
-| Warmth | Saturator (off) | **left out**: Ardour ships no saturator |
+| Warmth | Saturator, Soft Sine (off) | **Hypnomix Saturator**: Soft Sine, Drive 0 dB, Mix 100 %, added switched off (left out when a build lacks it) |
 | Width | Utility bass mono 120 Hz | Hypnomix Utility (bass mono 120 Hz, width 100 %); else Hypnomix Bass Mono (Lua) |
 | Drive | (Limiter's gain) | ACE Amplifier: what Match target turns |
 | Limiter | Limiter, true-peak ceiling | **Hypnomix Limiter**: ceiling = the card's Ceiling dBTP, release from the character, look-ahead 1.5 ms, True Peak on. Fallbacks when a build lacks it: x42-limiter (dpl) when installed (untested), else ACE Compressor 20:1 (not a brickwall) |
