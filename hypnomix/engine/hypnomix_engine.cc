@@ -387,6 +387,7 @@ struct Options {
 	string device;
 	string input_device;
 	string output_device;
+	string midi_option; /* the backend's MIDI option ("" = the backend's default) */
 	string client_name;
 	string tmpl;
 	uint32_t rate      = 0; /* 0: session's rate, or 48000 for a new session */
@@ -426,6 +427,10 @@ print_help ()
 	     << "                              the system's default output, no input)\n"
 	     << "      --input-device <name>   input device only\n"
 	     << "      --output-device <name>  output device only\n"
+	     << "      --midi <option>         the backend's MIDI option (CoreAudio: \"CoreMidi\" (default) or \"None\";\n"
+	     << "                              Dummy: e.g. \"8 in, 8 out, Loopback\": what goes out on\n"
+	     << "                              system:midi_playback_dummy_N comes back one cycle later on\n"
+	     << "                              system:midi_capture_dummy_N, for tests)\n"
 	     << "  -r, --rate <hz>             sample rate (new sessions; default 48000)\n"
 	     << "  -B, --buffer <frames>       buffer size\n"
 	     << "  -n, --new                   create the session if it does not exist\n"
@@ -467,6 +472,7 @@ enum {
 	OPT_NO_WS,
 	OPT_SAVE_ON_EXIT,
 	OPT_PARENT_PID,
+	OPT_MIDI,
 };
 
 static void
@@ -480,6 +486,7 @@ parse_options (int argc, char* argv[], Options& o)
 		{ "device",              required_argument, 0, 'd' },
 		{ "input-device",        required_argument, 0, OPT_INPUT_DEVICE },
 		{ "output-device",       required_argument, 0, OPT_OUTPUT_DEVICE },
+		{ "midi",                required_argument, 0, OPT_MIDI },
 		{ "rate",                required_argument, 0, 'r' },
 		{ "buffer",              required_argument, 0, 'B' },
 		{ "new",                 no_argument,       0, 'n' },
@@ -512,6 +519,7 @@ parse_options (int argc, char* argv[], Options& o)
 			case 'd': o.device = optarg; break;
 			case OPT_INPUT_DEVICE: o.input_device = optarg; break;
 			case OPT_OUTPUT_DEVICE: o.output_device = optarg; break;
+			case OPT_MIDI: o.midi_option = optarg; break;
 			case 'r': o.rate = (uint32_t)std::min (parse_number ("--rate", optarg), 1L << 30); break;
 			case 'B': o.buffer = (uint32_t)std::min (parse_number ("--buffer", optarg), 1L << 30); break;
 			case 'n': o.create = true; break;
@@ -635,6 +643,20 @@ start_backend (Options const& o, uint32_t rate)
 				be->set_device_name (d.name);
 				break;
 			}
+		}
+	}
+
+	if (!o.midi_option.empty ()) {
+		std::vector<string> opts = be->enumerate_midi_options ();
+		if (std::find (opts.begin (), opts.end (), o.midi_option) == opts.end ()) {
+			string avail;
+			for (auto const& m : opts) {
+				avail += (avail.empty () ? "" : ", ") + quote (m);
+			}
+			fail ("no MIDI option " + quote (o.midi_option) + " for backend " + quote (o.backend) + " (available: " + avail + ")", 2);
+		}
+		if (be->set_midi_option (o.midi_option)) {
+			fail ("cannot use MIDI option " + quote (o.midi_option));
 		}
 	}
 

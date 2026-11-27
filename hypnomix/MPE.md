@@ -49,13 +49,60 @@ Damaging (each is an expected failure in the harness):
 - A repeated value is not an event: the engine keeps one point per value change, so a curve that repeats a value
   plays it once. Harmless for MPE; the harness writes curves without repeats.
 
-Missing: no MIDI input path for a controller (no
-port list, no flags, no track connection over MCP); no per-note data or note editor; CLAP not hosted; VST3 note
+- **Live input order (measured, B1).** At one timestamp the backend's sort (`BackendMIDIEvent::operator<` in
+  `libs/ardour/port_engine_shared.cc`, used by `CoreMidiPort::get_buffer` and the Dummy's ports) ranks controllers
+  first, then note-off, note-on, poly pressure, channel pressure, pitch bend. A controller sends a note's initial
+  bend, CC 74 and pressure before its note-on with one timestamp; the track receives **CC 74, note-on, pressure,
+  bend**: the initial pressure and bend arrive after the note-on. Seen on every note-on, on live CoreMIDI input
+  (a virtual source, one packet per message and all in one packet) and through the Dummy's MIDI loopback; the
+  monitor counts it as `expressionAfterNoteOn` (2 per note). An instrument can therefore start each note with the
+  channel's previous bend and pressure for an instant (a flick at note start when the channel was last left bent;
+  not yet heard, only measured). The recorded file is in the right order (the engine's MIDI model writes controllers before the note at one
+  tick), so it is live play and input monitoring that suffer. **B4(c) is needed.** The A1 harness did not show it
+  because it goes port to port inside the engine and compares the recorded file.
+
+Missing: no per-note data or note editor; CLAP not hosted; VST3 note
 expression not implemented; the AU host never asks an instrument whether it supports MPE.
 
-Not shown by the harness (it goes port to port inside the engine, with no CoreMIDI and no real timing): whether
-the backend's same-timestamp sorter puts a note-on ahead of its own bend on live input (B1's CoreMIDI test), the
-controller replay on locate, and anything about the two controllers themselves.
+Not shown by the harness (it goes port to port inside the engine, with no CoreMIDI and no real timing): the
+controller replay on locate, and anything about the two controllers themselves. The live-input order is measured
+by `mpe_input_test.py --coremidi` (above).
+
+## MIDI inputs and the per-note monitor (B1, B2)
+
+MCP tools (`libs/surfaces/mcp_http/README.md`, "Hypnomix MIDI inputs and the per-note (MPE) monitor"):
+`midi_ports_list`, `midi_port_set_flags` (music, control, selection, and the new `mpe` flag, `MidiPortMPE`, kept
+in the user's `port_metadata` file), `midi_track_connect_input`, `midi_track_disconnect_input`, `midi_monitor_get`
+(read only: per channel active notes, bend raw and in semitones, pressure, slide, last RPN, counts, events per
+second, flags; the zone from a configuration message; a ring of decoded recent events), `midi_monitor_stop`.
+The tap is `libs/ardour/ardour/midi_input_tap.h`, called from `MidiPort::get_midi_buffer`: fixed buffers, a
+sequence counter for the state, no allocation or lock on the process thread.
+
+Engine option for tests: `--midi "8 in, 8 out, Loopback"` on the Dummy backend (what goes out on
+`system:midi_playback_dummy_N` comes back one cycle later on `system:midi_capture_dummy_N`); `--midi` takes any of
+the backend's MIDI options and refuses an unknown one with the list.
+
+Auto-connect, as measured: a new MIDI track connects its input to the first physical MIDI input port that is
+flagged `music` or has no flags at all (Ardour's rule); a `control` port is skipped. Measured on the Dummy (a control-flagged first
+port was skipped, the music-flagged second taken). By that rule an unflagged controller's port is a candidate too,
+and only the first candidate is used, so with two controllers a new track gets one of them:
+`midi_track_connect_input` picks the right one.
+
+```
+hypnomix/tests/mpe_input_test.py --scratch DIR [--port 4947] [--coremidi [--coremidi-port 4949]] [--skip-dummy]
+```
+
+The Dummy part is in `run_all.sh` (port 4947, about a minute): ports, flags (saved, kept after a restart),
+auto-connect, connect and disconnect, strict refusals, then the harness's chord (148 events) and dense 16-channel
+stream (2368 events) played out of a track into the loopback and recorded on a track connected to its other end
+with the monitor attached and polled 20 times a second: the monitor's per-channel state and its event ring match
+the file exactly, and the recording matches it (mpe_diff). The CoreMIDI part (`--coremidi`, not in `run_all.sh`:
+it makes a virtual source every app on the Mac can see for a few seconds, and runs the engine on CoreAudio at the
+default output's own rate, no input device, nothing audible) builds `hypnomix/tests/mpe/coremidi_vsource.c` with
+clang, sends a setup burst, a 4-note chord with curves and two reused channels in real time, and checks that the
+engine lists the source by name, the track connects to it by its pretty name, the monitor shows all 266 events with
+the zone and every RPN 0, and the recording holds all but the global channel's collapsed setup (the known A1
+defect).
 
 ## Track MPE mode (step B3)
 
@@ -236,10 +283,10 @@ Discrete) passes; on the engine before the fix it lost 2924 events and all 16 no
 | Step | What | Status |
 |---|---|---|
 | A1 | This loopback harness | done (branch `mpe-harness`) |
-| B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
-| B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
+| B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | engine side done (branch `mpe-input`); the page's MIDI inputs panel and the Python fallback wait for the package |
+| B2 | Per-note monitor (input tap, MCP read-out, page panel) | tap and MCP tool done (branch `mpe-input`); the page panel waits for the package |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | done (branch `mpe-track`; `mpe_track_test.py`) |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d), (e) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (B1's test: needed, see "Live input order"), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d), (e) done (branch `mpe-order`); (c) to do |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

@@ -779,6 +779,7 @@ setup_enum_writer ()
 	REGISTER_ENUM(MidiPortMusic);
 	REGISTER_ENUM(MidiPortControl);
 	REGISTER_ENUM(MidiPortSelection);
+	REGISTER_ENUM(MidiPortMPE); /* Hypnomix */
 	REGISTER_BITS(_MidiPortFlags);
 
 	REGISTER_ENUM(Exact);

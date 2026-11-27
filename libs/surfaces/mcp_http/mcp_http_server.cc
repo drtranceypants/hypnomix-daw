@@ -90,6 +90,9 @@
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
+#include "ardour/midi_port.h"      /* Hypnomix: MIDI inputs and the monitor */
+#include "ardour/midi_input_tap.h"
+#include "ardour/port_manager.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
@@ -7507,6 +7510,733 @@ dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop,
 
 /* ---- end of Hypnomix cues and A/B ---- */
 
+/* ------------------------------------------------------------------------
+ * Hypnomix (mpe-input branch): MIDI input ports and the per-note monitor.
+ * A separate block so it merges apart from the other Hypnomix tools.
+ *
+ *   midi_ports_list              read only
+ *   midi_port_set_flags          changes the port's metadata (user config file port_metadata), not an undo step:
+ *                                the result gives the previous flags, so a caller can put them back
+ *   midi_track_connect_input     changes a track's input connections; Ardour does not keep connection
+ *   midi_track_disconnect_input  changes in its undo history, so the result gives the previous connections
+ *   midi_monitor_get             read only (the first call attaches a tap to the track's MIDI input: it
+ *                                changes nothing in the session and nothing that is heard)
+ *   midi_monitor_stop            detaches the tap (nothing in the session changes)
+ * ------------------------------------------------------------------------ */
+
+static const char*
+hxm_flag_names[] = { "music", "control", "selection", "virtual", "mpe" };
+
+static const ARDOUR::MidiPortFlags
+hxm_flag_bits[] = { ARDOUR::MidiPortMusic, ARDOUR::MidiPortControl, ARDOUR::MidiPortSelection, ARDOUR::MidiPortVirtual, ARDOUR::MidiPortMPE };
+
+static std::string
+hxm_flags_json (ARDOUR::MidiPortFlags f)
+{
+	std::ostringstream ss;
+	ss << "{";
+	for (size_t i = 0; i < sizeof (hxm_flag_bits) / sizeof (hxm_flag_bits[0]); ++i) {
+		ss << (i ? "," : "") << "\"" << hxm_flag_names[i] << "\":" << ((f & hxm_flag_bits[i]) ? "true" : "false");
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hxm_str_list (std::vector<std::string> const& v)
+{
+	std::ostringstream ss;
+	ss << "[";
+	for (size_t i = 0; i < v.size (); ++i) {
+		ss << (i ? "," : "") << "\"" << json_escape (v[i]) << "\"";
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+/* MIDI ports that are not the session's own: backend IsOutput ports deliver data into the engine (direction
+ * "input": controllers, virtual sources, the Dummy's midi_capture ports), IsInput ports take data out of it */
+static std::vector<std::string>
+hxm_external_ports (bool for_input)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	std::vector<std::string> ports, out;
+	if (!ae || !ae->running ()) {
+		return out;
+	}
+	ae->get_ports (std::string (), ARDOUR::DataType::MIDI, for_input ? ARDOUR::IsOutput : ARDOUR::IsInput, ports);
+	for (auto const& p : ports) {
+		if (ae->port_is_mine (p) && !ARDOUR::PortManager::port_is_virtual_piano (p)) {
+			continue;
+		}
+		out.push_back (p);
+	}
+	return out;
+}
+
+/* the route's first MIDI input port, or null */
+static std::shared_ptr<ARDOUR::MidiPort>
+hxm_route_midi_in (std::shared_ptr<ARDOUR::Route> const& r)
+{
+	if (!r || !r->input ()) {
+		return std::shared_ptr<ARDOUR::MidiPort> ();
+	}
+	return std::dynamic_pointer_cast<ARDOUR::MidiPort> (r->input ()->ports ()->port (ARDOUR::DataType::MIDI, 0));
+}
+
+static std::vector<std::string>
+hxm_connections (std::shared_ptr<ARDOUR::Port> const& p)
+{
+	std::vector<std::string> c;
+	if (p) {
+		p->get_connections (c);
+	}
+	std::sort (c.begin (), c.end ());
+	return c;
+}
+
+/* a port given by full name, or by its pretty or hardware name if exactly one port has it */
+static std::string
+hxm_resolve_port (std::string const& given, bool for_input, std::string& err)
+{
+	ARDOUR::AudioEngine*     ae  = ARDOUR::AudioEngine::instance ();
+	std::vector<std::string> all = hxm_external_ports (for_input);
+	for (auto const& p : all) {
+		if (p == given) {
+			return p;
+		}
+	}
+	std::vector<std::string> hits;
+	for (auto const& p : all) {
+		if (ae->get_pretty_name_by_name (p) == given || ae->get_hardware_port_name_by_name (p) == given || ae->short_port_name_from_port_name (p) == given) {
+			hits.push_back (p);
+		}
+	}
+	if (hits.size () == 1) {
+		return hits[0];
+	}
+	err = hits.empty () ? std::string ("No ") + (for_input ? "MIDI input" : "MIDI output") + " port named '" + given + "' (see midi_ports_list)"
+	                    : "More than one port is called '" + given + "': give its full name from midi_ports_list";
+	return std::string ();
+}
+
+static std::string
+hxm_port_json (ARDOUR::Session& session, std::string const& name, bool for_input)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	const bool phys = ae->port_is_physical (name);
+	const bool vkbd = ARDOUR::PortManager::port_is_virtual_piano (name);
+	std::ostringstream ss;
+	ss << "{\"name\":\"" << json_escape (name) << "\",\"prettyName\":\"" << json_escape (ae->get_pretty_name_by_name (name))
+	   << "\",\"hardwareName\":\"" << json_escape (ae->get_hardware_port_name_by_name (name))
+	   << "\",\"direction\":\"" << (for_input ? "input" : "output") << "\",\"physical\":" << (phys ? "true" : "false")
+	   << ",\"virtualKeyboard\":" << (vkbd ? "true" : "false")
+	   << ",\"controlOnly\":" << (ARDOUR::PortManager::port_is_control_only (name) ? "true" : "false")
+	   << ",\"flags\":" << hxm_flags_json (ae->midi_port_metadata (name));
+	/* which tracks' MIDI inputs (or outputs) it is connected to */
+	ss << ",\"tracks\":[";
+	int n = 0;
+	for (auto const& r : hx_ordered_routes (session)) {
+		std::shared_ptr<ARDOUR::IO> io = for_input ? r->input () : r->output ();
+		if (!io) {
+			continue;
+		}
+		for (uint32_t i = 0; i < io->n_ports ().n_midi (); ++i) {
+			std::shared_ptr<ARDOUR::Port> p = io->ports ()->port (ARDOUR::DataType::MIDI, i);
+			if (p && p->connected_to (name)) {
+				ss << (n++ ? "," : "") << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+				   << "\",\"port\":\"" << json_escape (p->name ()) << "\"}";
+			}
+		}
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hxm_ports_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "direction" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string dir = hx_arg_string (root, { "direction" }).value_or ("input");
+	if (dir != "input" && dir != "output" && dir != "all") {
+		return jsonrpc_error (id, -32602, "direction must be input, output or all");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, dir, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::ostringstream ss;
+		ss << "{\"backend\":\"" << json_escape (ae->current_backend_name ()) << "\",\"ports\":[";
+		int n = 0;
+		for (int pass = 0; pass < 2; ++pass) {
+			const bool for_input = pass == 0;
+			if ((for_input && dir == "output") || (!for_input && dir == "input")) {
+				continue;
+			}
+			for (auto const& p : hxm_external_ports (for_input)) {
+				ss << (n++ ? "," : "") << hxm_port_json (*sess, p, for_input);
+			}
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 MIDI port(s)", n), ss.str ());
+	});
+}
+
+/* "true"/"false" (JSON booleans arrive as strings), absent: nullopt; anything else: error */
+static bool
+hxm_tristate (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<bool>& out)
+{
+	out = std::nullopt;
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n) {
+		return true;
+	}
+	if (!n->empty ()) {
+		return false;
+	}
+	if (n->data () == "true") {
+		out = true;
+	} else if (n->data () == "false") {
+		out = false;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hxm_port_set_flags (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "port", "music", "control", "selection", "mpe" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string given = hx_arg_string (root, { "port" }).value_or ("");
+	if (given.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing port");
+	}
+	std::optional<bool> want[4];
+	const char*         keys[4] = { "music", "control", "selection", "mpe" };
+	const ARDOUR::MidiPortFlags bits[4] = { ARDOUR::MidiPortMusic, ARDOUR::MidiPortControl, ARDOUR::MidiPortSelection, ARDOUR::MidiPortMPE };
+	int given_flags = 0;
+	for (int i = 0; i < 4; ++i) {
+		if (!hxm_tristate (root, { keys[i] }, want[i])) {
+			return jsonrpc_error (id, -32602, std::string (keys[i]) + " must be true or false");
+		}
+		given_flags += want[i] ? 1 : 0;
+	}
+	if (!given_flags) {
+		return jsonrpc_error (id, -32602, "Give at least one of music, control, selection, mpe");
+	}
+	if (want[0].value_or (false) && want[1].value_or (false)) {
+		return jsonrpc_error (id, -32602, "A port is either music or control data, not both");
+	}
+	ARDOUR::Session* sess = &session;
+	std::vector<std::optional<bool> > w (want, want + 4);
+	return hx_run_on_ui (loop, id, 10000, [sess, given, w, bits, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::string err;
+		bool        for_input = true;
+		std::string name      = hxm_resolve_port (given, true, err);
+		if (name.empty ()) {
+			std::string err2;
+			name = hxm_resolve_port (given, false, err2);
+			for_input = false;
+			if (name.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+		}
+		if (ARDOUR::PortManager::port_is_virtual_piano (name)) {
+			return jsonrpc_error (id, -32602, "The virtual keyboard's flags are fixed");
+		}
+		const ARDOUR::MidiPortFlags before = ae->midi_port_metadata (name);
+		std::vector<std::optional<bool> > ww = w;
+		/* music and control exclude each other: setting one clears the other */
+		if (ww[0].value_or (false) && !ww[1]) {
+			ww[1] = false;
+		}
+		if (ww[1].value_or (false) && !ww[0]) {
+			ww[0] = false;
+		}
+		int add = 0, rem = 0;
+		for (int i = 0; i < 4; ++i) {
+			if (!ww[i]) {
+				continue;
+			}
+			if (*ww[i]) {
+				add |= bits[i];
+			} else {
+				rem |= bits[i];
+			}
+		}
+		if (rem) {
+			ae->remove_midi_port_flags (name, ARDOUR::MidiPortFlags (rem));
+		}
+		if (add) {
+			ae->add_midi_port_flags (name, ARDOUR::MidiPortFlags (add));
+		}
+		const ARDOUR::MidiPortFlags after = ae->midi_port_metadata (name);
+		std::ostringstream ss;
+		ss << "{\"changed\":" << (before != after ? "true" : "false") << ",\"previous\":" << hxm_flags_json (before)
+		   << ",\"port\":" << hxm_port_json (*sess, name, for_input) << "}";
+		return hx_result (id, before != after ? std::string ("Flags of ") + name + " changed" : std::string ("Flags unchanged"), ss.str ());
+	});
+}
+
+static std::string
+hxm_track_input (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id, bool connect)
+{
+	std::string bad;
+	if (connect ? hx2_unknown_args (root, { "track_id", "trackId", "port", "exclusive" }, bad)
+	            : hx2_unknown_args (root, { "track_id", "trackId", "port" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	const std::optional<std::string> given = hx_arg_string (root, { "port" });
+	if (connect && (!given || given->empty ())) {
+		return jsonrpc_error (id, -32602, "Missing port");
+	}
+	std::optional<bool> excl;
+	if (!hxm_tristate (root, { "exclusive" }, excl)) {
+		return jsonrpc_error (id, -32602, "exclusive must be true or false");
+	}
+	const bool       exclusive = excl.value_or (false);
+	ARDOUR::Session* sess      = &session;
+	const std::string want     = given.value_or ("");
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, want, exclusive, connect, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MidiPort> mp = hxm_route_midi_in (r);
+		if (!mp) {
+			return jsonrpc_error (id, -32602, "That track has no MIDI input");
+		}
+		std::string name;
+		if (!want.empty ()) {
+			std::string err;
+			name = hxm_resolve_port (want, true, err);
+			if (name.empty ()) {
+				/* a connected port that has since gone away can still be disconnected by its name */
+				if (!connect && mp->connected_to (want)) {
+					name = want;
+				} else {
+					return jsonrpc_error (id, -32602, err);
+				}
+			}
+		}
+		const std::vector<std::string> before = hxm_connections (mp);
+		int rv = 0;
+		if (connect) {
+			if (exclusive) {
+				for (auto const& c : before) {
+					if (c != name) {
+						rv |= r->input ()->disconnect (mp, c);
+					}
+				}
+			}
+			if (!mp->connected_to (name)) {
+				rv |= r->input ()->connect (mp, name);
+			}
+		} else if (!name.empty ()) {
+			if (mp->connected_to (name)) {
+				rv |= r->input ()->disconnect (mp, name);
+			}
+		} else {
+			for (auto const& c : before) {
+				rv |= r->input ()->disconnect (mp, c);
+			}
+		}
+		const std::vector<std::string> after = hxm_connections (mp);
+		if (rv) {
+			return jsonrpc_error (id, -32000, "The engine refused the connection change (now connected to: " + (after.empty () ? std::string ("nothing") : after[0]) + ")");
+		}
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\",\"inputPort\":\"" << json_escape (mp->name ())
+		   << "\",\"changed\":" << (before != after ? "true" : "false") << ",\"previous\":" << hxm_str_list (before) << ",\"connections\":" << hxm_str_list (after) << "}";
+		return hx_result (id, after.empty () ? r->name () + "'s MIDI input is connected to nothing" : r->name () + "'s MIDI input: " + after[0] + (after.size () > 1 ? string_compose (" and %1 more", after.size () - 1) : std::string ()), ss.str ());
+	});
+}
+
+/* ---- the per-note monitor ---- */
+
+struct HxmTap {
+	std::weak_ptr<ARDOUR::MidiPort>      port;
+	std::unique_ptr<ARDOUR::MidiInputTap> tap;
+	std::string                          port_name;
+};
+
+static std::mutex                   hxm_taps_mutex; /* service and UI threads only, never the process thread */
+static std::map<std::string, HxmTap> hxm_taps;      /* by route id */
+
+/* take the tap off its port; once the process lock was held no cycle can still be writing to it */
+static void
+hxm_detach (HxmTap& t)
+{
+	std::shared_ptr<ARDOUR::MidiPort> p = t.port.lock ();
+	ARDOUR::AudioEngine*              ae = ARDOUR::AudioEngine::instance ();
+	if (p && p->input_tap () == t.tap.get ()) {
+		p->set_input_tap (nullptr);
+	}
+	if (ae) {
+		PBD::Mutex::Lock lm (ae->process_lock ());
+	}
+	t.tap.reset ();
+}
+
+static void
+hxm_detach_all ()
+{
+	std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+	for (auto& kv : hxm_taps) {
+		hxm_detach (kv.second);
+	}
+	hxm_taps.clear ();
+}
+
+static const char*
+hxm_rpn_name (uint16_t p)
+{
+	switch (p) {
+		case 0: return "pitch_bend_range";
+		case 1: return "fine_tuning";
+		case 2: return "coarse_tuning";
+		case 5: return "modulation_depth_range";
+		case 6: return "mpe_configuration";
+		case 0x3fff: return "null";
+		default: return "other";
+	}
+}
+
+/* 0-based channel: true if it is the zone's global channel under what the tap saw (lower zone by default) */
+static bool
+hxm_is_global (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	if (s.upper_members >= 0) {
+		if (c == 15) {
+			return true;
+		}
+		if (s.upper_members > 0 && c >= 15 - s.upper_members) {
+			return false; /* a member of the upper zone (15 members reach channel 1) */
+		}
+	}
+	return c == 0;
+}
+
+static const char*
+hxm_role (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	if (s.upper_members > 0 && c >= 15 - s.upper_members && c < 15) {
+		return "member (upper zone)";
+	}
+	if (c == 15 && s.upper_members >= 0) {
+		return "global (upper zone)";
+	}
+	if (c == 0) {
+		return s.lower_members >= 0 ? "global (lower zone)" : "global (lower zone, assumed)";
+	}
+	if (s.lower_members >= 0) {
+		return c <= s.lower_members ? "member (lower zone)" : "outside the zone";
+	}
+	return "member (lower zone, assumed)";
+}
+
+static double
+hxm_range (ARDOUR::MidiInputTap::State const& s, int c, const char*& source)
+{
+	ARDOUR::MidiInputTap::Channel const& ch = s.ch[c];
+	/* MPE: RPN 0 on any member channel sets the range of every member of its zone, so a member uses the
+	 * newer of its own RPN 0 and the last one seen on another member channel */
+	const auto upper = [&s] (int k) { return s.upper_members > 0 && k < 15 && k >= 15 - s.upper_members; };
+	if (!hxm_is_global (s, c) && s.member_range_seen && upper (c) == upper (s.member_range_ch)
+	    && (!ch.range_seen || s.member_range_time > ch.range_time)) {
+		source = s.member_range_ch == c ? "rpn0" : "rpn0 (zone)";
+		return s.member_range_semis + s.member_range_cents / 100.0;
+	}
+	if (ch.range_seen) {
+		source = "rpn0";
+		return ch.range_semis + ch.range_cents / 100.0;
+	}
+	/* no track MPE setting yet (plan step B3): the specification's defaults after a configuration message */
+	source = "default";
+	return hxm_is_global (s, c) ? 2.0 : 48.0;
+}
+
+static std::string
+hxm_num (double v, int prec = 4)
+{
+	char b[48];
+	snprintf (b, sizeof (b), "%.*f", prec, v);
+	return b;
+}
+
+static std::string
+hxm_event_json (ARDOUR::MidiInputTap::State const& s, ARDOUR::MidiInputTap::Event const& e, uint64_t index, int64_t t0, uint32_t rate)
+{
+	std::ostringstream ss;
+	const uint8_t st = e.data[0];
+	ss << "{\"index\":" << index << ",\"time\":" << e.time << ",\"ms\":" << hxm_num (t0 >= 0 ? (e.time - t0) * 1000.0 / rate : 0.0, 3);
+	char hex[16];
+	std::string bytes;
+	for (int i = 0; i < std::min<int> (e.size, 3); ++i) {
+		snprintf (hex, sizeof (hex), "%s%02X", i ? " " : "", e.data[i]);
+		bytes += hex;
+	}
+	if (e.size > 3) {
+		bytes += " ...";
+	}
+	ss << ",\"bytes\":\"" << bytes << "\",\"size\":" << (int)e.size;
+	if (st >= 0xf0) {
+		ss << ",\"type\":\"" << (st == 0xf0 ? "sysex" : st >= 0xf8 ? "realtime" : "system") << "\"}";
+		return ss.str ();
+	}
+	const int c = st & 0x0f;
+	ss << ",\"ch\":" << (c + 1);
+	switch (st & 0xf0) {
+		case 0x90:
+			if (e.data[2]) {
+				ss << ",\"type\":\"note_on\",\"key\":" << (int)e.data[1] << ",\"vel\":" << (int)e.data[2];
+				break;
+			}
+			/* fall through */
+		case 0x80:
+			ss << ",\"type\":\"note_off\",\"key\":" << (int)e.data[1] << ",\"vel\":" << (int)e.data[2];
+			break;
+		case 0xe0: {
+			const int   raw = (e.data[1] & 0x7f) | ((e.data[2] & 0x7f) << 7);
+			const char* src = "";
+			const double rng = hxm_range (s, c, src);
+			ss << ",\"type\":\"bend\",\"value\":" << raw << ",\"semitones\":" << hxm_num ((raw - 8192) / 8192.0 * rng);
+			break;
+		}
+		case 0xd0:
+			ss << ",\"type\":\"pressure\",\"value\":" << (int)e.data[1];
+			break;
+		case 0xa0:
+			ss << ",\"type\":\"poly_pressure\",\"key\":" << (int)e.data[1] << ",\"value\":" << (int)e.data[2];
+			break;
+		case 0xc0:
+			ss << ",\"type\":\"program\",\"value\":" << (int)e.data[1];
+			break;
+		case 0xb0:
+			ss << ",\"type\":\"cc\",\"cc\":" << (int)e.data[1] << ",\"value\":" << (int)e.data[2];
+			break;
+		default:
+			ss << ",\"type\":\"other\"";
+	}
+	if (e.after_on) {
+		ss << ",\"afterNoteOn\":true";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hxm_channel_json (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	ARDOUR::MidiInputTap::Channel const& ch = s.ch[c];
+	const char*  src = "";
+	const double rng = hxm_range (s, c, src);
+	std::ostringstream ss;
+	ss << "{\"ch\":" << (c + 1) << ",\"role\":\"" << hxm_role (s, c) << "\",\"activeNotes\":[";
+	for (int i = 0; i < ch.n_notes; ++i) {
+		ss << (i ? "," : "") << "{\"key\":" << (int)ch.notes[i].key << ",\"vel\":" << (int)ch.notes[i].vel << ",\"onTime\":" << ch.notes[i].on_time << "}";
+	}
+	ss << "],\"bend\":{\"raw\":" << ch.bend << ",\"semitones\":" << hxm_num ((ch.bend - 8192) / 8192.0 * rng) << ",\"range\":" << hxm_num (rng, 2)
+	   << ",\"rangeSource\":\"" << src << "\",\"seen\":" << (ch.bend_seen ? "true" : "false") << "}"
+	   << ",\"pressure\":" << (ch.pressure_seen ? std::to_string (ch.pressure) : std::string ("null"))
+	   << ",\"slide\":" << (ch.cc74_seen ? std::to_string (ch.cc74) : std::string ("null"));
+	if (ch.last_rpn.valid) {
+		ss << ",\"lastRpn\":{\"param\":" << ch.last_rpn.param << ",\"name\":\"" << hxm_rpn_name (ch.last_rpn.param) << "\",\"msb\":" << (int)ch.last_rpn.msb
+		   << ",\"lsb\":" << (int)ch.last_rpn.lsb << ",\"time\":" << ch.last_rpn.time << "}";
+	} else {
+		ss << ",\"lastRpn\":null";
+	}
+	ss << ",\"counts\":{\"events\":" << ch.events << ",\"noteOn\":" << ch.note_ons << ",\"noteOff\":" << ch.note_offs << ",\"bend\":" << ch.bends
+	   << ",\"pressure\":" << ch.pressures << ",\"slide\":" << ch.cc74s << ",\"otherCc\":" << ch.other_ccs << ",\"polyPressure\":" << ch.poly_pressures
+	   << ",\"program\":" << ch.programs << "}"
+	   << ",\"eventsPerSecond\":" << ch.last_window_events
+	   << ",\"flags\":{\"expressionAfterNoteOn\":" << ch.expr_after_on << ",\"noteOnsWithInitialValues\":" << ch.expr_before_on
+	   << ",\"bendOffCentreAtNoteOff\":" << ch.off_centre_at_off << ",\"staleBendAtNoteOn\":" << ch.stale_bend_at_on
+	   << ",\"channelReuse\":" << ch.reuse << ",\"notesNotTracked\":" << ch.lost_notes << "}}";
+	return ss.str ();
+}
+
+static std::string
+hxm_monitor_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "since", "max_events", "maxEvents", "all_channels", "allChannels", "reset" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty () || !is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id must be a decimal id string (from tracks_list)");
+	}
+	std::optional<double> since_d, max_d;
+	if (!hx_arg_number (root, { "since" }, since_d) || !hx_arg_number (root, { "max_events", "maxEvents" }, max_d)) {
+		return jsonrpc_error (id, -32602, "since and max_events must be numbers");
+	}
+	/* since above 2^53 is refused: a double that large is not a whole count, and casting it to uint64_t is undefined */
+	if ((since_d && (*since_d < 0 || *since_d > 9007199254740992.0 || *since_d != std::floor (*since_d))) || (max_d && (*max_d < 0 || *max_d > ARDOUR::MidiInputTap::RingSize || *max_d != std::floor (*max_d)))) {
+		return jsonrpc_error (id, -32602, string_compose ("since must be a whole number >= 0; max_events 0..%1", (int)ARDOUR::MidiInputTap::RingSize));
+	}
+	std::optional<bool> all_ch, reset;
+	if (!hxm_tristate (root, { "all_channels", "allChannels" }, all_ch) || !hxm_tristate (root, { "reset" }, reset)) {
+		return jsonrpc_error (id, -32602, "all_channels and reset must be true or false");
+	}
+	const uint64_t since = since_d ? (uint64_t)*since_d : 0;
+	const size_t   maxev = max_d ? (size_t)*max_d : 64;
+
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return jsonrpc_error (id, -32000, "The audio engine is not running");
+	}
+	std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, tid);
+	if (!r) {
+		return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+	}
+	std::shared_ptr<ARDOUR::MidiPort> mp = hxm_route_midi_in (r);
+	if (!mp) {
+		return jsonrpc_error (id, -32602, "That track has no MIDI input");
+	}
+
+	std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+	HxmTap& t        = hxm_taps[tid];
+	bool    attached = false;
+	if (!t.tap || t.port.lock () != mp || mp->input_tap () != t.tap.get ()) {
+		if (t.tap) {
+			hxm_detach (t);
+		}
+		t.tap.reset (new ARDOUR::MidiInputTap (ae->sample_rate ()));
+		t.port      = mp;
+		t.port_name = mp->name ();
+		{
+			PBD::Mutex::Lock lm (ae->process_lock ());
+			mp->set_input_tap (t.tap.get ());
+		}
+		attached = true;
+	}
+	if (reset.value_or (false) && !attached) {
+		t.tap->request_reset ();
+		/* the writer clears before its next event; until then the reader shows the old state */
+	}
+
+	ARDOUR::MidiInputTap::State st;
+	if (!t.tap->read_state (st)) {
+		return jsonrpc_error (id, -32000, "The monitor was busy: try again");
+	}
+	std::vector<ARDOUR::MidiInputTap::Event> evs (std::max<size_t> (maxev, 1));
+	uint64_t first = 0, total = 0;
+	const size_t n = maxev ? t.tap->read_events (since, evs.data (), maxev, first, total) : 0;
+	if (!maxev) {
+		total = st.events;
+		first = total;
+	}
+	const uint32_t rate = t.tap->sample_rate ();
+	const bool     all  = all_ch.value_or (false);
+
+	std::ostringstream ss;
+	ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\",\"inputPort\":\"" << json_escape (mp->name ())
+	   << "\",\"connections\":" << hxm_str_list (hxm_connections (mp)) << ",\"attachedNow\":" << (attached ? "true" : "false")
+	   << ",\"sampleRate\":" << rate << ",\"engineTime\":" << ae->sample_time () << ",\"firstTime\":" << st.first_time << ",\"lastTime\":" << st.last_time
+	   << ",\"events\":" << total << ",\"eventsPerSecond\":" << st.last_window_events << ",\"sysex\":" << st.sysex << ",\"realtime\":" << st.realtime
+	   << ",\"zone\":{\"lower\":" << (st.lower_members >= 0 ? string_compose ("{\"members\":%1,\"time\":%2}", (int)st.lower_members, st.lower_cfg_time) : std::string ("null"))
+	   << ",\"upper\":" << (st.upper_members >= 0 ? string_compose ("{\"members\":%1,\"time\":%2}", (int)st.upper_members, st.upper_cfg_time) : std::string ("null"))
+	   << ",\"source\":\"" << (st.lower_members >= 0 || st.upper_members >= 0 ? "configuration message" : "none seen: lower zone assumed, bend ranges 2 (global) and 48 (members)") << "\"}";
+	uint64_t f_after = 0, f_init = 0, f_offc = 0, f_stale = 0, f_reuse = 0;
+	for (int c = 0; c < 16; ++c) {
+		f_after += st.ch[c].expr_after_on;
+		f_init += st.ch[c].expr_before_on;
+		f_offc += st.ch[c].off_centre_at_off;
+		f_stale += st.ch[c].stale_bend_at_on;
+		f_reuse += st.ch[c].reuse;
+	}
+	ss << ",\"flags\":{\"expressionAfterNoteOn\":" << f_after << ",\"noteOnsWithInitialValues\":" << f_init << ",\"bendOffCentreAtNoteOff\":" << f_offc
+	   << ",\"staleBendAtNoteOn\":" << f_stale << ",\"channelReuse\":" << f_reuse << "}";
+	ss << ",\"channels\":[";
+	int nc = 0;
+	for (int c = 0; c < 16; ++c) {
+		if (!all && st.ch[c].events == 0) {
+			continue;
+		}
+		ss << (nc++ ? "," : "") << hxm_channel_json (st, c);
+	}
+	ss << "],\"recent\":[";
+	for (size_t i = 0; i < n; ++i) {
+		ss << (i ? "," : "") << hxm_event_json (st, evs[i], first + i, st.first_time, rate);
+	}
+	ss << "],\"firstIndex\":" << first << ",\"nextSince\":" << total << ",\"missed\":" << (first > since ? first - since : 0) << "}";
+	return hx_result (id, attached ? std::string ("Monitor attached to ") + mp->name () + ": call again to see what arrives" : string_compose ("%1 event(s), %2 shown", total, n), ss.str ());
+}
+
+static std::string
+hxm_monitor_stop (const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::optional<std::string> tid = hx_arg_string (root, { "track_id", "trackId" });
+	if (tid && !is_decimal_pbd_id_string (*tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	int n = 0;
+	{
+		std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+		for (auto it = hxm_taps.begin (); it != hxm_taps.end ();) {
+			if (tid && it->first != *tid) {
+				++it;
+				continue;
+			}
+			if (it->second.tap) {
+				++n;
+			}
+			hxm_detach (it->second);
+			it = hxm_taps.erase (it);
+		}
+	}
+	return hx_result (id, string_compose ("%1 monitor(s) stopped", n), string_compose ("{\"stopped\":%1}", n));
+}
+
+static bool
+dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_ports_list") {
+		response = hx_guarded (id, [&] () { return hxm_ports_list (session, loop, root, id); });
+	} else if (tool_name == "midi_port_set_flags") {
+		response = hx_guarded (id, [&] () { return hxm_port_set_flags (session, loop, root, id); });
+	} else if (tool_name == "midi_track_connect_input") {
+		response = hx_guarded (id, [&] () { return hxm_track_input (session, loop, root, id, true); });
+	} else if (tool_name == "midi_track_disconnect_input") {
+		response = hx_guarded (id, [&] () { return hxm_track_input (session, loop, root, id, false); });
+	} else if (tool_name == "midi_monitor_get") {
+		response = hx_guarded (id, [&] () { return hxm_monitor_get (session, loop, root, id); });
+	} else if (tool_name == "midi_monitor_stop") {
+		response = hx_guarded (id, [&] () { return hxm_monitor_stop (root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MIDI inputs and monitor ---- */
+
+
 /* ==== Hypnomix MPE: track_get_mpe (read only), track_set_mpe (changes the track; undoable) ====
  * (ardour/mpe.h, MidiTrack::set_mpe; kept in one block so merges with other Hypnomix tool blocks stay easy) */
 
@@ -7795,6 +8525,7 @@ MCPHttpServer::stop ()
 	}
 
 	ArdourSurface::hx_meters_stop (); /* Hypnomix: the meter stream first (it reads the session) */
+	hxm_detach_all ();                /* Hypnomix: no monitor tap outlives the surface */
 
 	_running = false;
 	hx_stopping.store (true); /* Hypnomix: service-thread waits on this (UI) thread give up */
@@ -12939,6 +13670,12 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hypnomix_cue_tool_response;
 		if (dispatch_hypnomix_cue_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_cue_tool_response)) {
 			return hypnomix_cue_tool_response;
+		}
+
+		/* Hypnomix: MIDI input ports and the per-note monitor */
+		std::string hxm_tool_response;
+		if (dispatch_hxm_tool_call (_session, _event_loop, tool_name, root, id, hxm_tool_response)) {
+			return hxm_tool_response;
 		}
 
 		std::string hx_mpe_tool_response; /* Hypnomix: track MPE mode */
