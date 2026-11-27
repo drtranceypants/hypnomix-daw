@@ -1,4 +1,4 @@
-# MPE in HypnoMix: what the engine does today, the loopback harness, the build plan
+# MPE in HypnoMix: what the engine does, the tools, the tests, the build plan
 
 MPE (MIDI Polyphonic Expression, MMA/AMEI RP-053) gives every sounding note its own MIDI channel, so each note has
 its own pitch bend, channel pressure and CC 74 ("slide"). A zone is one global channel plus up to 15 member
@@ -7,7 +7,37 @@ the bend range with RPN 0 on the global and every member channel; initial bend, 
 before each note-on.
 
 The full plan (research, instruments, owner questions) lives outside this repository, in the research folder
-`mpe-plan.md`. This file is the engine side: what it does now, how it is tested, and which steps are done.
+`mpe-plan.md`. This file is the engine side: what it does now, the tools, how it is tested, which steps are done,
+and what only the owner can check.
+
+## The MCP tools and how to use them
+
+Full argument and result lists: `libs/surfaces/mcp_http/README.md` ("Hypnomix MIDI inputs and the per-note (MPE)
+monitor" and "Hypnomix: track MPE mode"). Every tool refuses unknown arguments and answers bad input with a
+JSON-RPC error, never a crash.
+
+| Tool | What it is for | Read only? | Undo |
+|---|---|---|---|
+| `midi_ports_list {direction?}` | the MIDI ports a controller shows up as, with flags and connected tracks | yes | - |
+| `midi_port_set_flags {port, music?, control?, selection?, mpe?}` | mark a port (kept in the user's `port_metadata` file) | no | returns `previous` to restore |
+| `midi_track_connect_input {track_id, port, exclusive?}` | connect a MIDI track's input to a controller | no | returns `previous` (connections are not undo steps in Ardour) |
+| `midi_track_disconnect_input {track_id, port?}` | disconnect it from one port or all | no | returns `previous` |
+| `midi_monitor_get {track_id, since?, max_events?, all_channels?, reset?}` | the per-note monitor: per channel notes, bend (raw and semitones), pressure, slide, RPN, flags; the zone; recent events | yes (the first call attaches a tap; nothing in the session or heard changes) | - |
+| `midi_monitor_stop {track_id?}` | detach the tap | changes nothing in the session | - |
+| `track_get_mpe {track_id}` | a track's MPE setting, channel modes, setups sent, instrument hint | yes | - |
+| `track_set_mpe {track_id, zone, members?, member_bend_range?, global_bend_range?, clear_channel_filter?, resend?}` | turn a track's MPE mode on (lower or upper zone) or off | no | one undo step (`session_undo`) |
+
+To play an MPE controller into an instrument:
+
+1. `midi_ports_list` and find the controller's input port by its pretty name.
+2. `midi_port_set_flags {port, music: true, mpe: true}` (`music` keeps new tracks auto-connecting to it; `mpe`
+   alone does not, see "Open problems").
+3. Make or pick a MIDI track with an MPE instrument and `midi_track_connect_input {track_id, port, exclusive: true}`.
+4. `track_set_mpe {track_id, zone: "lower", members: 15, member_bend_range: 48, global_bend_range: 2}` with the
+   controller's own zone and ranges (add `clear_channel_filter: true` if the track filters channels). The engine
+   then sends the instrument the setup itself, in order, and new takes are recorded with Discrete lists.
+5. Play, and poll `midi_monitor_get {track_id, since}` 20 to 30 times a second with the last `nextSince` to see
+   what arrives; `midi_monitor_stop` when done.
 
 ## What the engine does for MPE today
 
@@ -49,24 +79,23 @@ Damaging (each is an expected failure in the harness):
 - A repeated value is not an event: the engine keeps one point per value change, so a curve that repeats a value
   plays it once. Harmless for MPE; the harness writes curves without repeats.
 
-- **Live input order (measured, B1).** At one timestamp the backend's sort (`BackendMIDIEvent::operator<` in
-  `libs/ardour/port_engine_shared.cc`, used by `CoreMidiPort::get_buffer` and the Dummy's ports) ranks controllers
-  first, then note-off, note-on, poly pressure, channel pressure, pitch bend. A controller sends a note's initial
-  bend, CC 74 and pressure before its note-on with one timestamp; the track receives **CC 74, note-on, pressure,
-  bend**: the initial pressure and bend arrive after the note-on. Seen on every note-on, on live CoreMIDI input
-  (a virtual source, one packet per message and all in one packet) and through the Dummy's MIDI loopback; the
-  monitor counts it as `expressionAfterNoteOn` (2 per note). An instrument can therefore start each note with the
-  channel's previous bend and pressure for an instant (a flick at note start when the channel was last left bent;
-  not yet heard, only measured). The recorded file is in the right order (the engine's MIDI model writes controllers before the note at one
-  tick), so it is live play and input monitoring that suffer. **B4(c) is needed.** The A1 harness did not show it
-  because it goes port to port inside the engine and compares the recorded file.
+- **Live input order (measured by B1, fixed by B4(c)).** At one timestamp the backends' sort
+  (`BackendMIDIEvent::operator<` in `libs/ardour/port_engine_shared.cc`, used by `CoreMidiPort::get_buffer`, the
+  Dummy's ports and the other backends) ranked controllers first, then note-off, note-on, poly pressure, channel
+  pressure, pitch bend. A controller sends a note's initial bend, CC 74 and pressure before its note-on with one
+  timestamp; the track received **CC 74, note-on, pressure, bend**, so the initial pressure and bend arrived after
+  the note-on. Seen on every note-on, on live CoreMIDI input (a virtual source, one packet per message and all in
+  one packet) and through the Dummy's MIDI loopback; the monitor counted it as `expressionAfterNoteOn` (2 per
+  note). An instrument could start each note with the channel's previous bend and pressure for an instant. The
+  recorded file was already in the right order, so it was live play and input monitoring that suffered. Fixed
+  (see B4(c) below): channel pressure and bend now rank after a note-off and before the note-on.
 
-Missing: no per-note data or note editor; CLAP not hosted; VST3 note
-expression not implemented; the AU host never asks an instrument whether it supports MPE.
+Missing: no per-note data or note editor (B5); CLAP not hosted; VST3 note expression not implemented. The AU host
+now asks an Audio Unit whether it supports MPE, but only as a hint in `track_get_mpe` (B3; never run on a real AU).
 
-Not shown by the harness (it goes port to port inside the engine, with no CoreMIDI and no real timing): the
-controller replay on locate, and anything about the two controllers themselves. The live-input order is measured
-by `mpe_input_test.py --coremidi` (above).
+Not shown by the loopback harness (it goes port to port inside the engine, with no CoreMIDI and no real timing):
+the live-input order (measured by `mpe_input_test.py`, on the Dummy loopback and with `--coremidi` on live
+CoreMIDI), and anything about the two controllers themselves.
 
 ## MIDI inputs and the per-note monitor (B1, B2)
 
@@ -212,10 +241,11 @@ every scenario matched its expectation.
 way. The summary line says how many takes had latency; if none did, the window policy was not exercised in that
 run (it could not be forced on the Dummy backend).
 
-## B4: keeping MPE data in order (branch `mpe-order`)
+## B4: keeping MPE data in order (branch `mpe-order`; (c) on `mpe`)
 
 Small engine fixes, each its own commit, each worth sending upstream (none is MPE-specific). Verified with the
-loopback harness on the Dummy backend; (c), the live-input sorter, waits for B1's CoreMIDI order test.
+loopback harness on the Dummy backend; (c), the live-input sorter, was built after B1's CoreMIDI order test showed
+the problem was real.
 
 **(a) Same-tick controllers keep their order** (`libs/evoral/Sequence.{h,cc}`). The model keeps each controller in
 its own list, and the iterator merged the lists by time only, so same-time controllers came out in `Parameter`
@@ -251,8 +281,11 @@ dropped. Why: the MPE values are only meaningful with their note, and a chord pl
 (latency-compensated to just before it) should be in the take, not half in it; a note struck there sounds at the
 take start, which is what the player meant. The window is bounded, so a punch-in only gains what was played in the
 last few milliseconds before it. Not covered: a capture latency longer than one cycle (the cycles before the first
-recorded one are not captured at all). Harness: `record_start_chord` now expects pass; the Dummy backend showed no
-capture latency in these runs, so the window was not exercised (see results).
+recorded one are not captured at all). Harness: `record_start_chord` now expects pass. The window is exercised
+only by chance: capture latency appeared in 1 to 3 of 4 takes in some of the builder's runs (every such take
+passed, and removing the kept events makes the diff report `start_lost`), but in none of 24 takes of the
+independent check or of the runs on `mpe`. It cannot be forced on the Dummy backend; a latent plug-in or a
+systemic input latency would make it testable every run.
 
 **(d) State-tracker messages** (`libs/ardour/midi_state_tracker.cc`). `flush_non_notes` wrote channel pressure
 without its channel (always channel 1); `resolve_diff` (used when a cue clip is edited while it plays) wrote pitch
@@ -278,6 +311,43 @@ events a second, so this mattered for every long expressive take, Discrete lists
 longer shows `truncated` (it still glides: A2 / B3), and the new `dense16_long` (about 7300 events in 2 s,
 Discrete) passes; on the engine before the fix it lost 2924 events and all 16 note-offs.
 
+**(c) Same-timestamp order: a note's initial values before its note-on** (`libs/ardour/port_engine_shared.cc`,
+`libs/ardour/midi_buffer.cc`). Built because B1's order test showed a real problem (see "Live input order"
+above): on live CoreMIDI input and through the Dummy loopback every note-on arrived ahead of its own initial
+pressure and bend (`cc74 on pressure bend`, 6 of 6 note-ons per send mode, 4 of 4 and 16 of 16 on the loopback).
+The plan's condition for building (c) was met.
+
+- `BackendMIDIEvent::operator<`, the sort every backend applies to a cycle's input with `std::stable_sort`
+  (CoreMIDI, Dummy, ALSA, PortAudio, PulseAudio), ranks same-timestamp events: controllers, program change,
+  note-off, **channel pressure, pitch bend**, note-on, note (poly) pressure, then system messages. Upstream had
+  pressure and bend after the note-on. A note-off still comes before them, so a reused member channel releases its
+  old note before the new note's bend; poly pressure stays after the note-on because it addresses a sounding
+  key; CC 74 (and bank select, sustain) was already first. The sort is stable, so events of one type keep their
+  arrival order (note-ons in the order played). The sort orders by type across channels, so one channel's
+  order is right but events on different channels are grouped by type (all CC 74, then all pressure, all bend,
+  then the note-ons): harmless, they are separate notes.
+- `MidiBuffer::second_simultaneous_midi_byte_is_first` (one channel's same-time rule, used by `insert_event`,
+  `merge_from` and the playlist's same-time sort) now has the same ranking, written as a rank table. Upstream bug
+  found by the new check: `insert_event` passed `ev.type ()`, the status byte with its channel stripped, so the rule
+  saw a different channel and appended the event after every same-time event unless the existing one was on
+  channel 1. It now passes the full status byte. `insert_event` is used by Lua DSP MIDI output, the MIDI delay
+  lines, the cue (trigger) box and `MidiBuffer::write` (the state tracker's resolve and flush).
+- `Evoral::Sequence`'s iterator already played a model's controllers (bend and pressure are controllers there)
+  before a same-time note-on, which is why recorded files were in the right order all along.
+
+Tests:
+
+- `hypnomix/tests/mpe/same_time_order_check.{cc,sh}` (in `run_all.sh` as `mpe_same_time_order`): builds a small
+  program against the built libraries. It feeds one MPE note as a controller sends it (bend, CC 74, pressure,
+  note-on at one timestamp), the same reversed, a 4-note chord plus a reused channel with its old note-off and a
+  poly pressure, a sustain and a clock, through the backend sort exactly as the backends call it, and the same
+  through `MidiBuffer::insert_event`; and checks every pair of message types gives the same order in both rules.
+  13 checks pass; against the libraries built before (c) (the `mpe-input` build) 8 of the 13 fail.
+- `hypnomix/tests/mpe_input_test.py`: the order is now a check, not only a report: on the Dummy loopback (in
+  `run_all.sh`) for the chord and the dense 16-channel stream, and with `--coremidi` on live CoreMIDI input in both
+  send modes, every note-on must arrive after its own bend, pressure and CC 74 and the monitor's
+  `expressionAfterNoteOn` must be 0. All pass (0 of 4, 0 of 16, 0 of 6 and 0 of 6 note-ons with values after).
+
 ## Build plan status (engine steps)
 
 | Step | What | Status |
@@ -285,15 +355,60 @@ Discrete) passes; on the engine before the fix it lost 2924 events and all 16 no
 | A1 | This loopback harness | done (branch `mpe-harness`) |
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | engine side done (branch `mpe-input`); the page's MIDI inputs panel and the Python fallback wait for the package |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | tap and MCP tool done (branch `mpe-input`); the page panel waits for the package |
-| B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | done (branch `mpe-track`; `mpe_track_test.py`) |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (B1's test: needed, see "Live input order"), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d), (e) done (branch `mpe-order`); (c) to do |
+| B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | done (branch `mpe-track`); the page's MPE button and preset menu wait for the package |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter, (d) two state-tracker bugs, (e) truncation | done: (a), (b), (d), (e) on `mpe-order`, (c) on `mpe` |
+| B5 | Note editor with per-note lanes | not started |
+| B6 | Plug-in format details (VST3 note expression, CLAP) | not started; only if the instrument matrix (A8) needs it |
+
+All of A1 and B1 to B4 are merged on branch `mpe` (from `mpe-harness`: `mpe-order`, then `mpe-track`, then
+`mpe-input`, then B4(c)). Not pushed.
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.
 
-What only the owner can check, with the real controllers: that both appear and play (needs B1), what each one
-really sends (channels, bend range, slide start, pressure release, configuration message, latency; needs B2),
-that the controller and the instrument agree on zone and range with no drift after a save and reopen (B3 is in: set
-the track's zone and ranges to the controller's, and check by ear that the instrument switches into MPE from the
-engine's setup alone, the Audio Unit hint on a real AU instrument, and that nothing sticks after a locate),
-and how each instrument sounds and feels.
+## Open problems (known, not fixed)
+
+- **Transport-start burst after the clip's first events.** In the first rolling cycle the setup burst reaches
+  the instrument after the clip's events of that cycle (immediate events go at the cycle's last sample), and its
+  reset all controllers (CC 121) clears global-channel values the clip just set, such as a sustain pedal at the
+  very start (see "Track MPE mode"). Options: drop the transport-start burst (the setup is already sent after
+  every locate and stop), or write it ahead of the cycle's events.
+- **Undo history after reopen.** `track_set_mpe` is one undo step while the session is open, but the headless
+  engine never restores a session's undo history on load (for any command), so its restore code is unrun.
+- **The `mpe` port flag alone stops auto-connect.** Auto-connect asks for `music`; a port flagged only `mpe` is
+  skipped. Flag an MPE controller `music` too, or connect the track with `midi_track_connect_input`.
+- **Monitor attach and stop take the engine's process lock** (a cycle can be skipped, an xrun). Fine for one
+  attach; a page must not toggle monitors repeatedly.
+- **Immediate-event queue writers.** The burst writer guard does not cover other threads' `write_immediate_event`
+  calls (upstream's single-writer assumption, now with one more writer). Not seen to corrupt anything.
+- **Looser argument checks than the schemas.** The server's JSON parser keeps every value as a string, so a
+  number given as a string ("5") or a boolean as "true" is accepted by `track_set_mpe` (and by other tools).
+- **Not covered:** cue-slot clips bypass the playback filter; loop wraps send no burst; a capture latency longer
+  than one cycle; punch and loop recording with the record-start window; the record-start window was not
+  exercised on the Dummy backend in these runs (no capture latency appeared).
+- **Linear lists** still glide (A2 fixes existing clips; new takes are Discrete). With Linear lists `dense16`
+  also shows `order` (a bend or pressure at a note's tick recorded after its note-on): it goes with the glide
+  (`dense16_discrete` passes), and it is not among that scenario's expected tags.
+
+## What only the owner can verify, with the two controllers (plan steps C1 to C4)
+
+The loopback and the virtual CoreMIDI source have no real controller behaviour and no real timing. With the pad
+controller and the keyboard:
+
+1. **C1, plug in both and see them.** `midi_ports_list` shows both ports by name; flag each `music` (and `mpe`),
+   connect a track with `midi_track_connect_input`, and the track sounds when played.
+2. **C2, capture what each one sends.** With `midi_monitor_get` attached, play one note, a chord, a full slide, a
+   pressure press and release, and five or more notes at once. Note per controller: the channels used, the bend
+   range it really sends (and whether it sends RPN 0, on which channels), whether slide starts at 64 or at the
+   finger, whether pressure returns to 0, whether it sends the configuration message (at power-on or on a mode
+   change, on which port), and the latency. These fill the presets file (A4).
+3. **C3, agree the zone and range.** Set the track with `track_set_mpe` to the controller's zone, members and
+   ranges. Check by ear that an instrument which follows the configuration message (CA-72, Sfizioso Player)
+   switches into MPE from the engine's setup alone; play four fingers, record, play back, save, close and reopen,
+   and listen for drift, flicks at note starts (B4(c) should have removed them on live input), stuck notes after a
+   locate, and a sustain pedal held at the very start of play (the open transport-start problem). On a real
+   Audio Unit instrument, read the `supportsMpe` hint.
+4. **C4, listen to each instrument** from the install list with each controller: per-note bend, pressure and
+   slide do what the maker says, and how it feels.
+
+C5 (the feel of the note editor) waits for B5.

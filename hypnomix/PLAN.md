@@ -184,8 +184,22 @@ the same updater and the same virus-scanned release process. The full download c
     takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
   - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
     (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.
-- MPE ordering fixes (branch `mpe-order`, plan step B4; upstreamable, see `hypnomix/MPE.md`; (c), the
-  same-timestamp sorter on live input, waits for the CoreMIDI order test):
+- MPE (branch `mpe`, merging `mpe-harness`, `mpe-order`, `mpe-track` and `mpe-input`, plus B4(c); not pushed;
+  see `hypnomix/MPE.md` for the tools, the tests, the open problems and what only the owner can check with the
+  two controllers). Engine steps A1 and B1 to B4 are done; the page panels, the Python fallback and A2 to A8 wait
+  for the HypnoMix package. New MCP tools: `midi_ports_list`, `midi_monitor_get`, `track_get_mpe` (read only);
+  `midi_port_set_flags`, `midi_track_connect_input`, `midi_track_disconnect_input`, `midi_monitor_stop`,
+  `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Open: the transport-start
+  setup burst lands after the clip's first events and its reset can release a sustain held at the very start;
+  undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect.
+- MPE ordering fixes (plan step B4; upstreamable, see `hypnomix/MPE.md`; (a), (b), (d), (e) on `mpe-order`,
+  (c) on `mpe`):
+  - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of
+    its channel's pressure and bend, so live input arrived as CC 74, note-on, pressure, bend (measured on live
+    CoreMIDI and the Dummy loopback). Pressure and bend now rank after a note-off and before the note-on;
+    `MidiBuffer`'s same-time rule matches, and `MidiBuffer::insert_event` now passes the full status byte (it
+    passed the status with its channel stripped, so it ordered only against channel-1 events)
+    (`hypnomix/tests/mpe/same_time_order_check.sh`, `mpe_input_test.py`).
   - Fixed: same-time controllers came out of the model in `Parameter` order (type, channel, number), on playback
     and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed.
     `Evoral::Sequence` remembers the order controllers were appended at one time and the iterator breaks ties by
@@ -195,8 +209,9 @@ the same updater and the same virus-scanned release process. The full download c
     and an inclusive search did not re-search (`setup_tick0`).
   - Changed: MIDI events in the record-start window (the first recorded cycle plus the capture latency) were
     skipped; channel state, SysEx and notes struck there (with their note-offs) are now kept at the take's first
-    sample. Not exercised on the Dummy backend (no capture latency); a latency longer than one cycle is not
-    covered.
+    sample. Exercised only by chance on the Dummy backend (capture latency appeared in 1 to 3 of 4 takes in the
+    builder's runs, in none of 24 takes of the later check or of the `mpe` runs; it cannot be forced); a latency
+    longer than one cycle is not covered.
   - Fixed: `MidiStateTracker::flush_non_notes` wrote channel pressure on channel 1 only; `resolve_diff` (cue clip
     edited while playing) wrote pitch bend as 2 bytes with only the low byte, and 0x80 data bytes for pressure
     the new state has not seen; its controller and poly-pressure arrays had 127 entries, so CC 127 and key 127

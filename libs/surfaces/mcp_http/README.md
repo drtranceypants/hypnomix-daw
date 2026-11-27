@@ -331,8 +331,9 @@ Notes:
 
 - Flags: new MIDI tracks auto-connect their input (Ardour's `input-auto-connect`, physical) to the first port that is
   flagged `music` or has no flags at all; a `control` port is skipped. `mpe` is a HypnoMix flag
-  (`MidiPortMPE`, 0x10, in `port_metadata` as `MidiPortMPE`) that nothing acts on yet: the track MPE mode (step B3) is
-  meant to read it.
+  (`MidiPortMPE`, 0x10, in `port_metadata` as `MidiPortMPE`) that nothing acts on yet: the track MPE mode (step B3)
+  does not read it (set the track's zone with `track_set_mpe`). Auto-connect asks for `music`, so a port flagged
+  `mpe` alone is not auto-connected: set `music` with it, or connect the track with `midi_track_connect_input`.
 - The tap sits in `MidiPort::get_midi_buffer` (`libs/ardour/ardour/midi_input_tap.h`): it sees what the track
   receives, after the backend's same-timestamp sort and before the track's channel filter. The process thread writes a
   fixed 4096-event ring and a per-channel state guarded by a sequence counter: no allocation and no lock there. It is
@@ -340,10 +341,12 @@ Notes:
 - Bend in semitones uses RPN 0 when the monitor saw one on that channel, else 48 on member channels and 2 on the global
   channel (lower zone unless an upper-zone configuration message arrived); `rangeSource` says which. As MPE has it, an
   RPN 0 on one member channel sets the range of every member of its zone: a member channel uses the newer of its own
-  RPN 0 and the last one seen on another member of the same zone (`rangeSource` "rpn0 (zone)"). A track MPE setting
-  (B3) does not exist yet.
+  RPN 0 and the last one seen on another member of the same zone (`rangeSource` "rpn0 (zone)"). The monitor does not
+  read the track's MPE setting (`track_get_mpe`); it reports what arrived.
 - `expressionAfterNoteOn` counts bend, pressure or CC 74 events that arrive at the same sample as a note-on on their
-  channel but after it: the controller sent them as the note's initial values, before the note-on.
+  channel but after it: the controller sent them as the note's initial values, before the note-on. Since the
+  same-timestamp sort was fixed (MPE plan B4(c), `port_engine_shared.cc`) it should stay 0 for input that comes
+  through a backend; a non-zero count is a regression worth reporting.
 - The engine's `--midi "8 in, 8 out, Loopback"` option (Dummy backend) gives 8 MIDI loopback port pairs for tests:
   what a track sends to `system:midi_playback_dummy_N` arrives one cycle later on `system:midi_capture_dummy_N`.
 
