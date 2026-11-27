@@ -197,6 +197,10 @@ the same updater and the same virus-scanned release process. The full download c
     skipped; channel state, SysEx and notes struck there (with their note-offs) are now kept at the take's first
     sample. Not exercised on the Dummy backend (no capture latency); a latency longer than one cycle is not
     covered.
+  - Fixed: `MidiStateTracker::flush_non_notes` wrote channel pressure on channel 1 only; `resolve_diff` (cue clip
+    edited while playing) wrote pitch bend as 2 bytes with only the low byte, and 0x80 data bytes for pressure
+    the new state has not seen; its controller and poly-pressure arrays had 127 entries, so CC 127 and key 127
+    overran them and `resolve_diff` sent a stray CC 127 (`hypnomix/tests/mpe/state_tracker_check.sh`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

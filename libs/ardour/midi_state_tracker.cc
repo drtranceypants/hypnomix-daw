@@ -223,8 +223,8 @@ void
 MidiStateTracker::reset ()
 {
 	const size_t n_channels = 16;
-	const size_t n_controls = 127;
-	const size_t n_keys = 127;
+	const size_t n_controls = 128;
+	const size_t n_keys = 128;
 
 	MidiNoteTracker::reset ();
 
@@ -251,7 +251,7 @@ void
 MidiStateTracker::dump (ostream& o) const
 {
 	const size_t n_channels = 16;
-	const size_t n_controls = 127;
+	const size_t n_controls = 128;
 	bool need_comma = false;
 
 	o << "DUMP for MidiStateTracker @ " << this << std::endl;
@@ -343,7 +343,7 @@ MidiStateTracker::flush_non_notes (MidiBuffer& dst, samplepos_t time, bool reset
 {
 	uint8_t buf[3];
 	const size_t n_channels = 16;
-	const size_t n_controls = 127;
+	const size_t n_controls = 128;
 
 	for (size_t chn = 0; chn < n_channels; ++chn) {
 		for (size_t ctl = 0; ctl < n_controls; ++ctl) {
@@ -378,7 +378,7 @@ MidiStateTracker::flush_non_notes (MidiBuffer& dst, samplepos_t time, bool reset
 		}
 
 		if ((pressure[chn] & 0x80) == 0) {
-			buf[0] = MIDI_CMD_CHANNEL_PRESSURE;
+			buf[0] = MIDI_CMD_CHANNEL_PRESSURE | chn;
 			buf[1] = pressure[chn] & 0x7f;
 			dst.write (time, Evoral::MIDI_EVENT, 2, buf);
 			if (reset) {
@@ -423,7 +423,7 @@ MidiStateTracker::resolve_state (Evoral::EventSink<samplepos_t>& dst, Evoral::Ev
 
 	uint8_t      buf[3];
 	const size_t n_channels = 16;
-	const size_t n_controls = 127;
+	const size_t n_controls = 128;
 
 	resolve_notes (dst, time);
 
@@ -489,7 +489,7 @@ MidiStateTracker::resolve_state (Evoral::EventSink<samplepos_t>& dst, Evoral::Ev
 			}
 		}
 
-		for (int k = 0; k < 127; ++k) {
+		for (int k = 0; k < 128; ++k) {
 			if (poly_pressure[chn][k] != 0x80) {
 				buf[0] = MIDI_CMD_NOTE_PRESSURE | chn;
 				buf[1] = k;
@@ -582,23 +582,26 @@ MidiStateTracker::resolve_diff (MidiStateTracker const & other, Evoral::EventSin
 
 		if (pressure[channel] != other.pressure[channel]) {
 			buf[0] = MIDI_CMD_CHANNEL_PRESSURE | channel;
-			buf[1] = other.pressure[channel];;
+			buf[1] = (other.pressure[channel] & 0x80) ? 0 : other.pressure[channel]; /* none seen: 0 */
 			dst.write (0, Evoral::MIDI_EVENT, 2, buf);
 		}
 
-		for (int i = 0; i < 127; ++i) {
+		for (int i = 0; i < 128; ++i) {
 			if (poly_pressure[channel][i] != other.poly_pressure[channel][i]) {
 				buf[0] = MIDI_CMD_NOTE_PRESSURE | channel;
 				buf[1] = i;
-				buf[2] = other.poly_pressure[channel][i];
+				buf[2] = (other.poly_pressure[channel][i] & 0x80) ? 0 : other.poly_pressure[channel][i];
 				dst.write (0, Evoral::MIDI_EVENT, 3, buf);
 			}
 		}
 
 		if (bender[channel] != other.bender[channel]) {
+			/* a 3-byte message (LSB, MSB); "no bend seen" (0x8000) is the centre */
+			const uint16_t b = (other.bender[channel] & 0x8000) ? 0x2000 : other.bender[channel];
 			buf[0] = MIDI_CMD_BENDER | channel;
-			buf[1] = other.bender[channel];
-			dst.write (0, Evoral::MIDI_EVENT, 2, buf);
+			buf[1] = b & 0x7f;
+			buf[2] = (b >> 7) & 0x7f;
+			dst.write (0, Evoral::MIDI_EVENT, 3, buf);
 		}
 	}
 }

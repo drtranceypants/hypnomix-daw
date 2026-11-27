@@ -149,6 +149,16 @@ last few milliseconds before it. Not covered: a capture latency longer than one 
 recorded one are not captured at all). Harness: `record_start_chord` now expects pass; the Dummy backend showed no
 capture latency in these runs, so the window was not exercised (see results).
 
+**(d) State-tracker messages** (`libs/ardour/midi_state_tracker.cc`). `flush_non_notes` wrote channel pressure
+without its channel (always channel 1); `resolve_diff` (used when a cue clip is edited while it plays) wrote pitch
+bend as a 2-byte message holding only the low byte of the 14-bit value. Bend is now 3 bytes (LSB, MSB), "no bend in
+the new state" sends the centre, and channel or poly pressure with no value in the new state sends 0 instead of the
+invalid data byte 0x80. Found by the check: the controller and poly-pressure arrays had 127 entries, so CC 127 and
+key 127 were written past them, and `resolve_diff` compared controller 127 against the next row (on channel 16,
+past the object), sending a stray CC 127 (Poly Mode On, a channel mode message) with a garbage value. They now
+have 128. Checked by `hypnomix/tests/mpe/state_tracker_check.sh` (builds a small program against the
+built libraries).
+
 ## Build plan status (engine steps)
 
 | Step | What | Status |
@@ -157,7 +167,7 @@ capture latency in these runs, so the window was not exercised (see results).
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

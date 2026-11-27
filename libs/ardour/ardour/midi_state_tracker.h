@@ -132,8 +132,8 @@ class LIBARDOUR_API MidiStateTracker : public MidiNoteTracker
 	uint8_t  program[16];
 	uint16_t bender[16];
 	uint16_t pressure[16];
-	uint16_t poly_pressure[16][127];
-	uint8_t  control[16][127];
+	uint16_t poly_pressure[16][128];
+	uint8_t  control[16][128]; /* (both were [127]: CC 127 and key 127 overran) */
 };
 
 } // namespace ARDOUR
