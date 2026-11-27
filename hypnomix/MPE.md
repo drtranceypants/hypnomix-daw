@@ -410,7 +410,7 @@ controller and the keyboard:
    finger, whether pressure returns to 0, whether it sends the configuration message (at power-on or on a mode
    change, on which port), and the latency. These fill the presets file (A4).
 3. **C3, agree the zone and range.** Set the track with `track_set_mpe` to the controller's zone, members and
-   ranges. Check by ear that an instrument which follows the configuration message (CA-72, Sfizioso Player)
+   ranges. Check by ear that an instrument which follows the configuration message
    switches into MPE from the engine's setup alone; play four fingers, record, play back, save, close and reopen,
    and listen for drift, flicks at note starts (B4(c) should have removed them on live input), stuck notes after a
    locate, and a sustain pedal held at the very start of play (the open transport-start problem). On a real
