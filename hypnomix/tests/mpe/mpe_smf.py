@@ -10,6 +10,7 @@ A spec is a dict:
   member_range    member bend range in semitones (RPN 0), default 48
   global_range    global bend range in semitones, default 2
   setup_tick      tick of the setup burst, or None for no setup
+  config_gap      ticks between the configuration message and the RPN 0s (default 0: one burst)
   end             length of the file in ticks
   marker          optional (tick, channel, cc, value): one extra controller, to see whether it survives
   notes           list of dicts:
@@ -65,6 +66,7 @@ def setup_events(spec, tick):
 
     cc(g, 121, 0)
     cc(g, 101, 0); cc(g, 100, 6); cc(g, 6, len(members))
+    tick += int(spec.get("config_gap", 0))
     for ch in [g] + members:
         rng = int(spec.get("global_range", 2) if ch == g else spec.get("member_range", 48))
         cc(ch, 101, 0); cc(ch, 100, 0); cc(ch, 6, rng); cc(ch, 38, 0)

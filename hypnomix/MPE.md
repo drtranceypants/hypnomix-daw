@@ -25,24 +25,27 @@ Damaging (each is an expected failure in the harness):
 
 - **Glide.** Bend, channel pressure and CC 74 are Linear lists by default. A held note with one initial bend and
   the reset after its note-off plays back as a ramp: 2 bend points became about 170 events. Linear lists also
-  emit a value at the region start.
-- **Setup order.** Same-tick controllers come out sorted by controller number (CC 6 and 38 before CC 100 and 101),
-  both on playback and in the file the engine writes back on save, so the configuration message and RPN 0 arrive
-  in the wrong order.
+  emit a value at the region start. A Linear controller list (every CC but 74 in the harness) with two points
+  emits an extrapolated value at the region start too, e.g. a stray CC 6 (data entry) before the setup: A2 should
+  write Discrete for every controller, not only bend, pressure and CC 74 (found with `setup_spaced`).
+- **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
+  CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
+  and RPN 0 arrived in the wrong order. They now keep the order they were written in.
 - **Collapsed setup (new finding).** A controller keeps one value per tick per channel. The global channel's
   configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick share CC 100, 101
   and 6, so the configuration message is lost: only the RPN 0 values survive. A clip cannot carry its own MPE
   setup in one burst; the engine has to send it (B3).
-- **Tick-0 loss in the rewritten file.** Controllers at exactly tick 0 still play the first time, but the file the
-  engine writes back on save loses them (68 of 75 events gone in the harness), so the next load plays the clip
-  without its setup.
-- **Dense playback with Linear lists.** A dense 16-channel stream stops arriving part way: hundreds of written
-  events are missing, a whole note can be lost, the other note-offs arrive only at stop, and with Linear lists a
-  note-on can come before its own initial bend. With Discrete lists the same stream plays whole.
-- **Record start.** Events within the capture-latency window of the record start are skipped by design
-  (`disk_writer.cc`, the `_first_recordable_sample` check). On the Dummy backend the measured capture offset is
-  usually 0 (the window is then empty and nothing is lost); it was 22 ticks (about 5.7 ms) in some runs, which is
-  when a chord at the very start loses its initial values.
+- **Tick-0 loss in the rewritten file (fixed by B4(b)).** Controllers at exactly tick 0 played the first time, but
+  the file the engine writes back on save lost them (68 of 75 events gone in the harness), and so did a second
+  play from the region start.
+- **Dense takes cut short (fixed by B4(e)).** A dense 16-channel stream stopped arriving part way: hundreds of
+  events missing, a whole note lost, the other note-offs only at stop. It was the recorder, not playback: its MIDI
+  ring holds about 2500 events and was written out only every write chunk (about 3 s). Linear lists made it
+  likely (they play about 6500 events for 2368 written); Discrete lists only fitted under the limit.
+- **Record start (policy changed by B4(b)).** Events within the capture-latency window of the record start were
+  skipped (`disk_writer.cc`, the `_first_recordable_sample` check), so a chord at the very start could lose its
+  initial values. They are now kept at the take's first sample (see below). On the Dummy backend the measured
+  capture offset is usually 0 (the window is then empty); it was 22 ticks (about 5.7 ms) in some runs.
 - A repeated value is not an event: the engine keeps one point per value change, so a curve that repeats a value
   plays it once. Harmless for MPE; the harness writes curves without repeats.
 
@@ -78,10 +81,16 @@ For each scenario it:
    rewrote on save.
 
 Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lost`, `missing`, `extra`, and from
-the rewritten file `file_order`, `file_tick0_lost`.
+the rewritten file `file_order`, `file_tick0_lost`, `file_collapsed` (a tick-0 controller's second value at
+one tick, told apart from a lost one).
+
+Since B4(b) the diff expects an event due in the record-start window before the take's first event at that
+first event (where the engine now keeps it), and measures the capture offset from note-ons and note-offs, leaving
+out notes kept at the take start.
 
 Each scenario has an expected verdict. A known defect is an expected failure (XFAIL): the scenario must fail and
-its failure must include the named tags. When a fix lands the scenario passes, the harness reports XPASS (a
+its failure must include the named tags and none of its `absent` tags (defects a landed step fixed: they
+must not come back). When a fix lands the scenario passes, the harness reports XPASS (a
 mismatch, non-zero exit) naming the step, and the fix's commit flips `expect` to `pass`. Exit status 0 means
 every scenario matched its expectation.
 
@@ -90,14 +99,83 @@ every scenario matched its expectation.
 | clean_chord | 4-note chord, 10 points of each curve per note, Discrete | pass | (control) |
 | glide | one held note, one initial bend, reset after; Linear | XFAIL glide | A2 for this file, B3 for new takes |
 | glide_discrete | the same with Discrete | pass | (control for A2) |
-| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL order, collapsed, file_order | B4(a) for order; collapsed needs B3 |
-| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL file_tick0_lost | B4(b) |
-| dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL truncated | B4(e); A2 avoids it |
+| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs B3 |
+| setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
+| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
+| dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL glide (truncated absent) | A2 / B3 |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
-| record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | XFAIL start_lost in a take with capture latency, else pass | B4(b) record-start policy |
+| dense16_long | 16 channels, 150 points per curve, about 7300 events in 2 s; Discrete | pass | B4(e) |
+| record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | pass | B4(b) record-start window |
 
-`record_start_chord` depends on timing: a take with no capture latency has an empty window and passes. If no
-take shows latency, the defect was not exercised in that run: the summary line says how many takes had it.
+`record_start_chord` depends on timing: a take with no capture latency has an empty window and passes either
+way. The summary line says how many takes had latency; if none did, the window policy was not exercised in that
+run (it could not be forced on the Dummy backend).
+
+## B4: keeping MPE data in order (branch `mpe-order`)
+
+Small engine fixes, each its own commit, each worth sending upstream (none is MPE-specific). Verified with the
+loopback harness on the Dummy backend; (c), the live-input sorter, waits for B1's CoreMIDI order test.
+
+**(a) Same-tick controllers keep their order** (`libs/evoral/Sequence.{h,cc}`). The model keeps each controller in
+its own list, and the iterator merged the lists by time only, so same-time controllers came out in `Parameter`
+order (type, channel, number): CC 6 and 38 before CC 100 and 101, every channel's RPN before the global
+channel's reset. `Sequence` now remembers, for each time at which more than one controller was appended, the order
+they were (last) appended in, and the iterator breaks ties by it. It applies to playback (the playlist render)
+and to every rewrite of the file (save, `write_to`, `write_section_to`). Only times with a tie are stored; a
+controller repeated at one time counts where it was last (its list keeps that value). Edits that move points
+keep working: a time with no recorded tie falls back to the old order. `Sequence::shift` (the model's
+`ShiftCommand`, used when a trim drag inserts silence at a region's start, and its undo) moves the recorded ties
+with the controllers; without that a shifted clip lost its order again (found by the independent check). Harness: `setup_order` no longer shows
+`order` or `file_order`; the new `setup_spaced` (configuration message one tick before the RPN 0s, so nothing
+collapses) passes whole.
+
+**(b) Tick 0 kept in a rewrite** (`libs/evoral/ControlList.cc`). Cause: the control list's search cache. A
+search that returns the point at time T steps the cache past it and sets `left = T`; the cache is only re-searched
+when `left > start`. So an *inclusive* search starting at exactly T (a new iterator at the start of the list)
+skipped the point at T. Playing the clip left every list's cache at its tick-0 point, and the save's iterator
+(from tick 0, inclusive) then lost those points: 68 of 75 in the harness (and a second play from the region start
+lost them too). An inclusive search at `left == start` now re-searches; a non-inclusive search steps past a point
+at exactly `start` instead of reporting the list as ended (which a cache re-searched by another reader did).
+Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); only the collapsed
+configuration message is left (`file_collapsed`, B3).
+
+**(b) Record-start window** (`libs/ardour/disk_writer.{h,cc}`). Before, an event whose (latency-compensated) time
+fell before the take's first recordable sample was skipped. The choice: keep a bounded pre-roll rather than
+special-case "setup" events. In the first recorded cycle, events up to one cycle plus the capture latency before
+the first sample are kept and moved to that first sample, in arrival order, if the take starts with them:
+controllers, pitch bend, channel and poly pressure, program changes and SysEx (an MPE configuration message, RPN
+0, a note's initial bend, slide and pressure, sent just before its note-on), and notes struck in the window, with
+their note-offs when those also fall in the window. A note-off whose note-on was before the window is still
+dropped. Why: the MPE values are only meaningful with their note, and a chord played on the record start
+(latency-compensated to just before it) should be in the take, not half in it; a note struck there sounds at the
+take start, which is what the player meant. The window is bounded, so a punch-in only gains what was played in the
+last few milliseconds before it. Not covered: a capture latency longer than one cycle (the cycles before the first
+recorded one are not captured at all). Harness: `record_start_chord` now expects pass; the Dummy backend showed no
+capture latency in these runs, so the window was not exercised (see results).
+
+**(d) State-tracker messages** (`libs/ardour/midi_state_tracker.cc`). `flush_non_notes` wrote channel pressure
+without its channel (always channel 1); `resolve_diff` (used when a cue clip is edited while it plays) wrote pitch
+bend as a 2-byte message holding only the low byte of the 14-bit value. Bend is now 3 bytes (LSB, MSB), "no bend in
+the new state" sends the centre, and channel or poly pressure with no value in the new state sends 0 instead of the
+invalid data byte 0x80. Found by the check: the controller and poly-pressure arrays had 127 entries, so CC 127 and
+key 127 were written past them, and `resolve_diff` compared controller 127 against the next row (on channel 16,
+past the object), sending a stray CC 127 (Poly Mode On, a channel mode message) with a garbage value. They now
+have 128. Checked by `hypnomix/tests/mpe/state_tracker_check.sh` (builds a small program against the
+built libraries).
+
+**(e) Dense takes recorded whole** (`libs/ardour/disk_writer.cc`). Not the control-list pointer the plan
+suspected: `rt_safe_earliest_event_linear_unlocked` does dereference the search cache before its end check, but it
+only reads a value it then ignores, and an offline run of the model's iterator over the `dense16` file (Linear,
+6528 events) delivered everything, all 16 note-offs included. The loss was in the recorder: a MIDI track's capture
+ring is `midi-track-buffer-seconds` (1 s) times the rate in bytes, about 2500 three-byte events at 48 kHz, and
+`DiskWriter::do_flush` wrote MIDI only once a whole write chunk was pending (131072 samples, about 2.7 s, with the
+default buffering). `run()` already asked for the butler when the ring was half full, but `do_flush` then did
+nothing, so a denser take overflowed and `run()` silently dropped what did not fit: events missing in stretches,
+then the note-offs came only from the stuck-note resolution at stop. `do_flush` now writes everything pending once
+the ring is half full. A real MPE take (several voices of continuous bend, pressure and slide) easily passes 1000
+events a second, so this mattered for every long expressive take, Discrete lists or not. Harness: `dense16` no
+longer shows `truncated` (it still glides: A2 / B3), and the new `dense16_long` (about 7300 events in 2 s,
+Discrete) passes; on the engine before the fix it lost 2924 events and all 16 note-offs.
 
 ## Build plan status (engine steps)
 
@@ -107,7 +185,7 @@ take shows latency, the defect was not exercised in that run: the summary line s
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | not started |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b), (d), (e) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.

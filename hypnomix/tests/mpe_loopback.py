@@ -11,7 +11,8 @@ engine, on the silent Dummy backend), record Rec from sample 0, and compare the 
 and kind, allowing for the constant capture latency (hypnomix/tests/mpe/mpe_diff.py).
 
 Each scenario has an expected verdict on the engine as it is today. Known defects are EXPECTED FAILURES (xfail):
-the scenario must fail and its failure must include the named defect tag. When a later plan step fixes a defect,
+the scenario must fail and its failure must include the named defect tag, and none of its "absent" tags (defects a
+landed step fixed, named in "fixed_by"). When a later plan step fixes a defect,
 the scenario passes, the harness reports XPASS for it (a mismatch, exit status non-zero) and names the step: flip
 its "expect" to "pass" in SCENARIOS in the same commit as the fix.
 
@@ -41,6 +42,16 @@ def note(ch, key, on, off, bend=0.0, steps=0, every=90, bend_step=0.05, **kw):
         n["slide_curve"] = [(t, min(127, 40 + ch + k)) for k, t in enumerate(pts, 1)]
     n.update(kw)
     return n
+
+
+def dense_note(ch, key, on, steps, every):
+    """A note with STEPS points of bend / pressure / slide every EVERY ticks, every value new (they cycle)."""
+    off = on + (steps + 1) * every
+    pts = [on + k * every for k in range(1, steps + 1)]
+    return {"ch": ch, "key": key, "vel": 90 + ch, "on": on, "off": off, "bend": 0.0, "slide": 40, "pressure": 0,
+            "bend_curve": [(t, 0.01 * k) for k, t in enumerate(pts, 1)],
+            "pressure_curve": [(t, 1 + k % 120) for k, t in enumerate(pts, 1)],
+            "slide_curve": [(t, 41 + k % 80) for k, t in enumerate(pts, 1)]}
 
 
 CHORD = [(2, 60, -1.0), (3, 64, 0.5), (4, 67, 0.0), (5, 72, 0.25)]
@@ -84,12 +95,23 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": PPQ // 8, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["order", "collapsed", "file_order"],
-        "flips": "B4(a) (break same-tick controller ties by original order) for order and file_order; collapsed "
-                 "(the global channel's configuration message overwritten by its RPN 0 at the same tick) needs "
-                 "B3 (the engine sends the setup itself) or a model that keeps same-tick values",
-        "why": "same-tick controllers come out sorted by controller number (CC 6, 38 before CC 100, 101) on "
-                "playback and in the rewritten file, and a controller's two values at one tick keep only one",
+        "expect": "xfail", "defects": ["collapsed"], "absent": ["order", "file_order"],
+        "fixed_by": "B4(a) (same-tick controllers keep the order they were written in)",
+        "flips": "collapsed (the global channel's configuration message overwritten by its RPN 0 at the same "
+                 "tick) needs B3 (the engine sends the setup itself) or a model that keeps same-tick values",
+        "why": "a controller's two values at one tick keep only one (the order was fixed by B4(a))",
+    },
+    {
+        "name": "setup_spaced",
+        "what": "the setup burst at tick 240 with the configuration message one tick before the RPN 0s, then one "
+                "note; Discrete lists for every controller (a Linear CC 6 list with two points emits an "
+                "extrapolated value at the region start)",
+        "spec": {"zone": "lower", "members": 15, "setup_tick": PPQ // 8, "config_gap": 1, "end": 2 * BAR,
+                 "notes": [note(2, 60, PPQ, 2 * PPQ)]},
+        "region_at": BAR, "discrete": "all",
+        "expect": "pass", "fixed_by": "B4(a) (same-tick controllers keep the order they were written in)",
+        "why": "with no controller written twice at one tick, the whole setup (reset, configuration message, "
+               "RPN 0 on every channel) plays and is saved in specification order",
     },
     {
         "name": "setup_tick0",
@@ -98,10 +120,12 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": 0, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["file_tick0_lost"],
-        "flips": "B4(b) (find why a controller at exactly tick 0 is lost when the engine rewrites the file)",
-        "why": "the first play still carries tick-0 controllers, but the file the engine writes back on save "
-                "loses them, so the next load plays the clip without its setup",
+        "expect": "xfail", "defects": ["collapsed", "file_collapsed"],
+        "absent": ["file_tick0_lost", "tick0_lost", "order", "file_order"],
+        "fixed_by": "B4(b) (an inclusive search of a control list sees its point at the start again) and B4(a)",
+        "flips": "collapsed needs B3 (as in setup_order)",
+        "why": "tick-0 controllers now play and are saved; only the global channel's collapsed configuration "
+                "message is left",
     },
     {
         "name": "dense16",
@@ -111,11 +135,11 @@ SCENARIOS = [
                  "notes": [note(c, 48 + 2 * c, PPQ // 2 + 20 * c, PPQ // 2 + 20 * c + 2 * PPQ, 0.0, steps=48,
                                 every=80, bend_step=0.02) for c in range(1, 17)]},
         "region_at": BAR, "discrete": False,
-        "expect": "xfail", "defects": ["truncated"],
-        "flips": "B4(e) (the cause of the truncation with Linear lists); A2's Discrete lists avoid it "
-                 "(see dense16_discrete)",
-        "why": "with Linear lists playback stops delivering after about 870 controller events; note-offs only "
-                "at stop",
+        "expect": "xfail", "defects": ["glide"], "absent": ["truncated"],
+        "fixed_by": "B4(e) (the recorder writes its MIDI ring out once it is half full)",
+        "flips": "A2 (Discrete lists) for this file; B3 for new takes",
+        "why": "Linear lists still glide (about 6500 events played for 2368 written), but the whole stream is "
+                "recorded now, note-offs on time",
     },
     {
         "name": "dense16_discrete",
@@ -128,17 +152,29 @@ SCENARIOS = [
         "why": "control for A2: Discrete lists play a dense clip whole",
     },
     {
+        "name": "dense16_long",
+        "what": "notes on all 16 channels for four beats, 150 points each of bend, pressure and slide (about 7400 "
+                "events, three times what the recorder's MIDI ring holds); Discrete lists",
+        "spec": {"zone": "lower", "members": 15, "setup_tick": None, "end": 3 * BAR,
+                 "notes": [dense_note(c, 48 + 2 * c, PPQ // 2 + 10 * c, 150, 48) for c in range(1, 17)]},
+        "region_at": BAR, "discrete": True,
+        "expect": "pass", "fixed_by": "B4(e) (the recorder writes its MIDI ring out once it is half full)",
+        "why": "the recorder's ring holds about 2500 events and was written out only every write chunk (about "
+               "3 s): a denser take lost everything that did not fit, and its note-offs came only at stop",
+    },
+    {
         "name": "record_start_chord",
         "what": "a 4-note chord with its initial values at tick 5, the region at the very start of the timeline, "
                 "recorded from sample 0; Discrete lists",
         "spec": {"zone": "lower", "members": 15, "setup_tick": None, "end": BAR,
                  "notes": [note(c, k, 5, PPQ, b) for c, k, b in CHORD]},
         "region_at": 0, "discrete": True, "repeat": 4,
-        "expect": "xfail_if_latency", "defects": ["start_lost"],
-        "flips": "B4(b) (record-start policy: do not skip the first capture-latency window, or a pre-roll)",
-        "why": "events within the capture latency of the record start are skipped by design "
-                "(disk_writer.cc); with no capture latency the window is empty, so this is expected to fail only "
-                "when the measured offset shows latency (the research runs saw about 5.7 ms)",
+        "expect": "pass", "fixed_by": "B4(b) (record-start window: what the take starts with is kept at its "
+                                      "first sample)",
+        "why": "events in the record-start window (the first recorded cycle plus the capture latency) used to be "
+                "skipped; the engine now keeps controllers, bend, pressure, program, SysEx and notes struck there "
+                "(with their note-offs) at the take's first sample. A take with no capture latency has an empty "
+                "window, so the summary says how many takes exercised it",
     },
 ]
 
@@ -179,11 +215,15 @@ def judge(sc, res):
                               "defect cannot show on this backend)" % early)
             return (False, "FAIL (no capture latency, so expected to pass)")
     if expect == "pass":
-        return (res["ok"], "PASS" if res["ok"] else "FAIL (expected to pass)")
+        return (res["ok"], "PASS" if res["ok"] else "FAIL (expected to pass%s)"
+                % ("; fixed by " + sc["fixed_by"] if sc.get("fixed_by") else ""))
     want = sc["defects"]
     if res["ok"]:
         return (False, "XPASS (expected %s; fixed by %s: flip expect to pass)" % (",".join(want), sc["flips"]))
     gone = [d for d in want if d not in res["tags"]]
+    back = [d for d in sc.get("absent", []) if d in res["tags"]]
+    if back:
+        return (False, "FAIL with %s, which %s fixed" % (",".join(back), sc.get("fixed_by", "an earlier step")))
     if not gone:
         return (True, "XFAIL %s" % ",".join(want))
     return (False, "FAIL, but %s no longer shows (got %s): a partial fix? update the expected defects"

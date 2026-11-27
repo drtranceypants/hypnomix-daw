@@ -119,7 +119,8 @@ INTERP_KINDS = ("midi-pitch-bender", "midi-channel-pressure")
 def prepare(base, dest, mid_path, length_ticks, region_at_ticks=0, discrete=False):
     """Copy the base session to DEST and put MID_PATH on Src as one region at REGION_AT_TICKS (beats, PPQ 1920),
     LENGTH_TICKS long, with Src's MIDI output connected to Rec's input. DISCRETE: write Discrete interpolation for
-    bend, channel pressure and CC 74 on all 16 channels of the source (what plan step A2 will do)."""
+    bend, channel pressure and CC 74 on all 16 channels of the source (what plan step A2 will do); "all": for every
+    controller too (Linear controller lists emit an extrapolated value at the region start)."""
     if os.path.basename(dest) != NAME:
         raise EngineError("the session folder must be called " + NAME)
     if os.path.exists(dest):
@@ -141,7 +142,9 @@ def prepare(base, dest, mid_path, length_ticks, region_at_ticks=0, discrete=Fals
     if discrete:
         styles = "".join(f'<InterpolationStyle parameter="{k}-{c}" style="Discrete"/>'
                          for c in range(16) for k in INTERP_KINDS)
-        styles += "".join(f'<InterpolationStyle parameter="midicc-{c}-74" style="Discrete"/>' for c in range(16))
+        ccs = range(128) if discrete == "all" else (74,)
+        styles += "".join(f'<InterpolationStyle parameter="midicc-{c}-{n}" style="Discrete"/>'
+                          for c in range(16) for n in ccs)
     src_xml = (f'<Source name="{fn}" take_id="" type="midi" flags="Writable,CanRename" id="{SRC_ID}" origin=""'
                + (f'>{styles}</Source>' if styles else '/>'))
     if "<Sources/>" in x:

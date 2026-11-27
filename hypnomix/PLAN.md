@@ -184,6 +184,26 @@ the same updater and the same virus-scanned release process. The full download c
     takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
   - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
     (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.
+- MPE ordering fixes (branch `mpe-order`, plan step B4; upstreamable, see `hypnomix/MPE.md`; (c), the
+  same-timestamp sorter on live input, waits for the CoreMIDI order test):
+  - Fixed: same-time controllers came out of the model in `Parameter` order (type, channel, number), on playback
+    and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed.
+    `Evoral::Sequence` remembers the order controllers were appended at one time and the iterator breaks ties by
+    it (`setup_order`, `setup_spaced`).
+  - Fixed: controllers at exactly tick 0 were lost when the model was written back (save) after a play, and on a
+    second play from the region start: `ControlList`'s search cache had stepped past the point at `left == start`
+    and an inclusive search did not re-search (`setup_tick0`).
+  - Changed: MIDI events in the record-start window (the first recorded cycle plus the capture latency) were
+    skipped; channel state, SysEx and notes struck there (with their note-offs) are now kept at the take's first
+    sample. Not exercised on the Dummy backend (no capture latency); a latency longer than one cycle is not
+    covered.
+  - Fixed: `MidiStateTracker::flush_non_notes` wrote channel pressure on channel 1 only; `resolve_diff` (cue clip
+    edited while playing) wrote pitch bend as 2 bytes with only the low byte, and 0x80 data bytes for pressure
+    the new state has not seen; its controller and poly-pressure arrays had 127 entries, so CC 127 and key 127
+    overran them and `resolve_diff` sent a stray CC 127 (`hypnomix/tests/mpe/state_tracker_check.sh`).
+  - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
+    every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
+    (`dense16`, `dense16_long`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
