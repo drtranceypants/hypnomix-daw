@@ -168,6 +168,12 @@ class LuaMeters(unittest.TestCase):
 
     def test_chain_built_in_order_before_main(self):
         order = [c.split(" ", 1)[1] for c in self.C if c.startswith("master[")]
+        # Warmth (Hypnomix Saturator, added switched off) sits after the glue when this build has it
+        warm = "Hypnomix Saturator" in order
+        if warm:
+            k = order.index("Hypnomix Saturator")
+            self.assertEqual(order[k - 1], "ACE Compressor (stereo)", order)
+            order = order[:k] + order[k + 1:]
         names = ["ACE High/Low Pass Filter", "ACE EQ", "ACE Compressor (stereo)", "Width",
                  "ACE Amplifier", "Limiter", "Hypnomix Main", "Fader"]
         # Width and Limiter are the Hypnomix LV2 devices when this build has them (libs/plugins/hx-*.lv2),
@@ -180,13 +186,16 @@ class LuaMeters(unittest.TestCase):
             self.assertIn(g, alt.get(n, {n}), order)
         if os.environ.get("HM_LUA") == "build":
             self.assertEqual((got[3], got[5]), ("Hypnomix Utility", "Hypnomix Limiter"), order)
+            self.assertTrue(warm, "this build has Hypnomix Saturator: the Warmth stage")
+            self.assertIn("inactive Hypnomix Saturator", self.C)            # added switched off, as in Live
+            self.assertEqual([c for c in self.C if c.startswith("older")], [])  # Range and Auto release were set
         self.assertEqual([c for c in self.C if c.startswith("missed")], [])
 
     def test_chain_rebuild_replaces_and_respects_no(self):
         order = [c.split(" ", 1)[1] for c in self.C if c.startswith("rebuilt[")]
         self.assertEqual(order.count("ACE Amplifier"), 1, order)
         self.assertEqual(order[-2:], ["Hypnomix Main", "Fader"], order)
-        self.assertEqual(len(order), 8, order)
+        self.assertEqual(len(order), 9 if "Hypnomix Saturator" in order else 8, order)
         self.assertIn("kept true", self.C)
 
     def test_match_target_lands_on_target(self):

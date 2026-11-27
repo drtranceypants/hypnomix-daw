@@ -77,6 +77,28 @@ typedef enum {
 	ACOMP_A4,
 } PortIndex;
 
+/* Hypnomix: Range, Auto release and Mix, appended after the audio ports so sessions saved before keep every
+ * port index (mono: 14-16, stereo: 16-18). Their defaults (Range off, Auto release off, Mix 100 %) run the
+ * original code path, so those sessions sound bit for bit the same. */
+typedef enum {
+	ACOMP_X_RANGE = 0,
+	ACOMP_X_AUTOREL,
+	ACOMP_X_MIX,
+	ACOMP_X_COUNT
+} ExtraPort;
+
+#define ACOMP_MONO_EXTRA   14
+#define ACOMP_STEREO_EXTRA 16
+
+#define RANGE_OFF_DB 60.f        /* Range at its maximum: no limit on the gain reduction */
+/* Auto release (program dependent, the classic dual-envelope design): a fast envelope (the Attack setting,
+ * 50 ms release) and a slow one (350 ms attack, 1 s release); the gain reduction is the larger of the two.
+ * A short peak only reaches the fast one and recovers quickly; reduction held for a while builds the slow one
+ * and lets go slowly, so a dense passage does not pump. */
+#define AUTO_FAST_RELEASE_MS 50.f
+#define AUTO_SLOW_ATTACK_MS 350.f
+#define AUTO_SLOW_RELEASE_MS 1000.f
+
 typedef struct {
 	float* attack;
 	float* release;
@@ -97,7 +119,16 @@ typedef struct {
 	float* output0;
 	float* output1;
 
+	float* extra[ACOMP_X_COUNT];
+
 	uint32_t n_channels;
+
+	/* Auto release state, and the smoothed Mix (0..1) */
+	bool  auto_was_on;
+	float gr_fast;
+	float gr_slow;
+	float v_mix;
+	bool  mix_initialized;
 
 	float srate;
 
@@ -125,6 +156,7 @@ typedef struct {
 
 	float v_peakdb;
 	uint32_t peakdb_samples;
+	float v_range;
 #endif
 } AComp;
 
@@ -155,9 +187,11 @@ instantiate(const LV2_Descriptor* descriptor,
 
 	acomp->srate = rate;
 	acomp->makeup_gain = 1.f;
+	acomp->v_mix = 1.f;
 #ifdef LV2_EXTENDED
 	acomp->need_expose = true;
 	acomp->v_lvl_out = -70.f;
+	acomp->v_range = RANGE_OFF_DB;
 #endif
 
 	return (LV2_Handle)acomp;
@@ -228,6 +262,9 @@ connect_mono(LV2_Handle instance,
 			acomp->output0 = (float*)data;
 			break;
 	default:
+		if (port >= ACOMP_MONO_EXTRA && port < ACOMP_MONO_EXTRA + ACOMP_X_COUNT) {
+			acomp->extra[port - ACOMP_MONO_EXTRA] = (float*)data;
+		}
 		break;
 	}
 }
@@ -257,6 +294,9 @@ connect_stereo(LV2_Handle instance,
 			acomp->output1 = (float*)data;
 			break;
 	default:
+		if (port >= ACOMP_STEREO_EXTRA && port < ACOMP_STEREO_EXTRA + ACOMP_X_COUNT) {
+			acomp->extra[port - ACOMP_STEREO_EXTRA] = (float*)data;
+		}
 		break;
 	}
 }
@@ -293,6 +333,9 @@ activate(LV2_Handle instance)
 	acomp->v_peakdb = -160.f;
 	acomp->peakdb_samples = 0;
 #endif
+	acomp->auto_was_on = false;
+	acomp->gr_fast = 0.f;
+	acomp->gr_slow = 0.f;
 }
 
 static void
@@ -331,6 +374,28 @@ run(LV2_Handle instance, uint32_t n_samples)
 
 	const float tau = (1.f - expf (-2.f * M_PI * 25.f / acomp->srate));
 
+	/* Range (max gain reduction), Auto release and Mix; a host that does not connect them gets the defaults */
+	const float range = acomp->extra[ACOMP_X_RANGE] ? *acomp->extra[ACOMP_X_RANGE] : RANGE_OFF_DB;
+	const bool  use_range = range < RANGE_OFF_DB;
+	const float range_db = range > 0.f ? range : 0.f;
+	const bool  autorel = acomp->extra[ACOMP_X_AUTOREL] ? *acomp->extra[ACOMP_X_AUTOREL] > 0.f : false;
+	float mix_target = acomp->extra[ACOMP_X_MIX] ? *acomp->extra[ACOMP_X_MIX] * 0.01f : 1.f;
+	mix_target = mix_target < 0.f ? 0.f : (mix_target > 1.f ? 1.f : mix_target);
+	float v_mix = acomp->mix_initialized ? acomp->v_mix : mix_target;
+	acomp->mix_initialized = true;
+
+	const float fast_rel_coeff = expf (-1000.f / (AUTO_FAST_RELEASE_MS * srate));
+	const float slow_att_coeff = expf (-1000.f / (AUTO_SLOW_ATTACK_MS * srate));
+	const float slow_rel_coeff = expf (-1000.f / (AUTO_SLOW_RELEASE_MS * srate));
+	float gr_fast = acomp->gr_fast;
+	float gr_slow = acomp->gr_slow;
+	if (autorel && !acomp->auto_was_on) {
+		/* switched on: carry on from the reduction in use now */
+		gr_fast = old_gainr;
+		gr_slow = 0.f;
+	}
+	acomp->auto_was_on = autorel;
+
 	if (*acomp->enable <= 0) {
 		ratio = 1.f;
 		thresdb = 0.f;
@@ -364,6 +429,14 @@ run(LV2_Handle instance, uint32_t n_samples)
 		acomp->v_makeup = makeup;
 		acomp->need_expose = true;
 	}
+
+	{
+		const float vr = use_range ? range_db : RANGE_OFF_DB;
+		if (acomp->v_range != vr) {
+			acomp->v_range = vr;
+			acomp->need_expose = true;
+		}
+	}
 #endif
 
 	float in_peak_db = -160.f;
@@ -395,7 +468,25 @@ run(LV2_Handle instance, uint32_t n_samples)
 
 		current_gainr = Lxg - Lyg;
 
-		if (current_gainr < old_gainr) {
+		if (use_range && current_gainr > range_db) {
+			current_gainr = range_db;
+		}
+
+		if (autorel) {
+			if (current_gainr > gr_fast) {
+				gr_fast = attack_coeff*gr_fast + (1.f-attack_coeff)*current_gainr;
+			} else {
+				gr_fast = fast_rel_coeff*gr_fast + (1.f-fast_rel_coeff)*current_gainr;
+			}
+			if (current_gainr > gr_slow) {
+				gr_slow = slow_att_coeff*gr_slow + (1.f-slow_att_coeff)*current_gainr;
+			} else {
+				gr_slow = slow_rel_coeff*gr_slow + (1.f-slow_rel_coeff)*current_gainr;
+			}
+			gr_fast = sanitize_denormal(gr_fast);
+			gr_slow = sanitize_denormal(gr_slow);
+			current_gainr = fmaxf(gr_fast, gr_slow);
+		} else if (current_gainr < old_gainr) {
 			current_gainr = release_coeff*old_gainr + (1.f-release_coeff)*current_gainr;
 		} else if (current_gainr > old_gainr) {
 			current_gainr = attack_coeff*old_gainr + (1.f-attack_coeff)*current_gainr;
@@ -414,8 +505,22 @@ run(LV2_Handle instance, uint32_t n_samples)
 
 		makeup_gain += tau * (makeup_target - makeup_gain);
 
+		if (v_mix != mix_target) {
+			v_mix += tau * (mix_target - v_mix);
+			if (fabsf (v_mix - mix_target) < 1e-5f) {
+				v_mix = mix_target;
+			}
+		}
+
 		for (uint32_t c=0; c<n_channels; ++c) {
-			float out = outs[c][i] * Lgain * makeup_gain;
+			float out;
+			if (v_mix >= 1.f) {
+				out = outs[c][i] * Lgain * makeup_gain;
+			} else {
+				/* dry/wet: the compressed signal (with makeup) mixed with the input, in phase (no latency) */
+				const float dry = outs[c][i];
+				out = dry + v_mix * (dry * Lgain * makeup_gain - dry);
+			}
 			outs[c][i] = out;
 			out = fabsf (out);
 			if (out > max_out) {
@@ -432,6 +537,9 @@ run(LV2_Handle instance, uint32_t n_samples)
 	*(acomp->outlevel) = (max_out < MINUS_60) ? -60.f : to_dB(max_out);
 	*(acomp->inlevel) = in_peak_db;
 	acomp->makeup_gain = makeup_gain;
+	acomp->v_mix = v_mix;
+	acomp->gr_fast = gr_fast;
+	acomp->gr_slow = gr_slow;
 
 #ifdef LV2_EXTENDED
 	acomp->v_gainr = max_gainr;
@@ -518,6 +626,10 @@ comp_curve (const AComp* self, float xg) {
 		yg = thresdb + (xg - thresdb) / ratio;
 	} else {
 		yg = xg + (1.f / ratio - 1.f ) * (xg - thresdb + width / 2.f) * (xg - thresdb + width / 2.f) / (2.f * width);
+	}
+
+	if (self->v_range < RANGE_OFF_DB && xg - yg > self->v_range) {
+		yg = xg - self->v_range;
 	}
 
 	yg += makeup;

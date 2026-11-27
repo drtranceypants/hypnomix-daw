@@ -427,6 +427,24 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.
 
+## Hypnomix devices: EQ cuts, glue controls, saturator
+
+No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,
+`plugin_get_description` and `plugin_set_parameter_by_index_value` (the `index` from the description), and
+`plugin_set_enabled` switches one on or off. See `hypnomix/DEVICES.md`.
+
+- **ACE EQ** (`lv2:urn:ardour:a-eq`): new controls `High Pass`, `High Pass Frequency`, `High Pass Slope`
+  (12, 24 or 48 dB/oct), `Low Pass`, `Low Pass Frequency`, `Low Pass Slope`; both bands start off.
+- **ACE Compressor** (`lv2:urn:ardour:a-comp`, `lv2:urn:ardour:a-comp#stereo`): `Range` (dB; 60 = off),
+  `Auto Release` (0/1), `Mix` (%, 100 = fully compressed). The sidechain controls are unchanged.
+- **Hypnomix Saturator** (`lv2:urn:hypnomix:saturator`): `Drive` (dB), `Curve` (0 Soft Sine, 1 Analog Clip,
+  2 Hard Clip), `Output` (dB), `Mix` (%), `Enable`; the output `Signal Latency` reads 48 (samples).
+
+The new EQ and compressor controls come after the original ones, so the original controls keep their parameter
+indices and sessions saved before load with the new controls at defaults that sound exactly as before.
+`hypnomix/tools/hypnomix_devices_mcp.py build` builds the mastering chain with them (Glue: Range 3 dB, Auto
+Release; Warmth: the saturator, switched off).
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
@@ -473,6 +491,9 @@ Use these with your MCP-capable assistant to get started quickly.
 - "List available EQ plugins and add one to Rose."
 - "Disable the compressor plugin on Rose."
 - "Move EQ to post-fader on Rose."
+- "Add a 24 dB/oct low cut at 30 Hz with ACE EQ on Bass."
+- "Set the glue compressor's Range to 3 dB and switch Auto Release on."
+- "Put Hypnomix Saturator on the master, Soft Sine, 3 dB of drive, 50 % mix."
 - "Set send level from Frank to Vocal verb to -12 dB."
 
 ## Marker and Arrangement Tasks

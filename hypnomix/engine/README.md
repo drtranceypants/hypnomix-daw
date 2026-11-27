@@ -62,7 +62,7 @@ The engine kit, for an app that embeds the engine: `osx_build --hypnomix` (via `
 HypnomixEngine/bin/hypnomix-engine   launcher: sets ARDOUR_DATA/CONFIG/DLL_PATH to the kit, clears ARDOUR_*_PATH
                                      and DYLD_* overrides, execs lib/hypnomix-engine (same pid)
 HypnomixEngine/lib/                  the engine and every library it loads, surfaces/ (mcp_http, websockets, ...),
-                                     panners/, backends/ (Dummy, CoreAudio), LV2/ (ACE, hx-limiter, hx-utility, specs)
+                                     panners/, backends/ (Dummy, CoreAudio), LV2/ (ACE, hx-limiter, hx-utility, hx-saturator, specs)
 HypnomixEngine/share/                system_config, export formats, templates, Lua scripts, MIDNAM files, web surfaces
 ```
 

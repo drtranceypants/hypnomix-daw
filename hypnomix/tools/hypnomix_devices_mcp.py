@@ -34,12 +34,17 @@ CHAIN = [
      {"Frequency L": 90, "Gain L": 0, "Frequency 1": 300, "Gain 1": 0, "Frequency 2": 3000, "Gain 2": 0,
       "Frequency H": 10000, "Gain H": 0, "Master Gain": 0, "Filter 3": 0, "Filter 4": 0}),
     ("Glue", "ACE Compressor (stereo)", "urn:ardour:a-comp#stereo",
-     {"Attack": "glue_attack", "Release": 150, "Knee": 2, "Ratio": 2, "Threshold": -12, "Makeup": 0}),
+     {"Attack": "glue_attack", "Release": 150, "Knee": 2, "Ratio": 2, "Threshold": -12, "Makeup": 0,
+      "Range?": 3, "Auto Release?": 1, "Mix?": 100}),
+    ("Warmth?", "Hypnomix Saturator", "urn:hypnomix:saturator", {"Drive": 0, "Curve": 0, "Output": 0, "Mix": 100}),
     ("Width", "Hypnomix Utility", "urn:hypnomix:utility", {"Bass Mono": 1, "Bass Mono Frequency": 120, "Width": 100}),
     ("Drive", "ACE Amplifier", None, {"Gain": 0}),
     ("Limiter", "Hypnomix Limiter", "urn:hypnomix:limiter",
      {"Gain": 0, "Ceiling": "ceiling", "Release": "release", "Lookahead": 1.5, "True Peak": 1}),
 ]
+# A trailing "?" marks what an older build may lack: a control (left as it is) or a stage (left out). Warmth is
+# added switched off (plugin_set_enabled false), as in the Live chain.
+OFF = {"Warmth"}
 # an older Hypnomix without the LV2 devices: the same fallbacks as the Lua action
 FALLBACK = {
     "Hypnomix Utility": [("Hypnomix Bass Mono", {"Mono below": 120})],
@@ -178,12 +183,17 @@ def cmd_build(m, a):
     # find every plug-in (or its fallback) before removing anything, so a missing one leaves the master as it was
     steps = []
     for stage, search, _uid, sets in CHAIN:
+        optional = stage.endswith("?")
+        stage = stage.rstrip("?")
         pid = plugin_id(m, search, required=False)
         for alt, alt_sets in ([] if pid else FALLBACK.get(search, [])):
             pid = plugin_id(m, alt, required=False)
             if pid:
                 search, sets = alt, alt_sets
                 break
+        if not pid and optional:
+            print(f"  {stage}: {search} is not installed, left out")
+            continue
         if not pid:
             raise SystemExit(f"{search} is not installed")
         steps.append((stage, pid, sets))
@@ -193,13 +203,17 @@ def cmd_build(m, a):
         m.call("plugin_add_by_plugin_id", id=mr["id"], pluginId=pid, position=pos)
         d = m.call("plugin_get_description", id=mr["id"], pluginIndex=pos)
         for label, v in sets.items():
+            optional = label.endswith("?")
+            label = label.rstrip("?")
             idx = param_index(d, label)
             if idx is None:
-                print(f"  {stage}: {name_of(d)} has no control {label!r}")
+                print(f"  {stage}: {name_of(d)} has no control {label!r}" + (" (an older build)" if optional else ""))
                 continue
             m.call("plugin_set_parameter_by_index_value", id=mr["id"], pluginIndex=pos, parameterIndex=idx,
                    value=float(var[v] if isinstance(v, str) else v))
-        print(f"{stage}: {name_of(d)}")
+        if stage in OFF:
+            m.call("plugin_set_enabled", id=mr["id"], pluginIndex=pos, enabled=False)
+        print(f"{stage}: {name_of(d)}" + (" (off)" if stage in OFF else ""))
 
 
 def gated(ms):
