@@ -388,6 +388,8 @@ children = [
         'libs/plugins/a-eq.lv2',
         'libs/plugins/a-reverb.lv2',
         'libs/plugins/a-fluidsynth.lv2',
+        'libs/plugins/hx-utility.lv2',
+        'libs/plugins/hx-limiter.lv2',
         #'libs/plugins/a-vapor.lv2',
         # arch independent data
         'share/export',
@@ -403,6 +405,7 @@ children = [
         # frontends
         'gtk2_ardour',
         'headless',
+        'hypnomix/engine',
         'luasession',
         'session_utils',
         # shared helper binaries (plugin-scanner, exec-wrapper)
@@ -1523,7 +1526,8 @@ const char* const ardour_config_info = "\\n\\
     def write_config_text(title, val):
         autowaf.display_msg(conf, title, val)
         config_text.write(title + ': ')
-        config_text.write(str(val).replace ('"', '\\"'))
+        # Hypnomix: the checkout's own path stays out of the program (a published build must not carry it)
+        config_text.write(str(val).replace (os.getcwd(), '/hypnomix-daw').replace ('"', '\\"'))
         config_text.write("\\n\\\n")
 
     write_config_text('Build documentation',   conf.env['DOCS'])

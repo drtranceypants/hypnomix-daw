@@ -152,3 +152,9 @@ waf3-*
 
 # misc custom files git should ignore
 /local
+
+# Hypnomix: build products
+tools/osx_packaging/*.dmg
+tools/osx_packaging/*.app/
+/tools/osx_packaging/Hypnomix/
+/tools/osx_packaging/HypnomixEngine/

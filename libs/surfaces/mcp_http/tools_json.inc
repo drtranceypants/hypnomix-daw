@@ -176,7 +176,7 @@ R"mcp(
     {
       "name": "transport_locate_sample",
       "title": "Transport Locate By Sample",
-      "description": "Move playhead to an absolute sample position.",
+      "description": "Move playhead to an absolute sample position. Answers once the playhead is there (up to 2 s; landed:false if not).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -214,7 +214,7 @@ R"mcp(
     {
       "name": "transport_locate_bbt",
       "title": "Transport Locate By Bar Beat",
-      "description": "Move playhead to an absolute musical location using {bar, beat}. beat may be fractional.",
+      "description": "Move playhead to an absolute musical location using {bar, beat}. beat may be fractional. Answers once the playhead is there (up to 2 s; landed:false if not).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -481,7 +481,7 @@ R"mcp(
     {
       "name": "transport_stop",
       "title": "Transport Stop",
-      "description": "Stop transport playback.",
+      "description": "Stop transport playback. Answers once the transport has really stopped (up to 2 s; an error if it has not), with the stopped state, so the next call (locate, cue_launch, get_state) sees it stopped.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -3625,6 +3625,2527 @@ R"mcp(
           }
         },
         "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_import_audio",
+      "title": "Import Audio",
+      "description": "Import audio files into the session (copied into the session's sound folder and sample-rate converted, like the editor's Import). Default: one new audio track per file, named after the file (or names[i]). mode \"to_track\" puts the files one after another on an existing audio track. Blocks until the copy is done. The playlist edits are one undo step; new tracks are not removed by undo.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "description": "Absolute paths of audio files (wav, aiff, flac, mp3 if supported)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new_tracks",
+              "to_track"
+            ],
+            "default": "new_tracks"
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "position_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Timeline position for the first region (default 0)"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track names for new tracks, in the order of paths"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "imported",
+          "failed"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "imported": {
+            "type": "array"
+          },
+          "failed": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_get_peaks",
+      "title": "Region Peaks",
+      "description": "Min/max peak pairs of an audio region for drawing its waveform, read from the session's peak files. Give width_px (number of pixels to fill) or samples_per_pixel. Values are linear (-1..1) with the region gain applied, without fades or envelope. Error -32002 means the peak file is still being built (just after import): retry. At most 40000 [min,max] pairs per call over all returned channels (width x channels); ask for one channel or a sub-range for more.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "width_px": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40000
+          },
+          "samples_per_pixel": {
+            "type": "number",
+            "minimum": 1
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "One channel (default: all channels)"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Offset from the region start (default 0)"
+          },
+          "length_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Default: to the region end"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "samplesPerPixel",
+          "channels"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "samplesPerPixel": {
+            "type": "number"
+          },
+          "npeaks": {
+            "type": "integer"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "integer"
+                },
+                "peaks": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "meters_get",
+      "title": "Meters",
+      "description": "Per-route meter levels at each route's meter point (post-fader by default) plus master, in dBFS (null = silence). peakDb falls off like the mixer meters; maxPeakDb holds the highest peak. rmsDb is given when the route's meter type computes RMS (K-meter / RMS+Peak); ensure_rms:true switches routes to the RMS+Peak meter type so it does. No loudness here (loudness is null): live LUFS, true peak, correlation and bands are on the meter stream (meters_stream_info). Cheap: fine to poll at 10-20 Hz.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "route_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Default: all tracks and buses"
+          },
+          "ensure_rms": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "routes",
+          "master"
+        ],
+        "properties": {
+          "sample": {
+            "type": "integer"
+          },
+          "rolling": {
+            "type": "boolean"
+          },
+          "routes": {
+            "type": "array"
+          },
+          "master": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "loudness": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_set_fades",
+      "title": "Set Region Fades",
+      "description": "Set an audio region's fade-in and/or fade-out length (samples; 0 turns the fade off) and shape. Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "fade_in_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fade_out_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ],
+            "description": "Both fades"
+          },
+          "shape_in": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ]
+          },
+          "shape_out": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ]
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_set_envelope",
+      "title": "Set Region Envelope",
+      "description": "Replace an audio region's gain envelope. points: [[t_samples, gain], ...] with t relative to the region start (0..length) and gain linear 0..2 (1 = 0 dB). An empty array resets the envelope (flat, inactive). Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "required": [
+          "region_id",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_get_warp",
+      "title": "Get Region Warp Map",
+      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, the original audio and the render it plays. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
+      "name": "region_set_warp",
+      "title": "Set Region Warp Map",
+      "description": "Warp an audio region (Live's warp markers). Anchors pin moments of the ORIGINAL audio (source_time) to session times (timeline_time); between anchors the audio is stretched with RubberBand, before the first and after the last it plays at normal speed. Always rendered from the original take (never from an earlier warp) into interchange/<session>/audiofiles/warped/. Spans played at normal speed (unmoved, or shifted by whole samples) are copied sample for sample from the original; only stretched spans are re-synthesised, joined with 4 ms crossfades. Put an unmoved anchor on each side of what you move. The region is replaced by a new region (new id, returned) with the same position, length, gain, envelope and fades. One undo step. An empty anchors list removes the map.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "anchors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One warp anchor (Live: a warp marker): the audio recorded at source_time plays at timeline_time. Give seconds, or samples with source_sample/timeline_sample.",
+              "properties": {
+                "source_time": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Seconds into the region's ORIGINAL audio file (not the render)"
+                },
+                "timeline_time": {
+                  "type": "number",
+                  "description": "Session seconds where that audio should play"
+                },
+                "source_sample": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "timeline_sample": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "region_id",
+          "anchors"
+        ]
+      }
+    },
+    {
+      "name": "region_clear_warp",
+      "title": "Clear Region Warp Map",
+      "description": "Remove an audio region's warp map: the region plays its original audio again, sample for sample (new region id, returned). One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
+      "name": "region_mute",
+      "title": "Mute Region",
+      "description": "Mute or unmute a region (muted defaults to true). Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "muted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_remove",
+      "title": "Remove Region",
+      "description": "Remove a region from its playlist (the timeline). The source audio stays in the session. Undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_set_color",
+      "title": "Set Track Color",
+      "description": "Set a track or bus colour. Not undoable (Ardour keeps colours out of the undo history).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$",
+            "description": "#rrggbb"
+          }
+        },
+        "required": [
+          "track_id",
+          "color"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_reorder",
+      "title": "Reorder Tracks",
+      "description": "Change track/bus order. Either track_id + index (0-based position among tracks and buses, master excluded) or order (route ids top to bottom; routes not listed keep their order after them). Not undoable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "track_remove",
+      "title": "Remove Track",
+      "description": "Remove a track or bus (not master/monitor). This CANNOT be undone: ask the person first, then pass confirm:true. Save a snapshot first if in doubt.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list)"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be true"
+          }
+        },
+        "required": [
+          "track_id",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_export_mix",
+      "title": "Export Mix",
+      "description": "Bounce the master bus to a WAV file (faster than realtime, freewheeling). Returns a job id at once; poll export_status {job_id} until state is done or failed. Or pass wait_ms to block up to that long. Range defaults to the session range. The finished job includes peak, true peak and integrated loudness of the bounce. Only one export runs at a time; transport is stopped while it runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute output path ending in .wav (the folder must exist; an existing file is replaced)"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "wav"
+            ],
+            "default": "wav"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ],
+            "default": 24,
+            "description": "32 = float"
+          },
+          "normalize": {
+            "type": "boolean",
+            "default": false
+          },
+          "normalize_dbfs": {
+            "type": "number",
+            "maximum": 0,
+            "minimum": -60,
+            "default": 0
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "Block up to this long for the bounce to finish"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "analysis": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "export_status",
+      "title": "Export Status",
+      "description": "State of a session_export_mix job (running/done/failed, progress 0..1, analysis when done). Without job_id, lists every job since the session was opened.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_list_snapshots",
+      "title": "List Snapshots",
+      "description": "List the session's snapshots (.ardour files in the session folder) and which one is open. Opening another snapshot from MCP is not supported: it reloads the session and this server with it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "current",
+          "snapshots"
+        ],
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "snapshots": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "playlist_list",
+      "title": "List Track Playlists",
+      "description": "List every playlist of an audio track: the one it plays (active; the comp) and the others, with which are takes (named \"<track>.take N\"), region count and extent. include_regions adds each playlist's regions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "include_regions": {
+            "type": "boolean",
+            "description": "Default false"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "activePlaylistId",
+          "playlists"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "activePlaylistId": {
+            "type": "string"
+          },
+          "playlists": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "playlist_new",
+      "title": "New Take Playlist",
+      "description": "Create a playlist for an audio track. With no name it is the next take (\"<track>.take N\"), like a new Live take lane; with name, a plain playlist of that name. copy_active starts it as a copy of what the track plays now. It does not become active unless select is true. Playlist creation is not an undo step (Ardour keeps playlists until a cleanup).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "copy_active": {
+            "type": "boolean",
+            "description": "Default false"
+          },
+          "select": {
+            "type": "boolean",
+            "description": "Make it the track's active playlist (default false)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "isTake"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "isTake": {
+            "type": "boolean"
+          },
+          "take": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "playlist_select",
+      "title": "Select Track Playlist",
+      "description": "Make one of the track's playlists the one it plays (by playlist_id, or by name). Select a take to audition it, then select the comp again; comp_range always writes to the comp. Not an undo step; refused while recording.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "From playlist_list"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "active"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "take_list",
+      "title": "List Takes",
+      "description": "The track's comp (the playlist it plays, when that is not a take) and its takes in take order, each with its regions (positions, lengths, gain, fades), like Live's take lanes. Recording passes land on the comp and also go into a new take (recordTakes, session option hx-record-takes).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "include_regions": {
+            "type": "boolean",
+            "description": "Default true"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "comp",
+          "takes"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "comp": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "takes": {
+            "type": "array"
+          },
+          "auditioning": {
+            "type": "boolean"
+          },
+          "recordTakes": {
+            "type": "boolean"
+          },
+          "sampleRate": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "comp_range",
+      "title": "Comp a Range from a Take",
+      "description": "Copy a time range from one take onto the track's comp with a crossfade at each join, as ONE undo step (session_undo restores the comp). The take plays alone from start + xfade/2 to end - xfade/2; the comp is untouched before start - xfade/2 and after end + xfade/2; each join is an xfade-long crossfade centred on start and on end. Comp regions inside the range are removed, those across a join are trimmed (a region across both joins is split). Gain, envelope and fades inside the copied take regions come along. Give the range as start_sample + end_sample, or start + end in seconds. Fixes afterwards stay clip edits on the comp regions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track route id (decimal string from tracks_list)"
+          },
+          "take": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Take number (from take_list)"
+          },
+          "take_playlist_id": {
+            "type": "string",
+            "description": "Or the take's playlist id"
+          },
+          "start_sample": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_sample": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Seconds"
+          },
+          "end": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Seconds"
+          },
+          "xfade_ms": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 500,
+            "description": "Crossfade length at each join (default 10 ms; 0 = hard cut)"
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "fast",
+              "slow",
+              "constant_power",
+              "symmetric"
+            ],
+            "description": "Crossfade shape (default linear)"
+          },
+          "comp_playlist_id": {
+            "type": "string",
+            "description": "Default: the playlist the track plays (must not be a take)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "compPlaylistId",
+          "takePlaylistId",
+          "startSample",
+          "endSample",
+          "xfadeSamples",
+          "joins",
+          "addedRegionIds"
+        ],
+        "properties": {
+          "compPlaylistId": {
+            "type": "string"
+          },
+          "takePlaylistId": {
+            "type": "string"
+          },
+          "startSample": {
+            "type": "integer"
+          },
+          "endSample": {
+            "type": "integer"
+          },
+          "xfadeSamples": {
+            "type": "integer"
+          },
+          "joins": {
+            "type": "array"
+          },
+          "addedRegionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "removedRegionIds": {
+            "type": "array"
+          },
+          "trimmedRegionIds": {
+            "type": "array"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "plugin_set_sidechain",
+      "title": "Set Plug-in Sidechain",
+      "description": "Hypnomix: feed a plug-in's sidechain (key) input from another track, or from nothing. Makes a sidechain send on the source (pre-fader by default: after its plug-ins, before its fader, like Live's \"Post FX\"), connected to the plug-in's sidechain input; adds that input if the plug-in has sidechain pins but no input yet. Any feed it had before is removed once the new one is in place. A plug-in switch labelled \"Sidechain\" (ACE Compressor, ACE Expander) is switched on with a source and off without one unless set_switch is false. Not in the undo history: call again with previousSources to put it back. Read it with plugin_get_sidechain; the gain reduction shows in plugin_get_description's output ports.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id of the track with the plug-in (tracks_list)"
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Plug-in index on that track (track_get_info plugins[].index)"
+          },
+          "source_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Route id of the track that keys it, or \"none\" / null to disconnect"
+          },
+          "tap": {
+            "type": "string",
+            "enum": [
+              "pre_fader",
+              "post_fader"
+            ],
+            "description": "Where the source is tapped (default pre_fader)"
+          },
+          "set_switch": {
+            "type": "boolean",
+            "description": "Also switch the plug-in's own Sidechain switch on/off (default true)"
+          }
+        },
+        "required": [
+          "track_id",
+          "plugin_index",
+          "source_track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "plugin_get_sidechain",
+      "title": "Get Plug-in Sidechains",
+      "description": "Hypnomix: what feeds plug-in sidechains. track_id + plugin_index: that plug-in; track_id: every plug-in on the track; nothing: every plug-in in the session that can take a key. Each entry: canSidechain, sidechainPins, hasSidechainInput, the plug-in's Sidechain switch, and sources [{trackId, name, kind send|direct, tap, sendDb}].",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "sidechains"
+        ],
+        "properties": {
+          "sidechains": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_create",
+      "title": "Create Group Track",
+      "description": "Hypnomix: a group track as Live has it: an Ardour route group plus its subgroup bus, made together. The tracks' outputs are routed to the new bus (named like the group), the bus goes to the master, and the bus sits right above its tracks, which move together under it. The bus fader is the group fader; the members' own faders, mutes and solos stay independent unless gain / mute / solo is true (shared through the route group). All tracks need the same number of output channels and must not be in another group. Not in the undo history: group_delete undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "gain": {
+            "type": "boolean",
+            "description": "members' faders move together (default false)"
+          },
+          "relative": {
+            "type": "boolean",
+            "description": "shared gain moves relatively (default true)"
+          },
+          "mute": {
+            "type": "boolean",
+            "description": "muting one mutes all (default false)"
+          },
+          "solo": {
+            "type": "boolean",
+            "description": "soloing one solos all (default false)"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$"
+          }
+        },
+        "required": [
+          "name",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_add",
+      "title": "Add Tracks to Group",
+      "description": "Hypnomix: add tracks to a group: they join the route group, their outputs go to the group bus, and they move under it. They must not be in another group, and need as many output channels as the bus has inputs. Not in the undo history: group_remove undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "group_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_remove",
+      "title": "Remove Tracks from Group",
+      "description": "Hypnomix: take tracks out of a group: they leave the route group and, when they were routed to its bus, their outputs go to the master again (members of a plain route group, or routed elsewhere, keep their routing; they keep their place). Taking the last ones out removes the group and its bus; when the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history: group_add undoes it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_delete",
+      "title": "Ungroup",
+      "description": "Hypnomix: ungroup (Live's Ungroup): every member routed to the group bus goes to the master again (others keep their routing), the group bus is removed and the route group with it. When the bus has plug-ins or sends that needs confirm:true (ask first). Not in the undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_set",
+      "title": "Set Group Properties",
+      "description": "Hypnomix: rename a group (and its bus), choose what its members share (gain, relative, mute, solo), switch the group on or off (active), fold or unfold it (folded: Ardour hides the members' lanes) and set its colour (group and bus). Only the fields given change. Not in the undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "gain": {
+            "type": "boolean"
+          },
+          "relative": {
+            "type": "boolean"
+          },
+          "mute": {
+            "type": "boolean"
+          },
+          "solo": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "folded": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#?[0-9a-fA-F]{6}$"
+          }
+        },
+        "required": [
+          "group_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "group_list",
+      "title": "List Groups",
+      "description": "Hypnomix: every route group with its subgroup bus (busId, or null for a plain route group), what it shares, folded, colour and members [{trackId, name, routedToBus}] in track order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "meters_stream_info",
+      "title": "Meter Stream",
+      "description": "Where the live meter stream is: a WebSocket on its own loopback port, ws://127.0.0.1:PORT/meters?token=TOKEN (the token is only given here; Origin must be absent or loopback). About 20 frames a second: per-route peak / RMS / momentary, short-term and integrated LUFS / estimated true peak / correlation / 8 band levels, the master's the same, the playhead sample and rolling state, and the Hypnomix Probe / Main readings. Measured off the audio thread (cpuPercent is the analysis thread's cost).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "running",
+          "url",
+          "rateHz"
+        ],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rateHz": {
+            "type": "number"
+          },
+          "blockMs": {
+            "type": "number"
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "clients": {
+            "type": "integer"
+          },
+          "routesMeasured": {
+            "type": "integer"
+          },
+          "droppedFrames": {
+            "type": "integer"
+          },
+          "cpuPercent": {
+            "type": "number"
+          },
+          "tickMs": {
+            "type": "number"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "track_bounce",
+      "title": "Bounce One Track",
+      "description": "Bounce one track or bus through its own chain (its output: after its plug-ins, fader and pan; not its sends, not the master) to a WAV, for review A/Bs. Offline, like session_export_mix, and shares its job list: poll export_status, or give wait_ms. A muted track bounces silent (the reply says muted), and so does one silenced by another track's solo (silencedBySolo). Range: start_samples/end_samples, or the session range; at most 2 hours.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "track_id",
+          "path"
+        ],
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (tracks_list)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path ending in .wav; the folder must exist"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_samples": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ]
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "Block until the bounce ends or this many ms pass"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "jobId",
+          "state",
+          "path",
+          "trackId"
+        ],
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "silencedBySolo": {
+            "type": "boolean"
+          },
+          "analysis": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "session_get_card",
+      "title": "Get Song Card",
+      "description": "The song card kept in the session file (the session's extra XML): key, tempo, notes, genre, target LUFS, ceiling dBTP, and when it was last set. card is null when the session has none.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "card"
+        ],
+        "properties": {
+          "card": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "session_set_card",
+      "title": "Set Song Card",
+      "description": "Set fields of the song card (kept in the session file when it is saved: session_save). Fields left out keep their value; a field given as null is removed; clear:true starts from an empty card. tempo is the card's note of the song's tempo, not the session tempo map.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 40,
+            "description": "e.g. \"A minor\""
+          },
+          "tempo": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 20,
+            "maximum": 999
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20000
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 80
+          },
+          "target_lufs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -40,
+            "maximum": 0
+          },
+          "ceiling_dbtp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -12,
+            "maximum": 0
+          },
+          "clear": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "card"
+        ],
+        "properties": {
+          "card": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "dirty": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "cue_list",
+      "title": "List Cue Slots",
+      "description": "Read the Session view clip grid (Ardour's cue slots, 16 per track): for each track, its filled slots (or every slot with all_slots) with the clip's name, region id, state (stopped, waiting_to_start, running, waiting_to_switch, waiting_to_stop, ...), launch style, quantization, follow actions, gain, tempo and length, which slot is playing and how far through it is; plus the transport sample. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Only this track (else every track)"
+          },
+          "all_slots": {
+            "type": "boolean",
+            "description": "List empty slots too"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "cue_set_clip",
+      "title": "Set Cue Slot Clip",
+      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot). A track with a clip in any slot stops playing its Arrangement regions (Ardour's triggerbox-overrides-disk-monitoring), and clearing the slot (clear:true) brings them back at once: put clips on a track of their own.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "region_id": {
+            "type": "string",
+            "description": "Region id: a copy of it goes into the slot"
+          },
+          "file": {
+            "type": "string",
+            "description": "Absolute path of an audio file (MIDI file for a MIDI track)"
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "true: empty the slot"
+          },
+          "show": {
+            "type": "boolean",
+            "description": "Show the track on the Cue page (default true)"
+          },
+          "launch_style": {
+            "type": "string",
+            "enum": [
+              "oneshot",
+              "retrigger",
+              "gate",
+              "toggle",
+              "repeat"
+            ],
+            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+          },
+          "quantize": {
+            "type": "string",
+            "enum": [
+              "none",
+              "8bars",
+              "4bars",
+              "2bars",
+              "bar",
+              "half",
+              "beat",
+              "eighth",
+              "sixteenth"
+            ],
+            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+          },
+          "follow_action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "What happens after the clip has played follow_count times: again = loop (the default), next/prev = the next/previous filled slot on this track, stop, jump = one of jump_targets"
+          },
+          "jump_targets": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "description": "Slots a 'jump' follow action picks from"
+          },
+          "follow_action2": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "The other follow action, taken with follow_probability percent chance"
+          },
+          "jump_targets2": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            }
+          },
+          "follow_probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percent chance of follow_action2 instead of follow_action"
+          },
+          "follow_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "description": "Plays before the follow action"
+          },
+          "follow_length_bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024,
+            "description": "Take the follow action after this many bars instead of the clip's own length; 0 = the clip's length"
+          },
+          "gain_db": {
+            "type": "number",
+            "minimum": -60,
+            "maximum": 12,
+            "description": "The clip's own gain"
+          },
+          "stretchable": {
+            "type": "boolean",
+            "description": "Stretch the clip to the session tempo (from its own tempo)"
+          },
+          "tempo": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 400,
+            "description": "The clip's own BPM (what it was played at); with stretchable it plays at the session tempo"
+          },
+          "beats": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 4096,
+            "description": "The clip's length in beats (sets its tempo from its length: a 2-bar loop in 4/4 is 8)"
+          },
+          "cue_isolated": {
+            "type": "boolean",
+            "description": "Ignore scene launches"
+          },
+          "name": {
+            "type": "string",
+            "description": "The clip's name"
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_set_props",
+      "title": "Set Cue Slot Settings",
+      "description": "Change a cue slot's settings: launch style, quantization, follow actions (loop, next, stop, jump), follow count and length, gain, its own tempo or length in beats (with stretchable it then plays at the session tempo), cue isolation and name. Returns the slot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "launch_style": {
+            "type": "string",
+            "enum": [
+              "oneshot",
+              "retrigger",
+              "gate",
+              "toggle",
+              "repeat"
+            ],
+            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+          },
+          "quantize": {
+            "type": "string",
+            "enum": [
+              "none",
+              "8bars",
+              "4bars",
+              "2bars",
+              "bar",
+              "half",
+              "beat",
+              "eighth",
+              "sixteenth"
+            ],
+            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+          },
+          "follow_action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "What happens after the clip has played follow_count times: again = loop (the default), next/prev = the next/previous filled slot on this track, stop, jump = one of jump_targets"
+          },
+          "jump_targets": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            },
+            "description": "Slots a 'jump' follow action picks from"
+          },
+          "follow_action2": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "jump"
+            ],
+            "description": "The other follow action, taken with follow_probability percent chance"
+          },
+          "jump_targets2": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            }
+          },
+          "follow_probability": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percent chance of follow_action2 instead of follow_action"
+          },
+          "follow_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "description": "Plays before the follow action"
+          },
+          "follow_length_bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024,
+            "description": "Take the follow action after this many bars instead of the clip's own length; 0 = the clip's length"
+          },
+          "gain_db": {
+            "type": "number",
+            "minimum": -60,
+            "maximum": 12,
+            "description": "The clip's own gain"
+          },
+          "stretchable": {
+            "type": "boolean",
+            "description": "Stretch the clip to the session tempo (from its own tempo)"
+          },
+          "tempo": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 400,
+            "description": "The clip's own BPM (what it was played at); with stretchable it plays at the session tempo"
+          },
+          "beats": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 4096,
+            "description": "The clip's length in beats (sets its tempo from its length: a 2-bar loop in 4/4 is 8)"
+          },
+          "cue_isolated": {
+            "type": "boolean",
+            "description": "Ignore scene launches"
+          },
+          "name": {
+            "type": "string",
+            "description": "The clip's name"
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_launch",
+      "title": "Launch Cue Slot",
+      "description": "Launch a track's clip (a click on its slot): it starts on the slot's quantization (the next bar by default); a clip already playing on the track stops there and this one takes over. Starts the transport if it is stopped. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "velocity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_stop",
+      "title": "Stop Cue Clips",
+      "description": "Stop a track's playing clip (track_id), or every clip (no track_id): at the clip's quantization, or at once with now:true. The transport keeps rolling. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "now": {
+            "type": "boolean",
+            "description": "Stop at once instead of at the quantization"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "scene_launch",
+      "title": "Launch Scene",
+      "description": "Launch a scene: every track's clip in that slot row starts on its quantization (a track whose slot in the row is empty stops its clip; cue-isolated slots are left alone). Starts the transport if it is stopped. Refused (-32003) while an export runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Scene (slot row) from 0"
+          }
+        },
+        "required": [
+          "scene"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "ab_list",
+      "title": "List Track Playlists",
+      "description": "For each track (or one), the playlists it can play: the one it plays now and its others (for example the 'B <finding>' versions a hypnomix A/B session holds), with region counts. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Only this track"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "ab_use_playlist",
+      "title": "Use Track Playlist",
+      "description": "Switch which of its playlists a track plays (A/B of a clip fix: the original or a fixed copy), by playlist_id or playlist_name from ab_list. Instant and seamless while playing; not an undo step (like the editor's playlist button).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "playlist_id": {
+            "type": "string",
+            "description": "Playlist id (decimal string from ab_list)"
+          },
+          "playlist_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "midi_ports_list",
+      "title": "List MIDI Ports",
+      "description": "The MIDI ports outside the session: controllers, virtual sources made by other apps, the virtual keyboard, and on the Dummy backend its midi_capture / midi_playback ports. Direction 'input' (default) lists ports whose data comes into HypnoMix (what a track's MIDI input connects to); 'output' lists ports HypnoMix sends to. Each port: full name (what the other midi tools take), pretty and hardware names, physical, flags (music, control, selection, virtual, mpe: as set with midi_port_set_flags, kept in the user's port_metadata file), and the tracks connected to it. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "input",
+              "output",
+              "all"
+            ],
+            "description": "input (default), output or all"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "midi_port_set_flags",
+      "title": "Set MIDI Port Flags",
+      "description": "Mark a MIDI port: music (note data: new MIDI tracks auto-connect only to music ports, or to ports with no flags at all), control (a control surface's port: tracks never auto-connect to it; music and control exclude each other), selection (follows the selected track), mpe (an MPE controller: one channel per sounding note; metadata the track MPE setup will use). Each flag given is set (true) or cleared (false); flags not given are left alone. Port by full name from midi_ports_list (or a unique pretty name). Saved at once in the user's port_metadata file for this backend, not in the session, and not an undo step: the result's 'previous' holds the flags before, to put them back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name from midi_ports_list (or a unique pretty name)"
+          },
+          "music": {
+            "type": "boolean"
+          },
+          "control": {
+            "type": "boolean"
+          },
+          "selection": {
+            "type": "boolean"
+          },
+          "mpe": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_track_connect_input",
+      "title": "Connect Track MIDI Input",
+      "description": "Connect a track's MIDI input to a MIDI input port (a controller, a virtual source, a Dummy midi_capture port) by its full name from midi_ports_list (or a unique pretty name). exclusive: true first disconnects every other connection of that input. Connections are not undo steps in HypnoMix (as in Ardour): the result's 'previous' lists the connections before, so midi_track_disconnect_input and this tool can put them back. Saved with the session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name from midi_ports_list (or a unique pretty name)"
+          },
+          "exclusive": {
+            "type": "boolean",
+            "description": "Disconnect the input's other connections first (default false)"
+          }
+        },
+        "required": [
+          "track_id",
+          "port"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_track_disconnect_input",
+      "title": "Disconnect Track MIDI Input",
+      "description": "Disconnect a track's MIDI input from one port (port given), or from everything (port omitted). Not an undo step: the result's 'previous' lists the connections before, to restore them with midi_track_connect_input.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name; omit to disconnect all"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_monitor_get",
+      "title": "MIDI Input Monitor",
+      "description": "What a track's MIDI input is receiving, per channel, for checking an MPE controller. The first call attaches a lock-free tap to the track's first MIDI input port (it changes nothing in the session and nothing that is heard) and returns an empty state; later calls return: per channel (only channels with events unless all_channels) its role in the zone (from an MPE Configuration Message if one was seen, else lower zone assumed), active notes, bend (raw 0..16383 and semitones, using the range from RPN 0 if seen on that channel or, newer, on another member channel of its zone, else 48 on members and 2 on the global channel: track MPE settings do not exist yet), pressure, slide (CC 74), the last RPN (pitch_bend_range, mpe_configuration, ...), counts, events per second (last full second), and flags: expressionAfterNoteOn (a bend, pressure or CC 74 at a note-on's own sample time but after it: initial values arrived late), noteOnsWithInitialValues, bendOffCentreAtNoteOff, staleBendAtNoteOn (a note-on on a channel whose bend was left off centre since the last note-off), channelReuse (a note-on on a channel that already sounds a note). recent: decoded events with an index; pass nextSince back as since to get only newer ones (the ring keeps the last 4096; 'missed' counts those dropped before you read them). Times are engine sample times. reset: true clears the state before the next event arrives. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Return events with index >= since (nextSince of the previous call); a since beyond the event count (the monitor was reset) reads from 0"
+          },
+          "max_events": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096,
+            "description": "At most this many of the newest events (default 64; 0: state only)"
+          },
+          "all_channels": {
+            "type": "boolean",
+            "description": "All 16 channels, also those with no events"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Clear the monitor's state and counts"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "midi_monitor_stop",
+      "title": "Stop MIDI Input Monitor",
+      "description": "Detach the monitor tap from one track (track_id) or from every track. Nothing in the session changes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_get_mpe",
+      "title": "Get Track MPE Mode",
+      "description": "Read only. A MIDI track's MPE (MIDI Polyphonic Expression) mode: off, or the zone (lower: global channel 1, members 2 up; upper: global 16, members 15 down), the member count and the member and global pitch-bend ranges in semitones; the channel modes; whether recorded setup messages are kept out of playback; how many setup bursts were sent; and the first instrument plug-in with, for an Audio Unit, its own answer to whether it supports MPE (a hint only).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track route id (decimal string from tracks_list)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "name",
+          "on",
+          "zone",
+          "members",
+          "memberBendRange",
+          "globalBendRange",
+          "globalChannel",
+          "memberChannels",
+          "playbackChannelMode",
+          "captureChannelMode",
+          "recordedSetupFiltered",
+          "setupsSent",
+          "instrument"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memberBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalChannel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1..16"
+          },
+          "memberChannels": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1..16, in allocation order"
+          },
+          "playbackChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "captureChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "recordedSetupFiltered": {
+            "type": "boolean",
+            "description": "true while MPE is on: recorded RPN/NRPN, data entry and reset-all-controllers messages are kept out of playback (nothing is deleted)"
+          },
+          "setupsSent": {
+            "type": "integer",
+            "description": "setup bursts the engine has sent to this track's instrument since the session was opened"
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AU",
+                  "LV2",
+                  "VST3",
+                  "VST",
+                  "LADSPA",
+                  "Lua",
+                  "other"
+                ]
+              },
+              "supportsMpe": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "an Audio Unit's own answer (kAudioUnitProperty_SupportsMPE); null when it cannot be asked"
+              },
+              "hint": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "track_set_mpe",
+      "title": "Set Track MPE Mode",
+      "description": "Changes the track (one undo step). Turn a MIDI track's MPE mode on (zone lower or upper) or off. While on: the channel filter and force modes are refused; new recordings and new MIDI regions on the track play bend, channel pressure and CC 74 back exactly as recorded (Discrete); the engine sends the instrument the MPE setup (reset all controllers, the MPE Configuration Message RPN 6, then RPN 0 bend range on the global and every member channel, in that order) now, at session load, after a plug-in is added or replaced, on transport start and after every locate; recorded setup messages (RPN/NRPN, data entry, reset all controllers) are kept out of playback, nothing is deleted. Fields not given keep the track's current values (or the defaults 15 members, 48 and 2 semitones). Turning MPE off sends the instrument a Configuration Message with 0 members.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track route id (decimal string from tracks_list)"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15,
+            "description": "member channels (default 15)"
+          },
+          "member_bend_range": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 96,
+            "description": "member pitch-bend range in semitones (default 48)"
+          },
+          "global_bend_range": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 96,
+            "description": "global channel pitch-bend range in semitones (default 2)"
+          },
+          "clear_channel_filter": {
+            "type": "boolean",
+            "description": "when the track uses a channel filter or force mode, set both back to all channels (undo puts them back); without it turning MPE on is refused"
+          },
+          "resend": {
+            "type": "boolean",
+            "description": "when nothing changes, send the setup to the instrument again"
+          }
+        },
+        "required": [
+          "track_id",
+          "zone"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "name",
+          "on",
+          "zone",
+          "members",
+          "memberBendRange",
+          "globalBendRange",
+          "globalChannel",
+          "memberChannels",
+          "playbackChannelMode",
+          "captureChannelMode",
+          "recordedSetupFiltered",
+          "setupsSent",
+          "instrument",
+          "changed",
+          "channelModesCleared",
+          "setupQueued",
+          "undoable"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memberBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalChannel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1..16"
+          },
+          "memberChannels": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1..16, in allocation order"
+          },
+          "playbackChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "captureChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "recordedSetupFiltered": {
+            "type": "boolean",
+            "description": "true while MPE is on: recorded RPN/NRPN, data entry and reset-all-controllers messages are kept out of playback (nothing is deleted)"
+          },
+          "setupsSent": {
+            "type": "integer",
+            "description": "setup bursts the engine has sent to this track's instrument since the session was opened"
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AU",
+                  "LV2",
+                  "VST3",
+                  "VST",
+                  "LADSPA",
+                  "Lua",
+                  "other"
+                ]
+              },
+              "supportsMpe": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "an Audio Unit's own answer (kAudioUnitProperty_SupportsMPE); null when it cannot be asked"
+              },
+              "hint": {
+                "type": "string"
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "channelModesCleared": {
+            "type": "boolean"
+          },
+          "setupQueued": {
+            "type": "boolean",
+            "description": "the setup goes to the instrument on the next process cycle"
+          },
+          "undoable": {
+            "type": "boolean",
+            "description": "true when the change made one undo step (session_undo reverts it)"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
       }
     }
   ]

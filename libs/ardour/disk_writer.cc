@@ -543,6 +543,7 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		if (rec_nframes && !_was_recording) {
 			_capture_captured = 0;
 			_xrun_flag = false;
+			_preroll_notes.reset ();
 
 			if (loop_loc) {
 				/* Loop recording, so pretend the capture started at the loop
@@ -699,10 +700,21 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 				   probably be implemented in the source instead of here.
 				*/
 				const samplecnt_t loop_offset = _num_captured_loops.load () * loop_length.samples();
-				const samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
+				samplepos_t event_time = start_sample + loop_offset - _accumulated_capture_offset + ev.time();
 				if (event_time < 0 || event_time < _first_recordable_sample) {
-					/* Event out of range, skip */
-					continue;
+					/* Before the take. In the record-start window (this
+					 * cycle plus the capture latency) keep what the take
+					 * starts with, moved to its first sample: controllers,
+					 * bend, pressure, program and SysEx (e.g. an MPE setup
+					 * and a note's initial values, sent just before the
+					 * note), and notes struck in the window with their
+					 * note-offs. Anything else is out of range: skip it.
+					 */
+					const samplecnt_t window = nframes + (_alignment_style == ExistingMaterial ? _capture_offset + _playback_offset : 0);
+					if (_first_recordable_sample - event_time > window || !keep_preroll_event (ev)) {
+						continue;
+					}
+					event_time = _first_recordable_sample;
 				}
 
 				bool skip_event = false;
@@ -790,6 +802,34 @@ DiskWriter::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 	std::atomic_thread_fence (std::memory_order_release);
 
 	// DEBUG_TRACE (DEBUG::Butler, string_compose ("%1 writer run, needs butler = %2\n", name(), _need_butler));
+}
+
+/* An event that arrived in the record-start window, before the take's first
+ * sample: keep it (at the first sample) if the take starts with it.
+ */
+bool
+DiskWriter::keep_preroll_event (Evoral::Event<MidiBuffer::TimeType> const& ev)
+{
+	if (ev.is_sysex ()) {
+		return true;
+	}
+	if (!ev.is_channel_event ()) {
+		return false;
+	}
+	if (!ev.is_note ()) {
+		return true; /* controller, bend, channel or poly pressure, program */
+	}
+	const size_t n = ev.channel () * 128 + (ev.note () & 0x7f);
+	if (ev.is_note_on () && ev.velocity () > 0) {
+		_preroll_notes.set (n);
+		return true;
+	}
+	/* a note-off (or note-on with velocity 0): only for a note kept here */
+	if (_preroll_notes.test (n)) {
+		_preroll_notes.reset (n);
+		return true;
+	}
+	return false;
 }
 
 void
@@ -1079,9 +1119,19 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 
 		const samplecnt_t total = _samples_pending_write.load ();
 
+		/* The ring holds midi-track-buffer-seconds worth of bytes (one byte
+		 * per sample: about 2500 three-byte events at 48 kHz), far less than a write
+		 * chunk (131072 samples, about 3 s, with the default buffering) of
+		 * dense MIDI such as MPE (per-note bend, pressure and slide on 16
+		 * channels). run() asks for the butler once the ring is half full,
+		 * so write it out then too: waiting for a whole chunk let the ring
+		 * overflow, and run() drops what does not fit.
+		 */
+		const bool midi_ring_filling = _midi_buf->read_space() >= _midi_buf->bufsize() / 2;
+
 		if (total == 0 ||
 		    _midi_buf->read_space() == 0 ||
-		    (!force_flush && (total < _chunk_samples) && _was_recording)) {
+		    (!force_flush && (total < _chunk_samples) && _was_recording && !midi_ring_filling)) {
 			goto out;
 		}
 
@@ -1103,11 +1153,14 @@ DiskWriter::do_flush (RunContext ctxt, bool force_flush)
 		if (force_flush) {
 			/* push out everything we have, right now */
 			to_write = UINT32_MAX;
+		} else if (midi_ring_filling && total < _chunk_samples) {
+			/* everything captured so far */
+			to_write = total;
 		} else {
 			to_write = _chunk_samples;
 		}
 
-		if ((total > _chunk_samples) || force_flush) {
+		if ((total > _chunk_samples) || force_flush || midi_ring_filling) {
 			Source::WriterLock lm(_midi_write_source->mutex());
 			timepos_t start_sample;
 			if (ctxt == TransportContext) {
@@ -1196,6 +1249,11 @@ DiskWriter::use_new_write_source (DataType dt, uint32_t n)
 
 			if (!_midi_write_source) {
 				throw failed_constructor();
+			}
+
+			/* HypnoMix MPE: an MPE track's takes play bend, pressure and CC 74 back as recorded */
+			if (MidiTrack* mt = dynamic_cast<MidiTrack*> (&_track)) {
+				mt->mpe_prepare_source (_midi_write_source);
 			}
 		}
 

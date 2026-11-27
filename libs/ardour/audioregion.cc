@@ -361,6 +361,8 @@ AudioRegion::AudioRegion (std::shared_ptr<const AudioRegion> other)
 
 	copy_plugin_state (other);
 
+	_warp_map = other->_warp_map;
+
 	assert(_type == DataType::AUDIO);
 	assert (_sources.size() == _master_sources.size());
 }
@@ -392,6 +394,8 @@ AudioRegion::AudioRegion (std::shared_ptr<const AudioRegion> other, timecnt_t co
 	_fx_latent_read = false;
 
 	copy_plugin_state (other);
+
+	_warp_map = other->_warp_map;
 
 	assert(_type == DataType::AUDIO);
 	assert (_sources.size() == _master_sources.size());
@@ -1273,6 +1277,10 @@ AudioRegion::state () const
 		child->add_child_nocopy (_inverse_fade_out->get_state ());
 	}
 
+	if (!_warp_map.empty ()) {
+		node.add_child_nocopy (_warp_map.get_state ());
+	}
+
 	return node;
 }
 
@@ -1305,6 +1313,9 @@ AudioRegion::_set_state (const XMLNode& node, int version, PropertyChange& what_
 
 	/* Now find envelope description and other related child items */
 
+	/* a region's XML always carries its warp map when it has one */
+	_warp_map.clear ();
+
 	_envelope->freeze ();
 
 	for (XMLNodeConstIterator niter = nlist.begin(); niter != nlist.end(); ++niter) {
@@ -1313,7 +1324,11 @@ AudioRegion::_set_state (const XMLNode& node, int version, PropertyChange& what_
 
 		child = (*niter);
 
-		if (child->name() == "Envelope") {
+		if (child->name() == X_("WarpMap")) {
+
+			_warp_map.set_state (*child);
+
+		} else if (child->name() == "Envelope") {
 
 			_envelope->clear ();
 

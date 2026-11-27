@@ -62,6 +62,10 @@ public:
 	void     output_device_list (std::map<size_t, std::string> &devices) const { devices = _output_devices;}
 	void     duplex_device_list (std::map<size_t, std::string> &devices) const { devices = _duplex_devices;}
 
+	/* Hypnomix: the system's default device (System Settings -> Sound), as found
+	 * by the last discover(); empty when there is none or it is not in the list. */
+	std::string default_device_name (bool input) const { return input ? _default_input_name : _default_output_name; }
+
 	int      available_sample_rates (uint32_t device_id, std::vector<float>& sampleRates);
 	int      available_buffer_sizes (uint32_t device_id, std::vector<uint32_t>& sampleRates);
 	uint32_t available_channels (uint32_t device_id, bool input);
@@ -71,6 +75,7 @@ public:
 	std::string cached_port_name (uint32_t portnum, bool input) const;
 
 	float    sample_rate ();
+	int      restore_sample_rate (float rate); /* Hypnomix: put the running device back on our rate; 0 when it is */
 	uint32_t samples_per_period () const { return _samples_per_period; };
 
 	int      set_samples_per_period (uint32_t);
@@ -221,6 +226,8 @@ private:
 	std::map<size_t, std::string> _input_devices;
 	std::map<size_t, std::string> _output_devices;
 	std::map<size_t, std::string> _duplex_devices;
+	std::string _default_input_name;
+	std::string _default_output_name;
 	uint32_t * _device_ins;
 	uint32_t * _device_outs;
 	std::vector<std::string> _input_names;

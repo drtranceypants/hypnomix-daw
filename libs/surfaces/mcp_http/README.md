@@ -48,6 +48,10 @@ The server applies port changes immediately after committing the setting.
 - `session/quick_snapshot`
 - `session/store_mixer_scene`
 - `session/recall_mixer_scene`
+- `session/import_audio` (Hypnomix)
+- `session/export_mix`, `export/status` (Hypnomix)
+- `session/list_snapshots` (Hypnomix)
+- `session/get_card`, `session/set_card` (Hypnomix: the song card)
 
 ## Transport
 - `transport/get_state`
@@ -63,6 +67,15 @@ The server applies port changes immediately after committing the setting.
 - `transport/play`
 - `transport/stop`
 
+`transport/stop` first lets the engine take the request (two process cycles, so a play sent just before it is
+not still queued), then answers once the transport has really stopped (the declick is done and the engine's
+non-realtime stop work has finished; up to 2 s, longer with stop-on-grid), with the real state; if it has not
+stopped by then it answers with an error (`-32000`). `transport/locate` answers once the playhead is at the
+target (up to 2 s; `landed: false` and the requested position if not). A locate sent while a stop is still
+declicking (from the editor, say) is no longer dropped: the engine defers it until the stop is done. `cue_launch`
+waits (up to 2 s) for a stop under way to finish before it launches, and if a stop that landed just after the
+launch shut the slot down again, it launches once more (proof: `hypnomix/tests/transport_stop_test.py`).
+
 ## Tracks and Buses
 - `tracks/list`
 - `tracks/add`
@@ -77,6 +90,10 @@ The server applies port changes immediately after committing the setting.
 - `track/set_solo`
 - `track/set_rec_enable`
 - `track/set_rec_safe`
+- `track/set_color`, `track/reorder`, `track/remove` (Hypnomix)
+- `meters/get` (Hypnomix)
+- `meters/stream_info` (Hypnomix: the meter stream's WebSocket)
+- `track/bounce` (Hypnomix)
 
 ## Sends and Routing
 - `track/add_send`
@@ -114,6 +131,9 @@ The server applies port changes immediately after committing the setting.
 - `region/split`
 - `region/set_gain`
 - `region/normalize`
+- `region/get_peaks`, `region/set_fades`, `region/set_envelope`, `region/mute`, `region/remove` (Hypnomix)
+- `region/get_warp`, `region/set_warp`, `region/clear_warp` (Hypnomix warp maps)
+- `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range` (Hypnomix takes and comping, below)
 
 ## MIDI Regions and Notes
 - `midi_region/add`
@@ -122,6 +142,247 @@ The server applies port changes immediately after committing the setting.
 - `midi_note/edit`
 - `midi_note/get_json`
 - `midi_note/import_json`
+
+## Hypnomix tools (web UI and Assistant)
+
+Added in the Hypnomix fork for a full web UI and the app's Assistant. Arguments use snake_case
+(`region_id`, `track_id`, ...); the camelCase spellings (`regionId`, `trackId`) are accepted too. Every tool
+returns `structuredContent` (mirrored as JSON text) or a JSON-RPC error; none throws.
+
+| tool | what it does | undo |
+|---|---|---|
+| `session_import_audio {paths, mode?, track_id?, position_samples?, names?}` | copies (and sample-rate converts) audio files into the session's sound folder like the editor's Import; one new track per file by default, or `mode:"to_track"` lines them up on an existing audio track | playlist edits are one undo step; new tracks stay |
+| `region_get_peaks {region_id, width_px \| samples_per_pixel, channel?, start_samples?, length_samples?}` | min/max pairs (linear, region gain applied, no fades/envelope) from the peak files, per channel, at most 40000 pairs per call over all channels (larger HTTP responses get cut off); error `-32002` = peak file still building (retry) | read only |
+| `meters_get {route_ids?, ensure_rms?}` | per-route and master `peakDb` (with falloff), `maxPeakDb` (held), `rmsDb` when the route's meter type computes RMS, at the route's meter point; dBFS, `null` = silence | read only |
+| `region_set_fades {region_id, fade_in_samples?, fade_out_samples?, shape? \| shape_in? shape_out?}` | fade lengths (0 = off) and shapes `linear fast slow constant_power symmetric` | yes |
+| `region_set_envelope {region_id, points:[[t_samples, gain], ...]}` | replaces the gain envelope (t from the region start, gain linear 0..2); `[]` resets it | yes |
+| `region_get_warp {region_id}` | the region's warp map: `anchors:[{source_time, timeline_time, source_sample, timeline_sample}]`, `warped`, `playingSources` and `originalSources` (`{id, name, path}`) | read only |
+| `region_set_warp {region_id, anchors:[{source_time, timeline_time}]}` | Live's warp markers: each anchor plays the ORIGINAL audio's `source_time` at session `timeline_time` (seconds; or `source_sample`/`timeline_sample`). Rendered from the original take into `audiofiles/warped/`; the region is replaced by one that plays the render (**new region id**, returned with `previousRegionId`). `[]` removes the map | one step ("warp region") |
+| `region_clear_warp {region_id}` | the region plays its original audio again, sample for sample (new region id) | one step ("clear region warp") |
+| `region_mute {region_id, muted?}` / `region_remove {region_id}` | mute/unmute; remove from the playlist (sources stay) | yes |
+| `track_set_color {track_id, color:"#rrggbb"}` | track/bus colour | no (Ardour never undoes colours) |
+| `track_reorder {track_id, index}` or `{order:[ids]}` | moves a route to a 0-based position, or applies a full top-to-bottom order | no |
+| `track_remove {track_id, confirm:true}` | removes a track or bus; refuses without `confirm:true` | **no**: Ardour cannot undo route removal |
+| `session_export_mix {path, format:"wav", start_samples?, end_samples?, bit_depth?, normalize?, normalize_dbfs?, wait_ms?}` | bounces the master bus to a WAV (freewheel, faster than realtime) | n/a |
+| `export_status {job_id?}` | `running / done / failed`, progress 0..1, and when done the bounce's peak, true peak, integrated LUFS and LRA | read only |
+| `session_list_snapshots {}` | the session's `.ardour` snapshots and which is open | read only |
+
+Notes:
+
+- **Threading.** libwebsockets runs every request on the MCP service thread. The new tools that change the
+  session hand their work to the session's UI event loop (the GTK thread in the app) and wait for it, so their
+  edits, undo records and route changes happen on the same thread as the editor's. If the UI thread does not
+  answer in time (a modal dialog, say) the call returns `-32001`. Reads (peaks, meters, snapshot list, export
+  status) stay on the service thread, as the GUI's waveform and meter threads read the same data. With no event
+  loop (headless) the work runs inline. The older upstream tools still run on the service thread.
+- **Import blocks** until every file is copied (seconds for a few stems); the tracks are created afterwards on the UI thread.
+- **Export is asynchronous**: `session_export_mix` returns a `jobId` with `state:"running"` straight away; poll
+  `export_status` (a 0.5 s poll is plenty), or pass `wait_ms` to block up to that long (max 10 min). Once the engine has
+  rendered the range, the service loop hands the export's finish step to the UI thread, the file is renamed to `path`
+  if Ardour's naming differs, and the job becomes `done`. One export at a time (`-32003` if one is running). Default
+  range: the session range. Default format: 24-bit WAV at the session rate (16-bit is shaped-dithered, 32 = float).
+- **Meters** are cheap (no allocation beyond the JSON) and fine at 10-20 Hz. RMS needs a K-meter or "RMS + Peak"
+  meter type on the route; `ensure_rms:true` switches routes that lack it to RMS + Peak (visible in the GTK mixer).
+  `meters_get` has no loudness (`loudness` is `null`): live momentary / short-term / integrated LUFS, true peak,
+  correlation and bands come from the meter stream (`meters_stream_info`), and a bounce's from the export analysis.
+- **Snapshots.** `session_open_snapshot` is not provided: opening another snapshot closes and reloads the session,
+  which destroys this server (it belongs to the session) in the middle of the request. It returns an error saying
+  so. Switch snapshots from the app, or relaunch with the `.ardour` file.
+- **Warp maps (phase A, offline).** A map is a list of anchors; between two anchors the audio is stretched with
+  RubberBand (R3 "finer", offline, keyframe map, channels together), before the first and after the last it plays
+  at normal speed with the nearest anchor's offset, so an unmoved anchor on each side of a move keeps everything
+  outside it as recorded. Every render starts from the original take (the map keeps the original sources' ids,
+  which are also the region's master sources), never from an earlier render. Spans that play at speed 1
+  (unmoved, or moved by a whole number of samples) are copied sample for sample from the original; only
+  stretched spans come from RubberBand, joined with 4 ms linear crossfades placed inside the stretched span.
+  RubberBand alone is not enough: measured on the Demo vocal, its keyframe map re-synthesises every sample,
+  moved or not (`hypnomix/tests/warp/setmapping_check.py`). Limits: speed 0.25x..4x per segment; the original
+  must be at the session rate; a render is a full-length copy of the original (the same length, so start/length
+  stay valid); renders are never deleted automatically. The map is saved in the region's XML
+  (`<WarpMap original-sources="..."><Anchor natural="..." source="..."/>`, both in original-source frames), so
+  it survives save/load, undo, moves, trims, splits and copies. Test: `hypnomix/tests/warp/warp_test.py`.
+- Smoke test against a running instance with a throwaway session: `hypnomix/tests/mcp_tools_smoke.sh`.
+
+## Hypnomix takes and comping
+
+Live-like take lanes on Ardour playlists (`libs/ardour/take_comp.cc`, `ardour/take_comp.h`). A track's takes are
+its playlists named `<track>.take N` (orig track id = the track); the track plays its comp, its active playlist,
+which is never a take. Each recording pass lands on the comp (as in Ardour) and a copy goes into a new take playlist
+(session option `hx-record-takes`, default on; not when the track is auditioning a take).
+
+| tool | what it does | undo |
+|---|---|---|
+| `playlist_list {track_id, include_regions?}` | every playlist of the track: `id`, `name`, `active`, `isTake`, `take` (N or null), `regionCount`, `startSamples`/`endSamples` (and `regions`) | read only |
+| `playlist_new {track_id, name?, copy_active?, select?}` | no name: the next take `<track>.take N`; a name: a plain playlist. `copy_active` starts it as a copy of what the track plays; `select` makes it active. An empty take is saved with the session and keeps its number after a reopen; an empty plain playlist that is not active is not saved (as in Ardour) | not undoable (Ardour keeps playlists until a cleanup) |
+| `playlist_select {track_id, playlist_id \| name}` | the track plays that playlist (audition a take; select the comp again). Refused while recording | not undoable |
+| `take_list {track_id, include_regions? (true)}` | `comp` (the active playlist, or null while a take is auditioned), `takes` in take order, each region with `positionSamples`, `lengthSamples`, `startSamples`, `layer`, `gainDb`, fades and `sourceName`; `auditioning`, `recordTakes`, `sampleRate` | read only |
+| `comp_range {track_id, take \| take_playlist_id, start_sample+end_sample \| start+end (s), xfade_ms? (10, 0..500), shape?, comp_playlist_id?}` | copies the range from the take onto the comp: the take plays alone on [start + x/2, end - x/2); the comp is untouched before start - x/2 and from end + x/2; each join is an x-long crossfade (`shape`, default linear) centred on start and on end, made by the upper take piece's fade over the comp below. Comp regions inside the range are removed, those across a join trimmed to end (or start) 64 samples past the far side of the crossfade, with a 64-sample fade there where the take already plays at full level, so the join is exactly the take's fade (a comp region that ends inside a join is lengthened when its file allows; a region across both joins is split, the right part at the same layer). Take pieces keep their gain, envelope and fades and play the take's own sources. Returns `joins`, `addedRegionIds`, `removedRegionIds`, `trimmedRegionIds`. The range must be at least x long | one step ("comp range") |
+
+Test: `hypnomix/tests/takes/takes_test.py` (three takes of the Demo vocal stem at 0 / -3 / -6 dB over a -12 dB comp;
+regions and a bounce checked exactly, crossfades where asked, undo/redo, refusals, save and reopen with empty takes on two tracks; `--copy SESSION`
+for a real session, `--record` for a recording pass on the Dummy backend).
+
+### Sidechains and group tracks (Hypnomix)
+
+A separate block in `mcp_http_server.cc` (`dispatch_hx_groups_tool_call`). Every change runs on the UI event
+loop. None of it is in Ardour's undo history (routing, processors and route groups never are): each reply says
+`undoable:false`, and the opposite call puts it back.
+
+| tool | what it does | undo |
+|---|---|---|
+| `plugin_set_sidechain {track_id, plugin_index, source_track_id \| "none" \| null, tap?, set_switch?}` | keys a plug-in from another track: a sidechain send on the source (`tap` `pre_fader`, the default: after its plug-ins, before its fader, like Live's "Post FX"; or `post_fader`), connected to the plug-in's sidechain input (added if the plug-in has sidechain pins but no input yet). What fed it before is removed once the new feed is in place (`previousSources` in the reply; a refused call leaves it as it was). Source channels map onto key ports wrapping both ways (stereo into a mono key is summed). A plug-in switch labelled "Sidechain" (ACE Compressor/Expander) is switched on with a source, off with none (`set_switch:false` leaves it). Refuses feedback (the plug-in's track already feeding the source, traced through the routing as it is now), the track itself, the master | no: call again with the previous source |
+| `plugin_get_sidechain {track_id?, plugin_index?}` | `sidechains:[{trackId, pluginIndex, pluginName, canSidechain, sidechainPins, hasSidechainInput, sidechainPorts, switch:{parameterIndex,label,on} \| null, sources:[{trackId, name, kind:"send"\|"direct", tap, sendName?, sendDb?}]}]` for one plug-in, one track, or every plug-in in the session that can take a key | read only |
+| `group_create {name, track_ids, gain?, relative?, mute?, solo?, color?}` | a group track: a route group plus its subgroup bus, made together. The members' outputs go to the bus (named like the group, output to the master); the bus moves right above its members and they move together under it. The bus fader is the group fader; members share gain / mute / solo only when asked (default: nothing shared, like Live). Same output channel count needed; a track already in a group is refused | no: `group_delete` |
+| `group_add {group_id, track_ids}` / `group_remove {group_id, track_ids, confirm?}` | join the group (routed to the bus, moved under it) / leave it (routed to the master again when it was routed to the bus; a plain route group's members keep their routing). Emptying a group removes it and its bus (`confirm:true` when the bus has plug-ins or sends) | no: the opposite call |
+| `group_delete {group_id, confirm?}` | ungroup: members routed to the bus go to the master (others keep their routing), bus and route group removed (`confirm:true` when the bus has plug-ins or sends) | **no** |
+| `group_set {group_id, name?, gain?, relative?, mute?, solo?, active?, folded?, color?}` | rename (group and bus), what is shared, on/off, fold (`folded` = the route group's hidden flag: Ardour hides the members' lanes), colour | no |
+| `group_list {}` | `groups:[{groupId, name, busId \| null, busName, shares:{gain, relative, mute, solo, recenable, select, color}, active, folded, color, members:[{trackId, name, routedToBus}]}]` | read only |
+
+Test: `hypnomix/tests/groups_test.py` (Dummy backend, a copy of a session; ACE Compressor on one track keyed
+from another: its gain-reduction output port reads 0 dB while the key is silent and goes down while it plays).
+
+## Hypnomix: the meter stream, track bounce and the song card
+
+| tool | what it does | undo |
+|---|---|---|
+| `meters_stream_info {}` | where the meter stream is: `url` (`ws://127.0.0.1:PORT/meters?token=T`), `port`, `token`, `rateHz`, and its cost (`cpuPercent` of one core, `tickMs` per frame, `routesMeasured`, `droppedFrames`, `clients`) | read only |
+| `track_bounce {track_id, path, start_samples?, end_samples?, bit_depth?, wait_ms?}` | one track or bus through its own chain to a WAV: its output ports (after its plug-ins, fader and pan; not its sends, not the master), like the export dialog's stem export with processing. Offline, shares `export_status` and the one-export-at-a-time rule with `session_export_mix`; the reply adds `trackId`, `trackName`, `muted` (a muted track bounces silent), `silencedBySolo` (another track is soloed, so this one bounces silent too), and the export analysis (`integratedLufs` is `null` for a range of only a few seconds, as with `session_export_mix`). Default range: the session range; a range longer than 2 hours is refused | n/a |
+| `session_get_card {}` | the song card: `{card: {key?, tempo?, notes?, genre?, targetLufs?, ceilingDbtp?, updated} \| null}` | read only |
+| `session_set_card {key?, tempo?, notes?, genre?, target_lufs?, ceiling_dbtp?, clear?}` | sets card fields (left out: kept; `null`: removed; `clear:true`: start empty). Kept in the session file's extra XML (`<Extra><HypnomixCard key=".." tempo=".." ...><Notes>..</Notes></HypnomixCard>`) when the session is saved (`session_save`); marks the session dirty. `tempo` is the card's note, not the tempo map | no |
+
+These four take only the arguments their schemas name (snake_case, or the camelCase spelling): anything else is
+refused with `-32602`, as are out-of-range values (tempo 20-999, target LUFS -40..0, ceiling -12..0 dBTP, key 40
+and notes 20000 characters).
+
+**The meter stream** (`hx_meters.cc`). A WebSocket on its own loopback port and thread, so a slow MCP call never
+holds it up; the port is free-chosen at start (`HYPNOMIX_METERS_PORT` fixes it; `HYPNOMIX_METERS=off` turns the
+stream off). Connect to `/meters?token=T` with the token from `meters_stream_info`; it is refused with a wrong
+token, a browser `Origin` that is not loopback (like MCP), or any other path, and plain HTTP on that port is a 404.
+The token is never sent anywhere but in the MCP reply, so a web page cannot learn it (MCP refuses other origins); the
+hypnomix app relays the stream to its page on its own origin with its own page token.
+
+- **Cost on the audio thread**: a copy. Each route's PeakMeter hands its buffers to an `ARDOUR::HxMeterTap`
+  (`libs/ardour/hx_meter_tap.cc`): a lookup in a small lock-free table and two lock-free ring buffers (first two
+  channels; mono is written to both). No locks, no allocation; with no stream it is one atomic load per meter. A full
+  ring (the analysis fell behind by ~2.7 s) drops the period and counts it (`droppedFrames`).
+- **Measuring** happens on the stream's analysis thread, in 50 ms blocks, with the Hypnomix Probe's own core
+  (`ARDOUR::DSP::HypnomixMeter`: BS.1770 K-weighting, sample peak, RMS, L*R, an estimated true peak from three
+  fractional-delay phases, 8 bands of the mid split at 60 120 250 500 2k 4k 8k Hz).
+- **Messages** (JSON text). `hello` first (`rateHz`, `blockMs`, the windows, `bandNames`, `bandEdgesHz`), then a
+  `layout` whenever routes or devices change (each route's `id`, `name`, `master`, `order`, `meterPoint`, and its
+  Hypnomix devices with their reading outputs: `{pluginIndex, name, outputs:[{index, label, lower, upper}]}`; the
+  Probe's raw sums are left out), then `meters` frames at 20 Hz:
+  `{seq, timeMs, sample, rolling, speed, exporting, sampleRate, master:{...}, routes:[{...}], stats:{dropped, cpuPercent}}`
+  where each route is `{id, name, channels, peakDb:[l,r]` (since the last frame)`, rmsDb:[l,r]` (300 ms)`,
+  momentaryLufs` (400 ms)`, shortTermLufs` (3 s)`, integratedLufs` (gated, since the transport last started)`,
+  truePeakDb, maxTruePeakDb, correlation` (400 ms; `null` in silence)`, bandsDb:[8]` (400 ms)`, devices?}`, values
+  in dB with two decimals, `null` for silence. `devices` carries a Hypnomix device's output values by parameter index
+  (`{pluginIndex, name, values:{"12": -14.2, ...}}`, the same index as `plugin_get_description`) when they changed,
+  and once a second regardless. Values are at the route's meter point (post-fader by default), not pre-fader like the
+  Probe. A route whose meter does not run (inactive) reads silence.
+- **Commands** from a client: `{"rate": N}` (1-20 frames a second for that client) and `{"reset": true}` (integrated
+  loudness and max true peak start again). A client that cannot keep up misses frames; it never delays the others.
+- Test: `hypnomix/tests/meters_test.py` (known tones, rates, playhead, Probe readings, refusals, CPU, bounce, card).
+
+## Hypnomix cues (Session view clips) and A/B playlists
+
+Ardour's cue slots (the Cue page: a TriggerBox with 16 slots on every track) as Live's Session view. Separate
+block in `mcp_http_server.cc` (`dispatch_hypnomix_cue_tool_call`). Test: `hypnomix/tests/cues_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `cue_list {track_id?, all_slots?}` | per track: `slots` (filled ones, or all) with `name`, `regionId`, `state` (`stopped`, `waiting_to_start`, `running`, `waiting_to_switch`, `waiting_to_stop`, ...), `playing`, `queued` (launched, waiting for its quantization: its `state` stays `stopped` until then), `launchStyle`, `quantize`, `followAction`/`followAction2`/`followProbability`/`followCount`, `useFollowLength`/`followLength`, `gainDb`, `stretchable`, `tempo`, `beats`, `lengthSeconds`, `positionFraction` while playing; `playingSlot`, `queuedSlot`, `cueVisible`; plus the transport `sample` and `rolling` | read only |
+| `cue_set_clip {track_id, slot, region_id \| file \| clear:true, ...settings}` | a copy of an Arrangement region, or an audio file (imported into the session), into the slot; waits until the engine has loaded it and swapped it in (up to 60 s), then applies the settings; shows the track on the Cue page (`show:false` not) | no (as a drag into a slot) |
+| `cue_set_props {track_id, slot, launch_style?, quantize?, follow_action?, jump_targets?, follow_action2?, follow_probability?, follow_count?, follow_length_bars?, gain_db?, stretchable?, tempo?, beats?, cue_isolated?, name?}` | slot settings; `quantize` is `none`, `8bars`, `4bars`, `2bars`, `bar` (default), `half`, `beat`, `eighth`, `sixteenth`; `follow_action` `again` (loop, default), `next`, `prev`, `first`, `last`, `stop`, `jump`, `none`; `tempo` (the clip's own BPM) or `beats` (its length) let a `stretchable` clip play at the session tempo | no |
+| `cue_launch {track_id, slot, velocity?}` | a click on the slot: starts on its quantization (a clip playing on the track hands over there); rolls the transport if stopped | n/a |
+| `cue_stop {track_id?, now?}` | stops the track's clip (or every clip) at its quantization, or at once | n/a |
+| `scene_launch {scene}` | every track's slot in that row starts on its quantization (an empty slot stops that track; `cue_isolated` slots ignore it); rolls the transport | n/a |
+| `ab_list {track_id?}` | each track's playlists: the active one and the others (`{id, name, regions, active}`), e.g. the `B <finding>` copies of a hypnomix A/B session | read only |
+| `ab_use_playlist {track_id, playlist_id \| playlist_name}` | the track plays that playlist (only its own); seamless while playing | no (as the editor's playlist button) |
+
+Notes: a track with a clip in any slot stops playing its Arrangement playlist, launched or not (Ardour's session
+option `triggerbox-overrides-disk-monitoring`, on by default), so loops go on their own track. Clearing the slot
+(`clear:true`) brings the Arrangement back at once (the engine recounts the box's filled slots at its next cycle; before
+round 2's fix it came back only when the session was reopened). Like dragging a clip in or out, it is not an undo step. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
+runs. A launch while stopped starts the transport from where it is: bars are counted from the session's start, so the
+first clip starts at once only on a bar line. Slot settings reach the engine at its next cycle (the reply waits 60 ms).
+An empty plain playlist that no track plays is not saved (as in Ardour; an empty take is): switch to it before saving, or give it a region.
+`cue_set_clip` answers only when the clip is in the slot, and the MCP server handles one request at a time, so other
+calls wait meanwhile; a file no audio (or MIDI) reader opens is refused at once (`-32602`) instead of after the 60 s wait.
+`transport_stop` answers only once the transport has stopped, so a `cue_list` or `transport_get_state` right after
+reads it stopped, and a `cue_launch` right after starts the clip; a stopped transport is not restarted by `cue_stop` or
+a launch that was queued before the stop.
+
+## Hypnomix MIDI inputs and the per-note (MPE) monitor
+
+Plan steps B1 and B2 of the MPE work (`hypnomix/MPE.md`). Separate block in `mcp_http_server.cc`
+(`dispatch_hxm_tool_call`). Test: `hypnomix/tests/mpe_input_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_ports_list {direction?}` | MIDI ports outside the session (controllers, other apps' virtual sources, the virtual keyboard, the Dummy's `midi_capture`/`midi_playback` ports): `name` (the full name the other tools take), `prettyName`, `hardwareName`, `direction` (`input`: data comes into HypnoMix, the default; `output`; or `all`), `physical`, `virtualKeyboard`, `controlOnly`, `flags {music, control, selection, virtual, mpe}`, and `tracks` connected to it | read only |
+| `midi_port_set_flags {port, music?, control?, selection?, mpe?}` | sets (`true`) or clears (`false`) each flag given; `music` and `control` exclude each other. Kept in the user's `port_metadata` file (per backend), not in the session | no: `previous` holds the flags before |
+| `midi_track_connect_input {track_id, port, exclusive?}` | connects the track's first MIDI input to the port (`exclusive`: drops its other connections first); saved with the session | no (connections are not undo steps in Ardour): `previous` lists the connections before |
+| `midi_track_disconnect_input {track_id, port?}` | from one port, or from all | no: `previous` as above |
+| `midi_monitor_get {track_id, since?, max_events?, all_channels?, reset?}` | the first call attaches a tap to the track's first MIDI input port and returns an empty state; then per channel: `role` in the zone, `activeNotes`, `bend {raw, semitones, range, rangeSource, seen}`, `pressure`, `slide` (CC 74), `lastRpn`, `counts`, `eventsPerSecond`, `flags {expressionAfterNoteOn, noteOnsWithInitialValues, bendOffCentreAtNoteOff, staleBendAtNoteOn, channelReuse, notesNotTracked}`; the zone from an MPE Configuration Message if one was seen; `recent` decoded events (`index`, engine sample `time`, `ms` since the first, `bytes`, `type`, ...) newer than `since` (a `since` beyond the event count, after a reset, reads from 0; `since` above 2^53 is refused); `nextSince`, `missed` | read only |
+| `midi_monitor_stop {track_id?}` | detaches the tap from one track or all | n/a (nothing in the session changes) |
+
+Notes:
+
+- Flags: new MIDI tracks auto-connect their input (Ardour's `input-auto-connect`, physical) to the first port that is
+  flagged `music` or has no flags at all; a `control` port is skipped. `mpe` is a HypnoMix flag
+  (`MidiPortMPE`, 0x10, in `port_metadata` as `MidiPortMPE`) that nothing acts on yet: the track MPE mode (step B3)
+  does not read it (set the track's zone with `track_set_mpe`). Auto-connect asks for `music`, so a port flagged
+  `mpe` alone is not auto-connected: set `music` with it, or connect the track with `midi_track_connect_input`.
+- The tap sits in `MidiPort::get_midi_buffer` (`libs/ardour/ardour/midi_input_tap.h`): it sees what the track
+  receives, after the backend's same-timestamp sort and before the track's channel filter. The process thread writes a
+  fixed 4096-event ring and a per-channel state guarded by a sequence counter: no allocation and no lock there. It is
+  attached and detached under the engine's process lock, so it is never freed while a cycle runs.
+- Bend in semitones uses RPN 0 when the monitor saw one on that channel, else 48 on member channels and 2 on the global
+  channel (lower zone unless an upper-zone configuration message arrived); `rangeSource` says which. As MPE has it, an
+  RPN 0 on one member channel sets the range of every member of its zone: a member channel uses the newer of its own
+  RPN 0 and the last one seen on another member of the same zone (`rangeSource` "rpn0 (zone)"). The monitor does not
+  read the track's MPE setting (`track_get_mpe`); it reports what arrived.
+- `expressionAfterNoteOn` counts bend, pressure or CC 74 events that arrive at the same sample as a note-on on their
+  channel but after it: the controller sent them as the note's initial values, before the note-on. Since the
+  same-timestamp sort was fixed (MPE plan B4(c), `port_engine_shared.cc`) it should stay 0 for input that comes
+  through a backend; a non-zero count is a regression worth reporting.
+- The engine's `--midi "8 in, 8 out, Loopback"` option (Dummy backend) gives 8 MIDI loopback port pairs for tests:
+  what a track sends to `system:midi_playback_dummy_N` arrives one cycle later on `system:midi_capture_dummy_N`.
+
+## Hypnomix: track MPE mode
+
+A MIDI track's MPE (MIDI Polyphonic Expression, MMA/AMEI RP-053) mode, saved in the session (`<MPE>` under the
+route). Engine side in `ardour/mpe.h` (`MPEConfig`, `MidiTrackMpeCommand`) and `MidiTrack::set_mpe`; tools in their
+own block in `mcp_http_server.cc` (`dispatch_hx_mpe_tool_call`). Test: `hypnomix/tests/mpe_track_test.py`; see
+`hypnomix/MPE.md`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `track_get_mpe {track_id}` | `on`, `zone` (`off`, `lower`: global channel 1, members 2 up; `upper`: global 16, members 15 down), `members`, `memberBendRange`, `globalBendRange` (semitones), `globalChannel`, `memberChannels` (1..16), `playbackChannelMode`/`captureChannelMode` (`all`, `filter`, `force`), `recordedSetupFiltered`, `setupsSent` (bursts sent since the session opened), `instrument` (`{name, type, supportsMpe, hint}` for the first instrument plug-in, or null; `supportsMpe` is an Audio Unit's own answer to `kAudioUnitProperty_SupportsMPE`, null for other formats or when it does not answer) | read only |
+| `track_set_mpe {track_id, zone, members?, member_bend_range?, global_bend_range?, clear_channel_filter?, resend?}` | turns MPE on (`lower`/`upper`) or `off`; fields not given keep the track's values (defaults 15 members, 48 and 2 semitones); a track with a channel filter or force mode is refused unless `clear_channel_filter` (both modes go back to all channels); `resend` sends the setup again when nothing changes. Answers with the `track_get_mpe` fields plus `changed`, `channelModesCleared`, `setupQueued`, `undoable` | yes: one undo step (`session_undo`), which also puts cleared channel modes back |
+
+While MPE is on:
+
+- the channel filter and force modes are refused (`set_playback_channel_mode`/`set_capture_channel_mode` log a
+  warning and change nothing; a session that has both is loaded with the modes cleared);
+- every source the track captures, and every MIDI region `midi_region_add_*` / `midi_note_import_json_to_new_region_*`
+  creates on it, gets Discrete interpolation for bend, channel pressure and CC 74 on all 16 channels (and per-note
+  pressure lists it holds), so a held value plays back as recorded with no ramp. Existing clips are not changed
+  (plan step A2 does that);
+- the engine sends the instrument the setup through its immediate-event path, as one burst in one cycle: reset all
+  controllers (CC 121) on the global channel, the MPE Configuration Message (RPN 6), then RPN 0 on the global channel
+  and every member channel (CC 101 0, CC 100 0, CC 6 range, CC 38 0), in that order. It is sent on the change, at
+  session start (after the restored controllers), after a plug-in is added, removed or replaced, on transport start
+  and after every locate. On a locate the engine's own controller replay goes first and skips the setup controllers;
+  the controllers it replayed are sent once more after the burst (the burst's reset would otherwise clear them).
+  Turning MPE off, or moving to the other zone, sends a Configuration Message with 0 members for the old zone;
+- recorded setup messages (CC 6, 38, 96 to 101 and 121, every channel) are kept out of playback by the track's
+  playback filter; the clip keeps them (nothing is deleted). This also hides recorded NRPN data from the instrument.
+
+The setup goes to the track's first MIDI buffer before its plug-ins, so with no instrument it leaves on the track's MIDI
+output. The track's own recording never captures it (the disk writer skips immediate events). Undo does not turn
+Discrete sources back to Linear.
 
 ## Bulk MIDI JSON Notes
 

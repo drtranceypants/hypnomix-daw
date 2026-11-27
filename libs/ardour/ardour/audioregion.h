@@ -36,6 +36,7 @@
 #include "ardour/interthread_info.h"
 #include "ardour/logcurve.h"
 #include "ardour/region.h"
+#include "ardour/region_warp.h"
 
 class XMLNode;
 class AudioRegionReadTest;
@@ -177,6 +178,12 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 
 	void move_automation_to_new_start ();
 
+	/* Hypnomix warp map (Live's warp markers). Set by ARDOUR::RegionWarp::apply on the
+	 * region it puts in the playlist; saved in the region's XML; copied with the region. */
+	WarpMap const& warp_map () const { return _warp_map; }
+	bool has_warp_map () const { return !_warp_map.empty (); }
+	void set_warp_map (WarpMap const& m) { _warp_map = m; }
+
 	int separate_by_channel (std::vector<std::shared_ptr<Region> >&) const;
 
 	bool remove_plugin (std::shared_ptr<RegionFxPlugin>);
@@ -282,6 +289,8 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 	uint64_t                    _envelope_timestamp;
 	bool                        _waveform_envelope_enabled;
 	mutable PBD::Mutex          _waveform_lock;
+
+	WarpMap _warp_map;
 
 	std::shared_ptr<ARDOUR::Region> get_single_other_xfade_region (bool start) const;
 

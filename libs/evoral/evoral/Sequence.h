@@ -24,6 +24,7 @@
 #define EVORAL_SEQUENCE_HPP
 
 #include <list>
+#include <map>
 #include <memory>
 #include <queue>
 #include <set>
@@ -256,6 +257,7 @@ public:
 
 		Time choose_next(Time earliest_t);
 		void set_event();
+		bool control_earlier (ControlIterator const&, ControlIterator const&) const;
 
 		typedef std::vector<ControlIterator> ControlIterators;
 		enum MIDIMessageType { NIL, NOTE_ON, NOTE_OFF, CONTROL, SYSEX, PATCH_CHANGE };
@@ -373,6 +375,18 @@ private:
 	 *  seen.
 	 */
 	int _bank[16];
+
+	/* Same-time controller order. For each time at which more than one
+	 * controller was appended, the controllers in the order they were
+	 * (last) appended. The iterator breaks ties between controllers at one
+	 * time by it, so a rewrite keeps e.g. an RPN or MPE configuration
+	 * message (CC 101, 100, 6, 38) in its original order; without it they
+	 * come out in Parameter order (type, channel, then number).
+	 */
+	typedef std::map<Time, std::vector<Parameter> > ControlTies;
+	ControlTies            _control_ties;
+	Time                   _tie_time;
+	std::vector<Parameter> _tie_run;
 
 	const   const_iterator _end_iter;
 	bool                   _percussive;

@@ -53,7 +53,7 @@ ARDOUR_UI_UTILS::inhibit_screensaver (bool inhibit)
 #ifdef __ppc__ /* OS X 10.5 compat API */
 		success = IOPMAssertionCreate (kIOPMAssertionTypeNoDisplaySleep, kIOPMAssertionLevelOn, &assertion_id);
 #else
-		static const CFStringRef name = CFSTR("Ardour DAW");
+		static const CFStringRef name = CFSTR(PROGRAM_NAME " DAW");
 		success = IOPMAssertionCreateWithName (kIOPMAssertionTypeNoDisplaySleep, kIOPMAssertionLevelOn, name, &assertion_id);
 #endif
 	} else {

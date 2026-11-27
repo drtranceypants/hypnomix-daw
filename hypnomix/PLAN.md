@@ -1,0 +1,224 @@
+# Hypnomix DAW: the plan
+
+Hypnomix becomes a DAW with the engineer built in, in two stages, on Ardour 9.9's engine (GPLv2+).
+This tree is a fork of Ardour on branch `hypnomix`. "Ardour" is a trademark: everything a person sees says
+Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the docs.
+
+## Stage 1: the fork, with the first pass built in (now)
+
+- Builds on macOS from Homebrew: `source hypnomix/env.sh`, then
+  `./waf configure --program-name=Hypnomix --boost-include=/opt/homebrew/include --with-backends=coreaudio --no-phone-home --optimize`
+  and `./waf -j10`. Run it from the tree with `gtk2_ardour/ardev`.
+- **Hypnomix panel**: the first tab of the editor's sidebar (`gtk2_ardour/hypnomix_panel.cc`).
+  Scan (saves first, after asking) → the findings list (selecting one moves the playhead there) → Approve / Skip /
+  Undecide with a note → Apply approved writes ONE new snapshot beside the original and offers to open it.
+  It runs `share/hypnomix/hypnomix-bridge.sh`, which runs the hypnomix CLI: the panel holds no audio logic, and
+  hypnomix (MIT) stays a separate program.
+- **MCP**: Ardour 9.9's MCP HTTP surface (`libs/surfaces/mcp_http`, Preferences → Control Surfaces → MCPHttp,
+  `http://127.0.0.1:4820/mcp`) lets Claude or the app's Assistant drive transport, tracks, regions, plug-ins,
+  sends and markers.
+- **Warp maps, phase A** (branch `warp`, `hypnomix/WARP.md`): Live's warp markers on audio regions, rendered
+  offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
+  `region_clear_warp`.
+
+- **Takes and comping** (branch `takes`, LIVE_GAPS.md step 3): one playlist per take (`<track>.take N`), each
+  recording pass also kept as a new take (session option `hx-record-takes`), `comp_range` copies a range from a take
+  onto the comp with crossfades centred on the joins as one undo step (`libs/ardour/take_comp.cc`), MCP
+  `playlist_list` / `playlist_new` / `playlist_select` / `take_list` / `comp_range`; test `hypnomix/tests/takes/`.
+
+- **Sidechains and group tracks** (branch `groups`): MCP `plugin_set_sidechain` / `plugin_get_sidechain` and
+  `group_create` / `group_add` / `group_remove` / `group_delete` / `group_set` / `group_list` (a Live group track =
+  a RouteGroup plus its subgroup bus, made together); test `hypnomix/tests/groups_test.py`.
+
+- **Cues and A/B playlists** (branch `cues`, LIVE_GAPS step 10): MCP `cue_list`, `cue_set_clip`, `cue_set_props`,
+  `cue_launch`, `cue_stop`, `scene_launch` over Ardour's TriggerBox (the Session view of the web UI), and `ab_list` /
+  `ab_use_playlist` (switching a track between its playlists: the B versions hypnomix `abset` writes for an Ardour
+  session). Test: `hypnomix/tests/cues_test.py` (launch, switch and stop on the bar line, save/reopen, A/B switch).
+
+- **Meter stream, track bounce and the song card** (branch `meters`, LIVE_GAPS.md step 8): a WebSocket on its own
+  loopback port and thread inside the mcp_http surface (`libs/surfaces/mcp_http/hx_meters.cc`), fed by a copy-only
+  tap on every route's PeakMeter (`libs/ardour/hx_meter_tap.cc`); MCP `meters_stream_info`, `track_bounce`,
+  `session_get_card` / `session_set_card`; test `hypnomix/tests/meters_test.py`.
+
+- **Round 2 integration** (branch `round2`, 2026-11-26): `audio`, `takes`, `groups`, `meters` and `cues` merged in
+  that order on top of `hypnomix` (not merged into `hypnomix` yet). 25 new MCP tools (136 in all, no duplicate
+  names): takes `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range`; groups
+  `plugin_set_sidechain`, `plugin_get_sidechain`, `group_create`, `group_add`, `group_remove`, `group_delete`,
+  `group_set`, `group_list`; meters `meters_stream_info`, `track_bounce`, `session_get_card`, `session_set_card`
+  (and a new `meters_get` description); cues `cue_list`, `cue_set_clip`, `cue_set_props`, `cue_launch`,
+  `cue_stop`, `scene_launch`, `ab_list`, `ab_use_playlist`. The audio branch adds no tools: CoreAudio default
+  output / no input, start timeouts, sample-exact bounces in new sessions, a clear error for an unknown device
+  name. Each branch's tools stay in their own block of `mcp_http_server.cc` with their own dispatcher.
+  `run_all.sh` on round2: every suite passes (engine_kit skipped, the kit is not built).
+
+- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
+  hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
+
+Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
+credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
+
+## Stage 2: one app, an Ableton-like interface with the Assistant built in
+
+The hypnomix web app becomes the whole interface, and Ardour's engine runs underneath it with no GTK windows.
+
+```
+ Hypnomix.app ─ web UI (Arrangement, Session clips, Mixer, Devices, Browser, Assistant chat, Review)
+      │  WebSocket / MCP over HTTP (localhost only)
+ Ardour engine, headless (libardour: audio, plug-ins, sessions, export) + the mcp_http and websockets surfaces
+      │
+ hypnomix toolkit (scan, fix, ears, engineer) and the Assistant's model
+```
+
+- **Look and feel**: Ableton's working model (Arrangement and a clip grid, one device chain along the
+  bottom, a browser on the left), done more calmly: one quiet palette, real type, no clutter, everything scaling.
+- **The Assistant**: the chat panel is part of the window. It sees the session through MCP and acts through
+  it, with the same rules as now: it asks before a change, and every change can be undone or goes into a new snapshot.
+- **Order of work**: a transport bar and mixer on MCP first (no timeline), then the arrangement (waveforms from
+  Ardour's peak files, regions, fades, automation), devices and plug-in windows, then clips. The GTK windows go
+  once the web UI does all of it.
+- **Engine**: `hypnomix-engine` (`hypnomix/engine/`, in the bundle as `Contents/MacOS/hypnomix-engine`):
+  Ardour's engine with no GUI, MCP and WebSockets surfaces on, a READY/ERROR line protocol for the app's
+  supervisor; tested by `hypnomix/tests/engine_smoke.sh` (Dummy backend). If MCP latency hurts meters
+  and waveforms, add a small dedicated WebSocket surface for meters and the playhead.
+- **Engine kit** (for the unified app): `cd tools/osx_packaging && ./osx_build --hypnomix --stack /opt/homebrew
+  --no-nls [--nodmg]` now also runs `hypnomix/fix_bundle.py` on the bundle and writes
+  `tools/osx_packaging/HypnomixEngine/` (untracked): `bin/hypnomix-engine` (launcher), `lib/` (the engine, the
+  libraries it loads, surfaces incl. mcp_http and websockets, panners, backends, LV2 ACE + hx plug-ins and the LV2
+  specs), `share/` (config, export formats, templates, Lua scripts, MIDNAM files, web surfaces). The app copies it
+  to `Contents/Resources/engine/` and runs `engine/bin/hypnomix-engine`. It needs no Homebrew:
+  `hypnomix/tests/engine_kit_test.py KIT` copies it to a temp app, runs it under `sandbox-exec` with
+  /opt/homebrew, /usr/local and the source tree unreadable and a clean environment (import a stem over MCP, add
+  ACE + hx plug-ins, peaks, export, SIGTERM), and checks with `DYLD_PRINT_LIBRARIES` that every image it loads is
+  the kit's or the system's. About 100 MB (128 Mach-O files). `--nodmg` stops before the video tools, signing and
+  the DMG (the DMG step drives Finder with AppleScript).
+
+## Two downloads
+
+On the website's /download/ page and in Setup, people choose:
+
+| download | for | contains |
+|---|---|---|
+| **Hypnomix** (full) | a DAW with the engineer and Assistant built in | the DAW (this fork) + the app + hypnomix |
+| **Hypnomix Assistant** | people who keep their own DAW (Live, REAPER, Ardour) | today's app + hypnomix |
+
+The Assistant installer can add the DAW later (Setup → Extras); the full one includes everything. Both use
+the same updater and the same virus-scanned release process. The full download carries GPL source and a link to it.
+
+## Known issues (2026-11-26)
+
+- Fixed (2026-11-26): the warp bounce race. `warp_test.py` "bounce after clear is the original" failed 1-3 times in
+  12 runs under load (correlation 0.33, lag 0). It was not the warp render or the disk readers: the bounce was the
+  original vocal PLUS the bursts track, i.e. the `track_set_mute` sent just before the export never applied.
+  `track_set_mute` queues a realtime event; one arriving while the butler is still busy (the playlist overwrite
+  after `region_clear_warp`/undo/redo) is postponed into `immediate_events`, which only `process_with_events()`
+  runs, and an export never calls it, so the mute applied after the bounce. Fixes: `Session::process_export_fw`
+  runs postponed control changes and buffer overwrites (holding the export until it can), and
+  `session_export_mix` first waits for everything queued to run plus >= 100 ms of audio (declick ramps, which
+  otherwise faded the muted track out over the bounce's first 50 ms). Proved under load (8-12 CPU hogs, 3-4 tests
+  in parallel, load average 8-76): that check passed in all of ~150 runs since (it failed in 4 of 24 before), including the last 12 in a row
+  with 8 CPU hogs (`test-sessions/engine-fork/proof10/`).
+  Found on the way: under load the reopened engine sometimes crashed (heap corruption: several
+  PeakFileBuilder threads logging "cannot open _peakpath" at once). Warp renders live in `audiofiles/warped/`, and
+  `Session::construct_peak_filepath` went up a fixed four folders, so their peak files were looked for in
+  `SESSION/interchange/peaks` (missing): never built, and the errors raced on the (not thread-safe) error stream.
+  It now takes everything before the last `/interchange/`.
+- Fixed (2026-11-26): the 1040-sample bounce offset. In a NEW session's first engine run every bounce came out
+  one cycle plus 16 samples late (1040 at buffer 1024, 528 at 512; reopened sessions were exact). It was not the
+  export's master alignment (`_master_align` and the port delay lines were the same in good and bad runs), nor
+  the disk readers, latency compensation or the graph order. The master's inputs were counted as *externally*
+  connected: the backend reports connections asynchronously (Dummy and CoreAudio queue them until the next
+  cycle) under the names the ports had when they were connected, and `session_import_audio` creates the track
+  as "Audio 1", auto-connects it to the master and then renames it, so `PortManager::connect_callback` could not
+  find the track's port and counted the master's side as an external connection. An externally connected input
+  is read (and resampled, 16 samples of latency) at cycle start, before the tracks feeding it have run, so the
+  master heard everything one cycle late. A bounce made before the queued callbacks ran was still exact (the
+  race seen in `warp_test.py`). Fix: `Port::recount_connections` counts a port's connections from the
+  backend's actual connections, and `connect_callback` and `Port::set_name` use it instead of incrementing by
+  name (upstream's internal count also incremented port A twice and never port B). Proved: `test-sessions/audio/
+  probe.py` (new session, 1 or 3 imports, buffer 1024 and 512, before and after save, reopened: all lag 0, max
+  diff 0), `warp_test.py` now requires every bounce to be sample-exact (first bounce of a new session too) and
+  passed under load (`test-sessions/audio/loadloop.sh 4 3 6`: 12 runs, 3 in parallel with 6 CPU hogs, load
+  average 24-34, all 48 checks each), and on CoreAudio (`test-sessions/audio/
+  ca_test.py`: new and reopened, lag 0, gain 0.01 at the master's -40 dB, max diff 1e-7).
+- Fixed (2026-11-26): CoreAudio device choice and start hangs. The backend took the first device in its list
+  (a loopback driver on this Mac) and the first input; it now defaults to the system's default output and no
+  input (engine and GUI), and `pcm_start` runs on a helper thread with a timeout
+  (`HYPNOMIX_COREAUDIO_START_TIMEOUT`, 20 s; the engine has its own watchdog, `HYPNOMIX_ENGINE_START_TIMEOUT`,
+  45 s), so a device that does not answer ends in `HYPNOMIX-ENGINE ERROR cannot start the audio engine ...`.
+  The app's workaround (passing `--output-device` and `--input-device None`) is no longer needed, though
+  harmless. A stale notification of the engine's own rate change no longer halts it.
+  Checked 2026-11-26: a device name the backend does not list now fails at once (`no output device named
+  ... (available: ...)`) instead of later as "cannot set sample rate"; `engine_smoke.sh` checks it.
+- Fixed (2026-11-26): `connect_callback` (now reading the ports' backend connection sets for
+  `Port::recount_connections`) ran in the process thread outside the process lock, while those sets change
+  under it (`BackendPort::store_connection`). `process_connection_queue_locked` now try-locks the process
+  lock and leaves the queue for the next cycle when it is held.
+- Not fixed: on CoreAudio, when another program holds the device at a different rate (this Mac's speakers
+  went back to 48 kHz after the engine set 44.1 kHz for a 44.1 kHz session), the engine halts with "Sample Rate
+  Changed" (or refuses the session: "sample rate does not match"), as Ardour does. Seen in about 1 run in 3 when
+  a 48 kHz client had just used the device.
+- Round 2 (branch `round2`), known issues:
+  - Fixed (2026-11-26): `transport_stop` only requested the stop, and a locate or `cue_launch` sent right after
+    it was lost. The locate: Ardour's TransportFSM treated a Locate in `DeclickToStop` as a bad transition and
+    dropped it; it is now deferred and runs once the stop is done (the editor benefits too). The launch: the
+    stop's butler half (`TriggerBox::non_realtime_transport_stop`) shut the queued slot down again.
+    `transport_stop` now answers once the transport has stopped and the butler work is done (up to 2 s, else an
+    error), `transport_locate_*` once the playhead is there (up to 2 s), and `cue_launch` waits for a stop under
+    way and launches once more if a stop landing just after it took the clip. Checked also with the stop wait
+    switched off (as a stop from the editor would be): 50/50 locates and launches kept; with the old FSM rule
+    50/50 locates were lost. `hypnomix/tests/transport_stop_test.py`: 50x play, stop, locate and 50x play, stop, launch.
+    Checker follow-up: a stop sent 0-80 ms after a play read "stopped" at once (the play was still queued), so the
+    stop landed after the next `cue_launch` and took the clip (3+/40 lost); `transport_stop` now waits two process
+    cycles before it checks (40/40 kept; test step 3).
+  - Fixed (2026-11-26): `cue_set_clip {clear:true}` on a stopped clip left the track's Arrangement silent until
+    the session was reopened (the clear went round `TriggerBox::maybe_swap_pending`, so `_active_slots` kept
+    counting the slot). The box now recounts its playable slots at its next cycle and emits
+    `EmptyStatusChanged`; `cues_test.py` proves it with Drums bounces (sound, silent with a clip, sound again
+    after the clear, sample for sample). Slot changes are not undo steps (as in Ardour).
+  - By design for now: the MCP server answers one request at a time, so `cue_set_clip` (which waits until the clip
+    is in the slot, up to 60 s) holds other calls meanwhile; files no reader opens are refused at once.
+  - Takes: an empty take is saved only while its track still plays one of its own playlists; a track playing
+    another track's playlist loses its empty takes on save.
+  - Groups and sidechains are not in Ardour's undo history (routing never is): the opposite call undoes them.
+  - The test ports are fixed (4921-4943 in `run_all.sh`; meters moved to 4935 in the merge, it shared 4931 with
+    takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
+  - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
+    (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.
+- MPE (branch `mpe`, merging `mpe-harness`, `mpe-order`, `mpe-track` and `mpe-input`, plus B4(c); not pushed;
+  see `hypnomix/MPE.md` for the tools, the tests, the open problems and what only the owner can check with the
+  two controllers). Engine steps A1 and B1 to B4 are done; the page panels, the Python fallback and A2 to A8 wait
+  for the HypnoMix package. New MCP tools: `midi_ports_list`, `midi_monitor_get`, `track_get_mpe` (read only);
+  `midi_port_set_flags`, `midi_track_connect_input`, `midi_track_disconnect_input`, `midi_monitor_stop`,
+  `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Open: the transport-start
+  setup burst lands after the clip's first events and its reset can release a sustain held at the very start;
+  undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect.
+- MPE ordering fixes (plan step B4; upstreamable, see `hypnomix/MPE.md`; (a), (b), (d), (e) on `mpe-order`,
+  (c) on `mpe`):
+  - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of
+    its channel's pressure and bend, so live input arrived as CC 74, note-on, pressure, bend (measured on live
+    CoreMIDI and the Dummy loopback). Pressure and bend now rank after a note-off and before the note-on;
+    `MidiBuffer`'s same-time rule matches, and `MidiBuffer::insert_event` now passes the full status byte (it
+    passed the status with its channel stripped, so it ordered only against channel-1 events)
+    (`hypnomix/tests/mpe/same_time_order_check.sh`, `mpe_input_test.py`).
+  - Fixed: same-time controllers came out of the model in `Parameter` order (type, channel, number), on playback
+    and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed.
+    `Evoral::Sequence` remembers the order controllers were appended at one time and the iterator breaks ties by
+    it (`setup_order`, `setup_spaced`).
+  - Fixed: controllers at exactly tick 0 were lost when the model was written back (save) after a play, and on a
+    second play from the region start: `ControlList`'s search cache had stepped past the point at `left == start`
+    and an inclusive search did not re-search (`setup_tick0`).
+  - Changed: MIDI events in the record-start window (the first recorded cycle plus the capture latency) were
+    skipped; channel state, SysEx and notes struck there (with their note-offs) are now kept at the take's first
+    sample. Exercised only by chance on the Dummy backend (capture latency appeared in 1 to 3 of 4 takes in the
+    builder's runs, in none of 24 takes of the later check or of the `mpe` runs; it cannot be forced); a latency
+    longer than one cycle is not covered.
+  - Fixed: `MidiStateTracker::flush_non_notes` wrote channel pressure on channel 1 only; `resolve_diff` (cue clip
+    edited while playing) wrote pitch bend as 2 bytes with only the low byte, and 0x80 data bytes for pressure
+    the new state has not seen; its controller and poly-pressure arrays had 127 entries, so CC 127 and key 127
+    overran them and `resolve_diff` sent a stray CC 127 (`hypnomix/tests/mpe/state_tracker_check.sh`).
+  - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
+    every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
+    (`dense16`, `dense16_long`).
+- Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
+  history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
+  `banned_in`); upstream Ardour lines are left as they are.

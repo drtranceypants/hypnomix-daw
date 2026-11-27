@@ -88,8 +88,15 @@ public:
 	PBD::Signal<void()> ChannelMaskChanged;
 	PBD::Signal<void()> ChannelModeChanged;
 
+	/** HypnoMix (MPE mode): also drop RPN/NRPN and reset-all-controllers messages (see
+	 *  MPEConfig::is_setup_message), on every channel. Nothing is deleted from the data.
+	 *  @return true iff it changed. */
+	bool set_drop_mpe_setup (bool yn) { return _drop_mpe_setup.exchange (yn) != yn; }
+	bool drop_mpe_setup () const { return _drop_mpe_setup.load (); }
+
 private:
 	std::atomic<uint32_t> _mode_mask;  ///< 16 bits mode, 16 bits mask
+	std::atomic<bool>     _drop_mpe_setup;
 };
 
 } /* namespace ARDOUR */

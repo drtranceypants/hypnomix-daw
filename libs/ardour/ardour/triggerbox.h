@@ -904,6 +904,13 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool empty() const { return _active_slots == 0; }
 	PBD::Signal<void()> EmptyStatusChanged;
 
+	/* Hypnomix: a slot was emptied outside the RT pending-swap path (a
+	 * stopped trigger cleared from the UI): recount the playable slots in
+	 * the next process cycle so empty() (and with it Arrangement playback)
+	 * follows at once.
+	 */
+	void request_slot_recount () { _recount_slots.store (true); }
+
 	int32_t order() const { return _order; }
 	void set_order(int32_t n);
 
@@ -1051,6 +1058,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool                     _stop_all;
 	int32_t                  _active_scene;
 	int32_t                  _active_slots;
+	std::atomic<bool>        _recount_slots;
 	bool                     _locate_armed;
 	bool                     _cancel_locate_armed;
 	bool                     _fast_forwarding;

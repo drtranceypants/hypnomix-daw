@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <set>
 #include <string>
 #include <vector>
@@ -325,6 +326,15 @@ class CoreAudioBackend : public AudioBackend, public PortEngineSharedImpl {
 	bool  _active_ca; /* is running, process thread */
 	bool  _active_fw; /* is running, process thread */
 	bool  _preinit;
+	/* Hypnomix: taking the device's rate back when another program changes it */
+	std::atomic<int> _rate_restoring;
+	int64_t _rate_restore_window_start;
+	int  _rate_restores_in_window;
+	static void* rate_restore_thread (void*);
+	void rate_restore ();
+	void rate_lost ();
+	bool  _pcmio_wedged; /* Hypnomix: a pcm_start () never returned (see pcm_start_with_timeout) */
+	int   pcm_start_with_timeout (uint32_t device_in, uint32_t device_out);
 	bool  _freewheeling;
 	bool  _freewheel;
 	bool  _freewheel_ack;

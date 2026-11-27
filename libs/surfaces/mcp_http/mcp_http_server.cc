@@ -17,12 +17,14 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iomanip>
 #include <map>
@@ -32,6 +34,15 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+
+#include <functional>
+#include <limits>
+
+#include <glib/gstdio.h>
+#include <glibmm/fileutils.h>
+#include <glibmm/miscutils.h>
+
+#include "pbd/compose.h"
 
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
@@ -49,6 +60,28 @@
 
 #include "ardour/amp.h"
 #include "ardour/audio_track.h"
+#include "ardour/audiofilesource.h"
+#include "ardour/automation_list.h"
+#include "ardour/export_analysis.h"
+#include "ardour/export_channel_configuration.h"
+#include "ardour/export_filename.h"
+#include "ardour/export_format_specification.h"
+#include "ardour/export_handler.h"
+#include "ardour/export_preset.h"
+#include "ardour/export_profile_manager.h"
+#include "ardour/export_status.h"
+#include "ardour/export_timespan.h"
+#include "ardour/audioengine.h"
+#include "ardour/session_event.h"
+#include "ardour/file_source.h"
+#include "ardour/filename_extensions.h"
+#include "ardour/import_status.h"
+#include "ardour/meter.h"
+#include "ardour/operations.h"
+#include "ardour/smf_source.h"
+#include "ardour/source_factory.h"
+#include "ardour/utils.h"
+#include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
 #include "ardour/dB.h"
 #include "ardour/internal_send.h"
@@ -57,6 +90,10 @@
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
+#include "ardour/midi_port.h"      /* Hypnomix: MIDI inputs and the monitor */
+#include "ardour/midi_input_tap.h"
+#include "ardour/port_manager.h"
+#include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
@@ -66,15 +103,31 @@
 #include "ardour/rc_configuration.h"
 #include "ardour/region.h"
 #include "ardour/region_factory.h"
+#include "ardour/session_playlists.h" /* Hypnomix: ab_list */
+#include "ardour/triggerbox.h"        /* Hypnomix: cue tools */
+#include "ardour/region_warp.h"
 #include "ardour/route.h"
+#include "ardour/route_group.h"
+#include "ardour/audio_port.h"
+#include "ardour/port_set.h"
+#include "ardour/send.h"
+#include "ardour/bundle.h"
+#include "ardour/io.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
 #include "ardour/session_event.h"
 #include "ardour/source.h"
 #include "ardour/stripable.h"
+#include "ardour/take_comp.h"
+#include "ardour/playlist_factory.h"
+#include "ardour/session_playlists.h"
 #include "ardour/tempo.h"
 #include "ardour/track.h"
 
+#include "ardour/audio_port.h"
+#include "ardour/export_channel.h"
+
+#include "hx_meters.h"
 #include "mcp_http_server.h"
 
 namespace pt = boost::property_tree;
@@ -232,7 +285,13 @@ canonical_tool_name (std::string tool_name)
 		"region",
 		"plugin",
 		"midi_region",
-		"midi_note"
+		"midi_note",
+		"meters",
+		"export",
+		"group", /* Hypnomix: group_create etc. */
+		"cue",   /* Hypnomix: cue_list, cue_set_clip, ... */
+		"scene", /* Hypnomix: scene_launch */
+		"ab"     /* Hypnomix: ab_list, ab_use_playlist */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -1850,6 +1909,8 @@ create_midi_region_on_track (
 		return false;
 	}
 
+	midi_track->mpe_prepare_source (midi_src); /* Hypnomix MPE: Discrete bend, pressure, CC 74 on an MPE track */
+
 	ARDOUR::SourceList srcs;
 	srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
 	if (srcs.empty () || !srcs.front ()) {
@@ -2753,6 +2814,15 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 		if (c) {
 			ss << ",\"currentValue\":" << c->get_value ()
 			   << ",\"currentInterface\":" << c->internal_to_interface (c->get_value ());
+		} else if (pip->parameter_is_output (controlid)) {
+			/* Hypnomix: output ports (meters and readings, e.g. Hypnomix Probe / Main) have no
+			 * AutomationControl; report the plugin's live value (never NaN/inf, which JSON cannot carry) */
+			float v = pip->get_parameter (controlid);
+			if (!std::isfinite (v)) {
+				v = pd.lower;
+			}
+			ss << ",\"currentValue\":" << v
+			   << ",\"currentInterface\":" << (pd.upper > pd.lower ? (v - pd.lower) / (pd.upper - pd.lower) : 0.f);
 		} else {
 			ss << ",\"currentValue\":0"
 			   << ",\"currentInterface\":0";
@@ -3008,6 +3078,5388 @@ region_info_json (
 	return ss.str ();
 }
 
+/* ------------------------------------------------------------------------
+ * Hypnomix: tools for the web UI and the Assistant
+ * (session/import_audio, region/get_peaks, meters/get, region/set_fades,
+ *  region/set_envelope, region/mute, region/remove, track/set_color,
+ *  track/reorder, track/remove, session/export_mix, export/status,
+ *  session/list_snapshots).
+ *
+ * Threading: libwebsockets runs every request on the MCP service thread. Anything
+ * that changes the session (adds tracks, edits playlists, undo history, removes
+ * routes, starts an export) is handed to the session's UI event loop with
+ * hx_run_on_ui () and the service thread waits for the answer, so these edits
+ * happen on the same thread as the editor's own. Read-only tools (peaks,
+ * meters, snapshot list, export status) run on the service thread, the way the
+ * GTK waveform and meter threads read the same data. Without an event loop
+ * (headless) the work runs inline.
+ * ------------------------------------------------------------------------ */
+
+typedef ARDOUR::samplecnt_t samplecnt_t;
+
+struct HxUiCall {
+	std::mutex              m;
+	std::condition_variable cv;
+	bool                    done      = false;
+	bool                    abandoned = false; /* the waiter gave up: do not run (the session may be gone) */
+	std::string             result;
+};
+
+/* set by MCPHttpServer::stop () before it joins the service thread (on the UI thread),
+ * so service-thread waits on the UI thread give up instead of stalling the join */
+static std::atomic<bool> hx_stopping (false);
+
+static std::string
+hx_guarded (const std::string& id, const std::function<std::string ()>& fn)
+{
+	try {
+		return fn ();
+	} catch (std::exception const& e) {
+		return jsonrpc_error (id, -32603, std::string ("Internal error: ") + e.what ());
+	} catch (...) {
+		return jsonrpc_error (id, -32603, "Internal error");
+	}
+}
+
+static std::string
+hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::function<std::string ()> fn)
+{
+	if (!loop) {
+		return hx_guarded (id, fn);
+	}
+
+	std::shared_ptr<HxUiCall> call (new HxUiCall);
+
+	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [call, id, fn] () {
+		{
+			std::lock_guard<std::mutex> lk (call->m);
+			if (call->abandoned) {
+				return;
+			}
+		}
+		std::string r = hx_guarded (id, fn);
+		{
+			std::lock_guard<std::mutex> lk (call->m);
+			call->result = r;
+			call->done   = true;
+		}
+		call->cv.notify_all ();
+	});
+
+	if (!queued) {
+		return hx_guarded (id, fn);
+	}
+
+	std::unique_lock<std::mutex> lk (call->m);
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	while (!call->done) {
+		if (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline) {
+			call->abandoned = true;
+			return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog, or the session is closing); the change was not applied unless it had already started");
+		}
+		call->cv.wait_for (lk, std::chrono::milliseconds (100));
+	}
+	return call->result;
+}
+
+/* Hypnomix: the transport tools are requests to the process thread. A stop is
+ * done only when the state machine is Stopped and the butler has finished its
+ * non-realtime half (non_realtime_stop shuts every cue slot down, so a launch
+ * sent before that is lost). These waits poll from the MCP service thread; the
+ * stop itself runs in the process and butler threads, which never wait on this
+ * thread or on the UI event loop.
+ */
+static bool
+hx_transport_stop_settled (ARDOUR::Session& session)
+{
+	return session.transport_stopped () && !session.transport_locating () && !session.transport_work_pending ();
+}
+
+static bool
+hx_wait_transport (std::function<bool ()> done, int timeout_ms)
+{
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	while (!done ()) {
+		if (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline) {
+			return done ();
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (5));
+	}
+	return true;
+}
+
+/* Hypnomix: wait until the process thread has run two full cycles (bounded). A transport request is queued
+ * for the next cycle; until then the state still reads as before the request (a stop sent right after a play
+ * reads "stopped" while the play is still in the queue, and the stop then lands after the caller moved on). */
+static void
+hx_wait_process_cycles (int timeout_ms)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return;
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	samplecnt_t last = ae->processed_samples ();
+	int changes = 0;
+	while (changes < 2 && !hx_stopping.load () && std::chrono::steady_clock::now () < deadline) {
+		std::this_thread::sleep_for (std::chrono::milliseconds (1));
+		const samplecnt_t now = ae->processed_samples ();
+		if (now != last) {
+			last = now;
+			++changes;
+		}
+	}
+}
+
+/* a stop that is still under way (declicking, or its butler work queued) */
+static bool
+hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
+{
+	if (!session.transport_stopped_or_stopping () || hx_transport_stop_settled (session)) {
+		return true;
+	}
+	return hx_wait_transport ([&session] () { return !session.transport_stopped_or_stopping () || hx_transport_stop_settled (session); }, timeout_ms);
+}
+
+static std::string
+hx_result (const std::string& id, const std::string& text, const std::string& structured)
+{
+	return jsonrpc_result (id, std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"") + json_escape (text) + "\"}],\"structuredContent\":" + structured + "}");
+}
+
+static const pt::ptree*
+hx_arg_node (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return 0;
+	}
+	for (const char* k : keys) {
+		pt::ptree::const_assoc_iterator it = args->find (k);
+		if (it != args->not_found ()) {
+			return &it->second;
+		}
+	}
+	return 0;
+}
+
+static std::optional<std::string>
+hx_arg_string (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n || !n->empty ()) {
+		return std::nullopt;
+	}
+	return n->data ();
+}
+
+/* false if the argument is present but not a finite number */
+static bool
+hx_arg_number (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<double>& out)
+{
+	out = std::nullopt;
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n) {
+		return true;
+	}
+	if (!n->empty ()) {
+		return false;
+	}
+	const std::string& s = n->data ();
+	if (s.empty () || s == "null") {
+		return true;
+	}
+	char*        end = 0;
+	const double v   = std::strtod (s.c_str (), &end);
+	if (!end || *end != '\0' || !std::isfinite (v)) {
+		return false;
+	}
+	out = v;
+	return true;
+}
+
+static bool
+hx_arg_bool (const pt::ptree& root, std::initializer_list<const char*> keys, bool dflt)
+{
+	std::optional<std::string> s = hx_arg_string (root, keys);
+	if (!s) {
+		return dflt;
+	}
+	if (*s == "true" || *s == "1") {
+		return true;
+	}
+	if (*s == "false" || *s == "0") {
+		return false;
+	}
+	return dflt;
+}
+
+static std::string
+hx_db_json (float db)
+{
+	if (!std::isfinite (db) || db < -192.f) {
+		return "null";
+	}
+	char buf[32];
+	snprintf (buf, sizeof (buf), "%.2f", db);
+	return buf;
+}
+
+static std::shared_ptr<ARDOUR::AudioRegion>
+hx_audio_region (const pt::ptree& root, std::string& err)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || rid->empty ()) {
+		err = "Missing region_id";
+		return std::shared_ptr<ARDOUR::AudioRegion> ();
+	}
+	std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (*rid);
+	if (!r) {
+		err = "Region not found";
+		return std::shared_ptr<ARDOUR::AudioRegion> ();
+	}
+	std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+	if (!ar) {
+		err = "Region is not an audio region";
+	}
+	return ar;
+}
+
+static std::string
+hx_route_id_arg (const pt::ptree& root)
+{
+	std::optional<std::string> s = hx_arg_string (root, { "track_id", "trackId", "id" });
+	return s ? *s : std::string ();
+}
+
+/* ---- session/import_audio -------------------------------------------- */
+
+static std::string
+hx_session_import_audio (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const pt::ptree* pn = hx_arg_node (root, { "paths" });
+	if (!pn || pn->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing paths (an array of absolute audio file paths)");
+	}
+
+	std::vector<std::string> paths;
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		paths.push_back (i->second.data ());
+	}
+
+	std::vector<std::string> names;
+	if (const pt::ptree* nn = hx_arg_node (root, { "names" })) {
+		for (pt::ptree::const_iterator i = nn->begin (); i != nn->end (); ++i) {
+			names.push_back (i->second.data ());
+		}
+	}
+
+	const std::string mode = hx_arg_string (root, { "mode" }).value_or ("new_tracks");
+	if (mode != "new_tracks" && mode != "to_track") {
+		return jsonrpc_error (id, -32602, "mode must be \"new_tracks\" or \"to_track\"");
+	}
+
+	const std::string track_id = hx_route_id_arg (root);
+	if (mode == "to_track") {
+		if (track_id.empty ()) {
+			return jsonrpc_error (id, -32602, "mode \"to_track\" needs track_id");
+		}
+		if (!std::dynamic_pointer_cast<ARDOUR::AudioTrack> (route_by_mcp_id (session, track_id))) {
+			return jsonrpc_error (id, -32602, "track_id is not an audio track in this session");
+		}
+	}
+
+	std::optional<double> pos_opt;
+	if (!hx_arg_number (root, { "position_samples", "positionSamples" }, pos_opt) || (pos_opt && *pos_opt < 0)) {
+		return jsonrpc_error (id, -32602, "position_samples must be a number >= 0");
+	}
+	const samplepos_t position = pos_opt ? (samplepos_t) llround (*pos_opt) : 0;
+
+	for (std::vector<std::string>::const_iterator p = paths.begin (); p != paths.end (); ++p) {
+		if (p->empty () || !Glib::path_is_absolute (*p)) {
+			return jsonrpc_error (id, -32602, std::string ("Not an absolute path: ") + *p);
+		}
+		if (!Glib::file_test (*p, Glib::FILE_TEST_IS_REGULAR)) {
+			return jsonrpc_error (id, -32602, std::string ("File not found: ") + *p);
+		}
+		if (ARDOUR::SMFSource::safe_midi_file_extension (*p)) {
+			return jsonrpc_error (id, -32602, std::string ("MIDI files are not handled by session_import_audio: ") + *p);
+		}
+	}
+
+	/* 1. copy (and sample-rate convert) each file into the session's sound folder,
+	 * off the UI thread, as the editor's import thread does. One file per call so
+	 * each file's channel sources stay together. */
+	std::vector<ARDOUR::SourceList> per_file;
+	std::vector<std::string>        failed;
+	{
+		ARDOUR::Session::StateProtector sp (&session);
+		for (std::vector<std::string>::const_iterator p = paths.begin (); p != paths.end (); ++p) {
+			ARDOUR::ImportStatus status;
+			status.paths.push_back (*p);
+			status.current                 = 1;
+			status.total                   = 1;
+			status.quality                 = ARDOUR::SrcBest;
+			status.freeze                  = false;
+			status.replace_existing_source = false;
+			status.split_midi_channels     = false;
+			status.import_markers          = false;
+			status.midi_track_name_source  = ARDOUR::SMFTrackNumber;
+			status.all_done                = false;
+			status.done                    = false;
+			status.cancel                  = false;
+
+			session.import_files (status);
+
+			ARDOUR::SourceList srcs;
+			if (!status.cancel) {
+				for (ARDOUR::SourceList::const_iterator s = status.sources.begin (); s != status.sources.end (); ++s) {
+					if (std::dynamic_pointer_cast<ARDOUR::AudioSource> (*s) && !(*s)->empty ()) {
+						srcs.push_back (*s);
+					}
+				}
+			}
+			if (srcs.empty ()) {
+				failed.push_back (*p);
+			}
+			per_file.push_back (srcs);
+		}
+	}
+
+	if (failed.size () == paths.size ()) {
+		return jsonrpc_error (id, -32000, "Import failed for every file (unreadable or unsupported audio)");
+	}
+
+	/* 2. make regions and tracks on the UI thread, as one undo step for the playlist edits */
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, paths, names, mode, track_id, position, per_file, failed] () -> std::string {
+		ARDOUR::Session& s = *sess;
+
+		std::shared_ptr<ARDOUR::AudioTrack> target;
+		if (mode == "to_track") {
+			target = std::dynamic_pointer_cast<ARDOUR::AudioTrack> (route_by_mcp_id (s, track_id));
+			if (!target) {
+				return jsonrpc_error (id, -32602, "track_id is not an audio track in this session");
+			}
+		}
+
+		std::ostringstream items;
+		std::vector<std::string> fail = failed;
+		samplepos_t pos       = position;
+		bool        in_cmd    = false;
+		int         n_ok      = 0;
+
+		for (size_t i = 0; i < paths.size (); ++i) {
+			const ARDOUR::SourceList& srcs = per_file[i];
+			if (srcs.empty ()) {
+				continue;
+			}
+
+			std::string region_name = ARDOUR::region_name_from_path (paths[i], srcs.size () > 1, false);
+			while (ARDOUR::RegionFactory::region_by_name (region_name)) {
+				region_name = ARDOUR::bump_name_once (region_name, '.');
+			}
+
+			PBD::PropertyList plist;
+			plist.add (ARDOUR::Properties::start, Temporal::timepos_t (Temporal::AudioTime));
+			plist.add (ARDOUR::Properties::length, srcs[0]->length ());
+			plist.add (ARDOUR::Properties::name, region_name);
+			plist.add (ARDOUR::Properties::layer, 0);
+			plist.add (ARDOUR::Properties::whole_file, true);
+			plist.add (ARDOUR::Properties::external, true);
+			plist.add (ARDOUR::Properties::opaque, true);
+
+			std::shared_ptr<ARDOUR::Region> whole = ARDOUR::RegionFactory::create (srcs, plist);
+			if (!whole) {
+				fail.push_back (paths[i]);
+				continue;
+			}
+			std::shared_ptr<ARDOUR::Region> region (ARDOUR::RegionFactory::create (whole, whole->derive_properties ()));
+
+			std::shared_ptr<ARDOUR::AudioTrack> track = target;
+			if (!track) {
+				const uint32_t in_chans  = srcs.size ();
+				uint32_t       out_chans = in_chans;
+				if ((ARDOUR::Config->get_output_auto_connect () & ARDOUR::AutoConnectMaster) && s.master_out ()) {
+					out_chans = s.master_out ()->n_inputs ().n_audio ();
+				}
+				ARDOUR::AudioTrackList at (s.new_audio_track (in_chans, out_chans, std::shared_ptr<ARDOUR::RouteGroup> (), 1, std::string (),
+				                                              ARDOUR::PresentationInfo::max_order, ARDOUR::Normal, true, false));
+				if (at.empty ()) {
+					fail.push_back (paths[i]);
+					continue;
+				}
+				track = at.front ();
+				if (ARDOUR::Config->get_strict_io ()) {
+					track->set_strict_io (true);
+				}
+				std::string tname = (i < names.size () && !names[i].empty ()) ? names[i] : std::string (PBD::basename_nosuffix (paths[i]));
+				track->set_name (tname);
+			}
+
+			if (!in_cmd) {
+				/* Operations::insert_file (as the editor's import) also makes the session
+				 * range grow to cover the new regions */
+				s.begin_reversible_command (Operations::insert_file);
+				in_cmd = true;
+			}
+			std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
+			pl->clear_changes ();
+			pl->add_region (region, Temporal::timepos_t (pos));
+			s.add_command (new PBD::StatefulDiffCommand (pl));
+
+			if (n_ok++) {
+				items << ",";
+			}
+			items << "{\"path\":\"" << json_escape (paths[i]) << "\""
+			      << ",\"trackId\":\"" << json_escape (track->id ().to_s ()) << "\""
+			      << ",\"trackName\":\"" << json_escape (track->name ()) << "\""
+			      << ",\"newTrack\":" << (target ? "false" : "true")
+			      << ",\"regionId\":\"" << json_escape (region->id ().to_s ()) << "\""
+			      << ",\"regionName\":\"" << json_escape (region->name ()) << "\""
+			      << ",\"positionSample\":" << region->position_sample ()
+			      << ",\"lengthSamples\":" << region->length_samples ()
+			      << ",\"channels\":" << srcs.size () << ",\"sourceFiles\":[";
+			for (size_t k = 0; k < srcs.size (); ++k) {
+				std::shared_ptr<ARDOUR::FileSource> fs = std::dynamic_pointer_cast<ARDOUR::FileSource> (srcs[k]);
+				items << (k ? "," : "") << "\"" << json_escape (fs ? std::string (fs->path ()) : std::string (srcs[k]->name ())) << "\"";
+			}
+			items << "]}";
+
+			if (target) {
+				pos += region->length_samples ();
+			}
+		}
+
+		if (in_cmd) {
+			s.commit_reversible_command ();
+		}
+
+		for (size_t i = 0; i < per_file.size (); ++i) {
+			for (ARDOUR::SourceList::const_iterator x = per_file[i].begin (); x != per_file[i].end (); ++x) {
+				ARDOUR::SourceFactory::setup_peakfile (*x, true);
+			}
+		}
+
+		if (n_ok == 0) {
+			return jsonrpc_error (id, -32000, "Import failed: no regions could be created");
+		}
+
+		std::ostringstream st;
+		st << "{\"mode\":\"" << mode << "\",\"imported\":[" << items.str () << "],\"failed\":" << json_string_array (fail)
+		   << ",\"undoable\":\"the playlist edits are one undo step (insert file); new tracks are not removed by undo\"}";
+		return hx_result (id, string_compose ("Imported %1 file(s)", n_ok), st.str ());
+	});
+}
+
+/* ---- region/get_peaks ------------------------------------------------- */
+
+static std::string
+hx_region_get_peaks (const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+
+	std::optional<double> width, spp, chan, start_opt, len_opt;
+	if (!hx_arg_number (root, { "width_px", "widthPx" }, width) || !hx_arg_number (root, { "samples_per_pixel", "samplesPerPixel" }, spp) || !hx_arg_number (root, { "channel" }, chan) || !hx_arg_number (root, { "start_samples", "startSamples" }, start_opt) || !hx_arg_number (root, { "length_samples", "lengthSamples" }, len_opt)) {
+		return jsonrpc_error (id, -32602, "width_px, samples_per_pixel, channel, start_samples and length_samples must be numbers");
+	}
+	if (!width && !spp) {
+		return jsonrpc_error (id, -32602, "Provide width_px or samples_per_pixel");
+	}
+
+	const samplecnt_t rlen  = ar->length_samples ();
+	const samplecnt_t start = start_opt ? (samplecnt_t) llround (*start_opt) : 0;
+	if (start < 0 || start >= rlen) {
+		return jsonrpc_error (id, -32602, "start_samples must be inside the region (0 .. length-1)");
+	}
+	/* compare as doubles first: a huge length_samples overflows start + cnt */
+	if (len_opt && (*len_opt < 1 || *len_opt > (double) (rlen - start))) {
+		return jsonrpc_error (id, -32602, "length_samples must be > 0 and end inside the region");
+	}
+	samplecnt_t cnt = len_opt ? (samplecnt_t) llround (*len_opt) : (rlen - start);
+	if (cnt <= 0 || cnt > rlen - start) {
+		return jsonrpc_error (id, -32602, "length_samples must be > 0 and end inside the region");
+	}
+
+	double      samples_per_pixel;
+	samplecnt_t npeaks;
+	if (width) {
+		if (*width < 1) {
+			return jsonrpc_error (id, -32602, "width_px must be >= 1");
+		}
+		if (*width > 40000) {
+			return jsonrpc_error (id, -32602, "Too many peaks requested (max 40000 per call)");
+		}
+		npeaks            = (samplecnt_t) llround (*width);
+		samples_per_pixel = (double) cnt / (double) npeaks;
+	} else {
+		if (*spp < 1) {
+			return jsonrpc_error (id, -32602, "samples_per_pixel must be >= 1");
+		}
+		samples_per_pixel = *spp;
+		npeaks            = (samplecnt_t) std::ceil ((double) cnt / samples_per_pixel);
+	}
+	if (npeaks > 40000) {
+		return jsonrpc_error (id, -32602, "Too many peaks requested (max 40000 per call)");
+	}
+	if (samples_per_pixel < 1.0) {
+		samples_per_pixel = 1.0;
+	}
+
+	const uint32_t nchan = ar->n_channels ();
+	uint32_t       c0 = 0, c1 = nchan;
+	if (chan) {
+		if (*chan < 0 || *chan >= nchan) {
+			return jsonrpc_error (id, -32602, string_compose ("channel must be 0 .. %1", nchan - 1));
+		}
+		c0 = (uint32_t) *chan;
+		c1 = c0 + 1;
+	}
+	/* the HTTP layer cuts responses over ~2 MiB (one lws_write), so keep the
+	 * JSON well under that: at most 40000 [min,max] pairs over all channels (the text mirror doubles the size) */
+	if (npeaks * (samplecnt_t) (c1 - c0) > 40000) {
+		return jsonrpc_error (id, -32602, string_compose ("Too many peaks requested: width x channels must be <= 40000 (here %1 x %2); ask for one channel or a sub-range", npeaks, c1 - c0));
+	}
+
+	std::vector<ARDOUR::PeakData> buf (npeaks);
+	std::ostringstream            st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"channelsInRegion\":" << nchan
+	   << ",\"startSamples\":" << start
+	   << ",\"lengthSamples\":" << cnt
+	   << ",\"samplesPerPixel\":" << samples_per_pixel
+	   << ",\"npeaks\":" << npeaks
+	   << ",\"includesRegionGain\":true,\"includesFadesAndEnvelope\":false"
+	   << ",\"channels\":[";
+
+	/* while a peak file is still being built, read_peaks () returns zeros, not an error: a fresh import would
+	 * draw as silence. Say "not ready" instead, so clients retry. */
+	for (uint32_t c = c0; c < c1; ++c) {
+		std::shared_ptr<ARDOUR::AudioSource> src = ar->audio_source (c);
+		if (src && !src->peaks_built ()) {
+			return jsonrpc_error (id, -32002, "Peaks are not ready for this region yet (the peak file is still being built); try again shortly");
+		}
+	}
+
+	char num[48];
+	for (uint32_t c = c0; c < c1; ++c) {
+		std::fill (buf.begin (), buf.end (), ARDOUR::PeakData ());
+		const samplecnt_t got = ar->read_peaks (buf.data (), npeaks, ar->start_sample () + start, cnt, c, samples_per_pixel);
+		if (got <= 0) {
+			return jsonrpc_error (id, -32002, "Peaks are not ready for this region yet (the peak file is still being built); try again shortly");
+		}
+		st << (c > c0 ? "," : "") << "{\"channel\":" << c << ",\"peaks\":[";
+		for (samplecnt_t k = 0; k < got; ++k) {
+			snprintf (num, sizeof (num), "%s[%.4f,%.4f]", k ? "," : "", std::isfinite (buf[k].min) ? buf[k].min : 0.f, std::isfinite (buf[k].max) ? buf[k].max : 0.f);   /* NaN/inf is not JSON */
+			st << num;
+		}
+		st << "]}";
+	}
+	st << "]}";
+	return hx_result (id, "Region peaks", st.str ());
+}
+
+/* ---- meters/get -------------------------------------------------------- */
+
+static const char*
+hx_meter_point_string (ARDOUR::MeterPoint mp)
+{
+	switch (mp) {
+		case ARDOUR::MeterInput: return "input";
+		case ARDOUR::MeterPreFader: return "pre_fader";
+		case ARDOUR::MeterPostFader: return "post_fader";
+		case ARDOUR::MeterOutput: return "output";
+		case ARDOUR::MeterCustom: return "custom";
+	}
+	return "unknown";
+}
+
+static bool
+hx_meter_has_rms (ARDOUR::MeterType t)
+{
+	return (t & (ARDOUR::MeterKrms | ARDOUR::MeterK20 | ARDOUR::MeterK14 | ARDOUR::MeterK12)) != 0;
+}
+
+static std::string
+hx_route_meter_json (const std::shared_ptr<ARDOUR::Route>& route)
+{
+	std::shared_ptr<ARDOUR::PeakMeter> meter = route->peak_meter ();
+	std::ostringstream                 ss;
+	ss << "{\"id\":\"" << json_escape (route->id ().to_s ()) << "\",\"name\":\"" << json_escape (route->name ()) << "\"";
+	if (!meter) {
+		ss << ",\"channels\":[]}";
+		return ss.str ();
+	}
+	const ARDOUR::MeterType type    = meter->meter_type ();
+	const bool              has_rms = hx_meter_has_rms (type);
+	const uint32_t          n_midi  = meter->input_streams ().n_midi ();
+	const uint32_t          n_audio = meter->input_streams ().n_audio ();
+
+	ss << ",\"meterPoint\":\"" << hx_meter_point_string (route->meter_point ()) << "\""
+	   << ",\"meterType\":\"" << json_escape (enum_2_string (type)) << "\""
+	   << ",\"rmsAvailable\":" << (has_rms ? "true" : "false");
+
+	float peak_all = -std::numeric_limits<float>::infinity ();
+	float max_all  = -std::numeric_limits<float>::infinity ();
+	float rms_all  = -std::numeric_limits<float>::infinity ();
+	ss << ",\"channels\":[";
+	for (uint32_t c = 0; c < n_audio; ++c) {
+		const float pk = meter->meter_level (n_midi + c, ARDOUR::MeterPeak);
+		const float mx = meter->meter_level (n_midi + c, ARDOUR::MeterMaxPeak);
+		peak_all       = std::max (peak_all, pk);
+		max_all        = std::max (max_all, mx);
+		ss << (c ? "," : "") << "{\"peakDb\":" << hx_db_json (pk) << ",\"maxPeakDb\":" << hx_db_json (mx);
+		if (has_rms) {
+			const float r = meter->meter_level (n_midi + c, ARDOUR::MeterKrms);
+			rms_all       = std::max (rms_all, r);
+			ss << ",\"rmsDb\":" << hx_db_json (r);
+		} else {
+			ss << ",\"rmsDb\":null";
+		}
+		ss << "}";
+	}
+	ss << "],\"peakDb\":" << hx_db_json (peak_all) << ",\"maxPeakDb\":" << hx_db_json (max_all)
+	   << ",\"rmsDb\":" << (has_rms ? hx_db_json (rms_all) : std::string ("null")) << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_meters_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+	std::vector<std::string>                    missing;
+
+	if (const pt::ptree* ids = hx_arg_node (root, { "route_ids", "routeIds" })) {
+		for (pt::ptree::const_iterator i = ids->begin (); i != ids->end (); ++i) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, i->second.data ());
+			if (r) {
+				routes.push_back (r);
+			} else {
+				missing.push_back (i->second.data ());
+			}
+		}
+	} else {
+		std::shared_ptr<ARDOUR::RouteList const> rl = session.get_routes ();
+		for (ARDOUR::RouteList::const_iterator i = rl->begin (); i != rl->end (); ++i) {
+			if ((*i)->is_master () || (*i)->is_monitor () || (*i)->is_auditioner () || (*i)->is_surround_master ()) {
+				continue;
+			}
+			routes.push_back (*i);
+		}
+		std::sort (routes.begin (), routes.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+			return a->presentation_info ().order () < b->presentation_info ().order ();
+		});
+	}
+
+	if (hx_arg_bool (root, { "ensure_rms", "ensureRms" }, false)) {
+		std::vector<std::shared_ptr<ARDOUR::Route>> all = routes;
+		if (session.master_out ()) {
+			all.push_back (session.master_out ());
+		}
+		std::string r = hx_run_on_ui (loop, id, 5000, [all, id] () -> std::string {
+			for (auto const& rt : all) {
+				if (rt->peak_meter () && !hx_meter_has_rms (rt->meter_type ())) {
+					rt->set_meter_type (ARDOUR::MeterKrms);
+				}
+			}
+			return std::string ();
+		});
+		if (!r.empty ()) {
+			return r;
+		}
+	}
+
+	std::ostringstream st;
+	st << "{\"sample\":" << session.transport_sample ()
+	   << ",\"rolling\":" << (session.transport_rolling () ? "true" : "false")
+	   << ",\"routes\":[";
+	for (size_t i = 0; i < routes.size (); ++i) {
+		st << (i ? "," : "") << hx_route_meter_json (routes[i]);
+	}
+	st << "],\"master\":";
+	if (session.master_out ()) {
+		st << hx_route_meter_json (session.master_out ());
+	} else {
+		st << "null";
+	}
+	st << ",\"loudness\":null"
+	   << ",\"loudnessNote\":\"Live loudness (momentary, short-term, integrated LUFS), true peak, correlation and bands are on the meter stream (meters_stream_info); session_export_mix reports a bounce's\""
+	   << ",\"missing\":" << json_string_array (missing) << "}";
+	return hx_result (id, "Meters", st.str ());
+}
+
+/* ---- region/set_fades, set_envelope, mute, remove ---------------------- */
+
+static bool
+hx_fade_shape (const std::string& s, ARDOUR::FadeShape& shape)
+{
+	if (s == "linear") {
+		shape = ARDOUR::FadeLinear;
+	} else if (s == "fast") {
+		shape = ARDOUR::FadeFast;
+	} else if (s == "slow") {
+		shape = ARDOUR::FadeSlow;
+	} else if (s == "constant_power" || s == "constantPower") {
+		shape = ARDOUR::FadeConstantPower;
+	} else if (s == "symmetric") {
+		shape = ARDOUR::FadeSymmetric;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_fades_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	std::ostringstream ss;
+	ss << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"lengthSamples\":" << ar->length_samples ()
+	   << ",\"fadeIn\":{\"lengthSamples\":" << ar->fade_in_length ().samples () << ",\"active\":" << (ar->fade_in_active () ? "true" : "false") << "}"
+	   << ",\"fadeOut\":{\"lengthSamples\":" << ar->fade_out_length ().samples () << ",\"active\":" << (ar->fade_out_active () ? "true" : "false") << "}}";
+	return ss.str ();
+}
+
+static std::string
+hx_region_set_fades (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> fin, fout;
+	if (!hx_arg_number (root, { "fade_in_samples", "fadeInSamples" }, fin) || !hx_arg_number (root, { "fade_out_samples", "fadeOutSamples" }, fout)) {
+		return jsonrpc_error (id, -32602, "fade_in_samples and fade_out_samples must be numbers");
+	}
+	std::optional<std::string> shape_s     = hx_arg_string (root, { "shape" });
+	std::optional<std::string> shape_in_s  = hx_arg_string (root, { "shape_in", "shapeIn" });
+	std::optional<std::string> shape_out_s = hx_arg_string (root, { "shape_out", "shapeOut" });
+	if (!shape_in_s) {
+		shape_in_s = shape_s;
+	}
+	if (!shape_out_s) {
+		shape_out_s = shape_s;
+	}
+	ARDOUR::FadeShape shape_in = ARDOUR::FadeLinear, shape_out = ARDOUR::FadeLinear;
+	if ((shape_in_s && !hx_fade_shape (*shape_in_s, shape_in)) || (shape_out_s && !hx_fade_shape (*shape_out_s, shape_out))) {
+		return jsonrpc_error (id, -32602, "shape must be one of linear, fast, slow, constant_power, symmetric");
+	}
+	if (!fin && !fout && !shape_in_s && !shape_out_s) {
+		return jsonrpc_error (id, -32602, "Provide fade_in_samples, fade_out_samples and/or shape");
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, fin, fout, shape_in_s, shape_out_s, shape_in, shape_out] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const samplecnt_t len = ar->length_samples ();
+		if ((fin && (*fin < 0 || *fin > len)) || (fout && (*fout < 0 || *fout > len))) {
+			return jsonrpc_error (id, -32602, "Fade lengths must be between 0 and the region length");
+		}
+
+		sess->begin_reversible_command ("set region fades");
+		ar->clear_changes ();
+
+		if (fin || shape_in_s) {
+			std::shared_ptr<ARDOUR::AutomationList> al = ar->fade_in ();
+			XMLNode&                                before = al->get_state ();
+			const samplecnt_t                       l      = fin ? (samplecnt_t) llround (*fin) : ar->fade_in_length ().samples ();
+			if (shape_in_s) {
+				ar->set_fade_in (shape_in, std::max<samplecnt_t> (l, 1));
+			} else {
+				ar->set_fade_in_length (std::max<samplecnt_t> (l, 1));
+			}
+			ar->set_fade_in_active (l > 0);
+			XMLNode& after = ar->fade_in ()->get_state ();
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*ar->fade_in ().get (), &before, &after));
+		}
+		if (fout || shape_out_s) {
+			std::shared_ptr<ARDOUR::AutomationList> al = ar->fade_out ();
+			XMLNode&                                before = al->get_state ();
+			const samplecnt_t                       l      = fout ? (samplecnt_t) llround (*fout) : ar->fade_out_length ().samples ();
+			if (shape_out_s) {
+				ar->set_fade_out (shape_out, std::max<samplecnt_t> (l, 1));
+			} else {
+				ar->set_fade_out_length (std::max<samplecnt_t> (l, 1));
+			}
+			ar->set_fade_out_active (l > 0);
+			XMLNode& after = ar->fade_out ()->get_state ();
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*ar->fade_out ().get (), &before, &after));
+		}
+		sess->add_command (new PBD::StatefulDiffCommand (ar));
+		sess->commit_reversible_command ();
+
+		return hx_result (id, "Region fades set", hx_fades_json (ar));
+	});
+}
+
+static std::string
+hx_envelope_points_json (const std::shared_ptr<ARDOUR::AutomationList>& env)
+{
+	std::ostringstream ss;
+	ss << "[";
+	bool first = true;
+	for (Evoral::ControlList::const_iterator i = env->begin (); i != env->end (); ++i) {
+		ss << (first ? "" : ",") << "[" << (*i)->when.samples () << "," << (*i)->value << "]";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_region_set_envelope (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar0 = hx_audio_region (root, err);
+	if (!ar0) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const pt::ptree* pn = hx_arg_node (root, { "points" });
+	if (!pn || (pn->empty () && !pn->data ().empty ())) { /* missing, or a scalar instead of an array */
+		return jsonrpc_error (id, -32602, "Missing points ([[t_samples, gain], ...], t relative to the region start, gain linear 0..2; [] resets)");
+	}
+	std::vector<std::pair<samplepos_t, double>> pts;
+	const samplecnt_t                            len = ar0->length_samples ();
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		std::vector<double> v;
+		for (pt::ptree::const_iterator j = i->second.begin (); j != i->second.end (); ++j) {
+			char*        end = 0;
+			const double d   = std::strtod (j->second.data ().c_str (), &end);
+			if (!end || *end != '\0' || !std::isfinite (d)) {
+				return jsonrpc_error (id, -32602, "Each point must be [t_samples, gain] with numbers");
+			}
+			v.push_back (d);
+		}
+		if (v.size () != 2) {
+			return jsonrpc_error (id, -32602, "Each point must be [t_samples, gain]");
+		}
+		if (v[0] < 0 || v[0] > len) {
+			return jsonrpc_error (id, -32602, "Point time must be between 0 and the region length");
+		}
+		if (v[1] < 0 || v[1] > 2.0) {
+			return jsonrpc_error (id, -32602, "Point gain must be linear 0 .. 2 (+6 dB)");
+		}
+		pts.push_back (std::make_pair ((samplepos_t) llround (v[0]), v[1]));
+	}
+	std::stable_sort (pts.begin (), pts.end (), [] (std::pair<samplepos_t, double> const& a, std::pair<samplepos_t, double> const& b) { return a.first < b.first; });
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, pts] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::AutomationList> env = ar->envelope ();
+		sess->begin_reversible_command ("set region envelope");
+		ar->clear_changes ();
+		XMLNode& before = env->get_state ();
+		if (pts.empty ()) {
+			ar->set_default_envelope ();
+		} else {
+			env->freeze ();
+			env->clear ();
+			for (auto const& p : pts) {
+				env->fast_simple_add (Temporal::timepos_t (p.first), p.second);
+			}
+			env->thaw ();
+		}
+		ar->set_envelope_active (!pts.empty ());
+		XMLNode& after = env->get_state ();
+		sess->add_command (new MementoCommand<ARDOUR::AutomationList> (*env.get (), &before, &after));
+		sess->add_command (new PBD::StatefulDiffCommand (ar));
+		sess->commit_reversible_command ();
+
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+		   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false")
+		   << ",\"points\":" << hx_envelope_points_json (env) << "}";
+		return hx_result (id, pts.empty () ? "Region envelope reset" : "Region envelope set", st.str ());
+	});
+}
+
+static std::string
+hx_region_mute (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || !region_by_mcp_id (*rid)) {
+		return jsonrpc_error (id, -32602, rid ? "Region not found" : "Missing region_id");
+	}
+	const bool       muted = hx_arg_bool (root, { "muted", "mute" }, true);
+	ARDOUR::Session* sess  = &session;
+	const std::string region_id = *rid;
+	return hx_run_on_ui (loop, id, 10000, [sess, region_id, muted, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (region_id);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Region not found");
+		}
+		const bool changed = r->muted () != muted;
+		if (changed) {
+			sess->begin_reversible_command (muted ? "mute region" : "unmute region");
+			r->clear_changes ();
+			r->set_muted (muted);
+			sess->add_command (new PBD::StatefulDiffCommand (r));
+			sess->commit_reversible_command ();
+		}
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (r->id ().to_s ()) << "\",\"muted\":" << (r->muted () ? "true" : "false")
+		   << ",\"changed\":" << (changed ? "true" : "false") << "}";
+		return hx_result (id, r->muted () ? "Region muted" : "Region unmuted", st.str ());
+	});
+}
+
+static std::string
+hx_region_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> rid = hx_arg_string (root, { "region_id", "regionId" });
+	if (!rid || !region_by_mcp_id (*rid)) {
+		return jsonrpc_error (id, -32602, rid ? "Region not found" : "Missing region_id");
+	}
+	ARDOUR::Session*  sess      = &session;
+	const std::string region_id = *rid;
+	return hx_run_on_ui (loop, id, 10000, [sess, region_id, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (region_id);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Region not found");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = r->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32000, "Region is not on a playlist");
+		}
+		const std::string name = r->name ();
+		sess->begin_reversible_command ("remove region");
+		pl->clear_changes ();
+		pl->remove_region (r);
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		sess->commit_reversible_command ();
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (region_id) << "\",\"name\":\"" << json_escape (name) << "\",\"playlistId\":\""
+		   << json_escape (pl->id ().to_s ()) << "\",\"removed\":true,\"undoable\":true}";
+		return hx_result (id, "Region removed", st.str ());
+	});
+}
+
+/* ---- track/set_color, reorder, remove ---------------------------------- */
+
+static bool
+hx_parse_color (std::string s, uint32_t& rgba)
+{
+	if (!s.empty () && s[0] == '#') {
+		s = s.substr (1);
+	}
+	if (s.size () != 6) {
+		return false;
+	}
+	for (char c : s) {
+		if (!std::isxdigit ((unsigned char)c)) {
+			return false;
+		}
+	}
+	rgba = ((uint32_t)std::strtoul (s.c_str (), 0, 16) << 8) | 0xff;
+	return true;
+}
+
+static std::string
+hx_color_string (uint32_t rgba)
+{
+	char buf[16];
+	snprintf (buf, sizeof (buf), "#%06x", (unsigned)((rgba >> 8) & 0xffffff));
+	return buf;
+}
+
+static std::string
+hx_track_set_color (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	if (rid.empty () || !route_by_mcp_id (session, rid)) {
+		return jsonrpc_error (id, -32602, rid.empty () ? "Missing track_id" : "Route not found");
+	}
+	uint32_t rgba = 0;
+	if (!hx_parse_color (hx_arg_string (root, { "color" }).value_or (""), rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, rgba, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Route not found");
+		}
+		const uint32_t old = r->presentation_info ().color ();
+		r->presentation_info ().set_color (rgba);
+		std::ostringstream st;
+		st << "{\"id\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"previousColor\":\"" << hx_color_string (old) << "\",\"color\":\"" << hx_color_string (r->presentation_info ().color ()) << "\""
+		   << ",\"undoable\":false}";
+		return hx_result (id, "Track color set", st.str ());
+	});
+}
+
+static std::vector<std::shared_ptr<ARDOUR::Route>>
+hx_ordered_routes (ARDOUR::Session& session)
+{
+	std::vector<std::shared_ptr<ARDOUR::Route>> v;
+	std::shared_ptr<ARDOUR::RouteList const>   rl = session.get_routes ();
+	for (ARDOUR::RouteList::const_iterator i = rl->begin (); i != rl->end (); ++i) {
+		if ((*i)->is_singleton () || (*i)->is_auditioner ()) {
+			continue;
+		}
+		v.push_back (*i);
+	}
+	std::stable_sort (v.begin (), v.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+		return a->presentation_info ().order () < b->presentation_info ().order ();
+	});
+	return v;
+}
+
+static std::string
+hx_track_reorder (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string     rid = hx_route_id_arg (root);
+	std::optional<double> index;
+	if (!hx_arg_number (root, { "index", "position" }, index)) {
+		return jsonrpc_error (id, -32602, "index must be a number");
+	}
+	std::vector<std::string> order;
+	if (const pt::ptree* on = hx_arg_node (root, { "order" })) {
+		for (pt::ptree::const_iterator i = on->begin (); i != on->end (); ++i) {
+			order.push_back (i->second.data ());
+		}
+	}
+	if (order.empty () && (rid.empty () || !index)) {
+		return jsonrpc_error (id, -32602, "Provide track_id + index (0-based), or order (array of route ids, top to bottom)");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, index, order, id] () -> std::string {
+		std::vector<std::shared_ptr<ARDOUR::Route>> cur = hx_ordered_routes (*sess);
+		std::vector<std::shared_ptr<ARDOUR::Route>> next;
+
+		if (!order.empty ()) {
+			for (auto const& oid : order) {
+				std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, oid);
+				if (!r || std::find (cur.begin (), cur.end (), r) == cur.end ()) {
+					return jsonrpc_error (id, -32602, std::string ("order has an unknown or non-reorderable route id: ") + oid);
+				}
+				if (std::find (next.begin (), next.end (), r) != next.end ()) {
+					return jsonrpc_error (id, -32602, std::string ("order lists a route twice: ") + oid);
+				}
+				next.push_back (r);
+			}
+			/* routes not named keep their relative order, after the named ones */
+			for (auto const& r : cur) {
+				if (std::find (next.begin (), next.end (), r) == next.end ()) {
+					next.push_back (r);
+				}
+			}
+		} else {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+			std::vector<std::shared_ptr<ARDOUR::Route>>::iterator it = std::find (cur.begin (), cur.end (), r);
+			if (!r || it == cur.end ()) {
+				return jsonrpc_error (id, -32602, "Route not found (or it is the master/monitor bus, which cannot be reordered)");
+			}
+			cur.erase (it);
+			long idx = std::lround (*index);
+			if (idx < 0) {
+				idx = 0;
+			}
+			if (idx > (long)cur.size ()) {
+				idx = cur.size ();
+			}
+			next = cur;
+			next.insert (next.begin () + idx, r);
+		}
+
+		{
+			ARDOUR::PresentationInfo::ChangeSuspender cs;
+			ARDOUR::PresentationInfo::order_t         o = 0;
+			for (auto const& r : next) {
+				r->set_presentation_order (o++);
+			}
+		}
+
+		std::ostringstream st;
+		st << "{\"order\":[";
+		for (size_t i = 0; i < next.size (); ++i) {
+			st << (i ? "," : "") << "{\"id\":\"" << json_escape (next[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (next[i]->name ())
+			   << "\",\"presentationOrder\":" << next[i]->presentation_info ().order () << "}";
+		}
+		st << "],\"undoable\":false}";
+		return hx_result (id, "Tracks reordered", st.str ());
+	});
+}
+
+static std::string
+hx_track_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	std::shared_ptr<ARDOUR::Route> r0 = route_by_mcp_id (session, rid);
+	if (rid.empty () || !r0) {
+		return jsonrpc_error (id, -32602, rid.empty () ? "Missing track_id" : "Route not found");
+	}
+	if (r0->is_singleton () || r0->is_auditioner ()) {
+		return jsonrpc_error (id, -32602, "The master and monitor buses cannot be removed");
+	}
+	r0.reset ();
+	if (!hx_arg_bool (root, { "confirm" }, false)) {
+		return jsonrpc_error (id, -32602, "Removing a track cannot be undone: pass confirm:true (after asking the person), and save a snapshot first if in doubt");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, rid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Route not found");
+		}
+		const std::string name = r->name ();
+		sess->remove_route (r);
+		r.reset ();
+		std::ostringstream st;
+		st << "{\"id\":\"" << json_escape (rid) << "\",\"name\":\"" << json_escape (name) << "\",\"removed\":"
+		   << (route_by_mcp_id (*sess, rid) ? "false" : "true") << ",\"undoable\":false}";
+		return hx_result (id, "Track removed", st.str ());
+	});
+}
+
+/* ---- session/export_mix + export/status -------------------------------- */
+
+struct HxExportJob {
+	std::string      id;
+	std::string      state; /* running, done, failed */
+	std::string      requested_path;
+	std::string      produced_path;
+	std::string      error;
+	samplepos_t      start = 0;
+	samplepos_t      end   = 0;
+	ARDOUR::Session* session = 0;
+	bool             finish_queued = false;
+	bool             have_analysis = false;
+	float            peak_db = 0, truepeak_db = 0, lufs = 0, lra = 0;
+	bool             have_loudness = false, have_dbtp = false;
+	std::chrono::steady_clock::time_point started, finished;
+	std::shared_ptr<ARDOUR::ExportProfileManager> manager;
+};
+
+static std::mutex                                          hx_export_mutex;
+static std::map<std::string, std::shared_ptr<HxExportJob>> hx_export_jobs;
+static std::shared_ptr<HxExportJob>                        hx_export_active;
+static unsigned                                            hx_export_counter = 0;
+
+static std::string
+hx_export_job_json (const std::shared_ptr<HxExportJob>& job)
+{
+	/* caller holds hx_export_mutex */
+	std::ostringstream ss;
+	ss << "{\"jobId\":\"" << json_escape (job->id) << "\",\"state\":\"" << job->state << "\""
+	   << ",\"path\":\"" << json_escape (job->requested_path) << "\""
+	   << ",\"startSample\":" << job->start << ",\"endSample\":" << job->end;
+	if (job->state == "running" && job->session) {
+		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		double p = 0;
+		if (st && st->total_samples > 0) {
+			p = std::min (1.0, (double)st->processed_samples / (double)st->total_samples);
+		}
+		ss << ",\"progress\":" << p;
+	} else {
+		ss << ",\"progress\":" << (job->state == "done" ? 1 : 0);
+	}
+	const auto until   = (job->state == "running") ? std::chrono::steady_clock::now () : job->finished;
+	const double secs  = std::chrono::duration<double> (until - job->started).count ();
+	ss << ",\"elapsedSeconds\":" << secs;
+	if (!job->error.empty ()) {
+		ss << ",\"error\":\"" << json_escape (job->error) << "\"";
+	}
+	if (job->have_analysis) {
+		ss << ",\"analysis\":{\"peakDb\":" << hx_db_json (job->peak_db)
+		   << ",\"truePeakDb\":" << (job->have_dbtp ? hx_db_json (job->truepeak_db) : std::string ("null"))
+		   << ",\"integratedLufs\":" << ((job->have_loudness && job->lufs > -180) ? hx_db_json (job->lufs) : std::string ("null"))
+		   << ",\"loudnessRangeLu\":" << (job->have_loudness ? hx_db_json (job->lra) : std::string ("null")) << "}";
+	} else {
+		ss << ",\"analysis\":null";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+/* service thread, after every lws_service (): once the engine has finished the
+ * bounce, hand the export's finish () to the UI thread (as the export dialog does) */
+static void
+hx_export_tick (PBD::EventLoop* loop)
+{
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+		if (!job || job->finish_queued || !job->session) {
+			return;
+		}
+		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
+		if (st->running ()) {
+			return;
+		}
+		job->finish_queued = true;
+	}
+
+	std::function<void ()> finish = [job] () {
+		ARDOUR::Session* sess;
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			sess = job->session; /* null once hx_export_forget () ran: the session may be gone */
+		}
+		if (!sess) {
+			return;
+		}
+		std::shared_ptr<ARDOUR::ExportStatus> st = sess->get_export_status ();
+		st->finish (ARDOUR::TRS_UI);
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->finished = std::chrono::steady_clock::now ();
+		if (!st->result_map.empty ()) {
+			ARDOUR::ExportAnalysisPtr a = st->result_map.begin ()->second;
+			if (a) {
+				job->have_analysis = true;
+				job->peak_db       = accurate_coefficient_to_dB (a->peak);
+				job->truepeak_db   = accurate_coefficient_to_dB (a->truepeak);
+				job->lufs          = a->integrated_loudness;
+				job->lra           = a->loudness_range;
+				job->have_loudness = a->have_loudness;
+				job->have_dbtp     = a->have_dbtp;
+			}
+		}
+		if (st->aborted () || st->errors ()) {
+			job->state = "failed";
+			job->error = st->errors () ? "The export reported errors (see the session log)" : "The export was aborted";
+		} else if (!Glib::file_test (job->produced_path, Glib::FILE_TEST_IS_REGULAR)) {
+			job->state = "failed";
+			job->error = std::string ("The export finished but the file is missing: ") + job->produced_path;
+		} else {
+			if (job->produced_path != job->requested_path) {
+				::g_unlink (job->requested_path.c_str ());
+				if (::g_rename (job->produced_path.c_str (), job->requested_path.c_str ()) != 0) {
+					job->state = "failed";
+					job->error = std::string ("Exported to ") + job->produced_path + " but could not rename it to the requested path";
+				}
+			}
+			if (job->state != "failed") {
+				job->state = "done";
+			}
+		}
+		job->manager.reset ();
+		hx_export_active.reset ();
+	};
+
+	if (!loop || !loop->call_slot (MISSING_INVALIDATOR, finish)) {
+		finish ();
+	}
+}
+
+/* Hypnomix: let the process thread run every change queued before a bounce
+ * (track_set_mute, faders, plug-in parameters are queued as realtime events;
+ * a playlist change from region_set_warp/clear_warp, undo or redo queues a
+ * disk-buffer overwrite that the butler must finish first), and their declick
+ * ramps settle, before the export starts. A queued mute otherwise took effect
+ * inside the bounce (its first ~50 ms faded out), or, before session_export.cc
+ * ran postponed events, not at all. Each fence is a realtime event queued
+ * after the previous one ran, so it runs in a later process cycle than
+ * everything queued before it (postponed events too: they stay in order).
+ * Returns false when the engine did not run them within timeout_ms. */
+static bool
+hx_settle_queued_changes (ARDOUR::Session& session, PBD::EventLoop* loop, int timeout_ms)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return false;
+	}
+	const double sr  = std::max (1.0, (double)session.nominal_sample_rate ());
+	const double bs  = std::max (16.0, (double)ae->samples_per_cycle ());
+	const int    nfc = 2 + (int)std::ceil (0.1 * sr / bs); /* the changes' cycle, then >= 100 ms of audio after them */
+	const auto   deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	for (int c = 0; c < nfc; ++c) {
+		std::shared_ptr<std::atomic<bool> > ran (new std::atomic<bool> (false));
+		ARDOUR::SessionEvent* ev = new ARDOUR::SessionEvent (ARDOUR::SessionEvent::RealTimeOperation, ARDOUR::SessionEvent::Add, ARDOUR::SessionEvent::Immediate, 0, 0.0);
+		ev->rt_slot    = [ran] () { ran->store (true); };
+		ev->rt_return  = ARDOUR::Session::rt_cleanup;
+		ev->event_loop = loop;
+		session.queue_event (ev);
+		while (!ran->load ()) {
+			if (std::chrono::steady_clock::now () > deadline || hx_stopping.load ()) {
+				return false;
+			}
+			std::this_thread::sleep_for (std::chrono::milliseconds (2));
+		}
+	}
+	return true;
+}
+
+static std::string
+hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string path = hx_arg_string (root, { "path" }).value_or ("");
+	if (path.empty () || !Glib::path_is_absolute (path)) {
+		return jsonrpc_error (id, -32602, "path must be an absolute file path ending in .wav");
+	}
+	const std::string format = hx_arg_string (root, { "format" }).value_or ("wav");
+	if (format != "wav") {
+		return jsonrpc_error (id, -32602, "Only format \"wav\" is supported");
+	}
+	if (path.size () < 5 || lower_ascii (path.substr (path.size () - 4)) != ".wav") {
+		return jsonrpc_error (id, -32602, "path must end in .wav");
+	}
+	const std::string folder = Glib::path_get_dirname (path);
+	if (!Glib::file_test (folder, Glib::FILE_TEST_IS_DIR)) {
+		return jsonrpc_error (id, -32602, std::string ("Folder does not exist: ") + folder);
+	}
+
+	std::optional<double> s_opt, e_opt, bits_opt, ndb_opt, wait_ms;
+	if (!hx_arg_number (root, { "start_samples", "startSamples" }, s_opt) || !hx_arg_number (root, { "end_samples", "endSamples" }, e_opt) || !hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) || !hx_arg_number (root, { "normalize_dbfs", "normalizeDbfs" }, ndb_opt) || !hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms)) {
+		return jsonrpc_error (id, -32602, "start_samples, end_samples, bit_depth, normalize_dbfs and wait_ms must be numbers");
+	}
+	const int bits = bits_opt ? (int)*bits_opt : 24;
+	if (bits != 16 && bits != 24 && bits != 32) {
+		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32 (32 = float)");
+	}
+	const bool  normalize = hx_arg_bool (root, { "normalize" }, false);
+	const float norm_dbfs = ndb_opt ? (float)*ndb_opt : 0.f;
+	if (norm_dbfs > 0.f || norm_dbfs < -60.f) {
+		return jsonrpc_error (id, -32602, "normalize_dbfs must be between -60 and 0");
+	}
+
+	samplepos_t start = 0, end = 0;
+	if (s_opt || e_opt) {
+		if (!s_opt || !e_opt) {
+			return jsonrpc_error (id, -32602, "Give both start_samples and end_samples, or neither (session range)");
+		}
+		start = (samplepos_t)llround (*s_opt);
+		end   = (samplepos_t)llround (*e_opt);
+	} else if (ARDOUR::Location* srl = session.locations ()->session_range_location ()) {
+		start = srl->start_sample ();
+		end   = srl->end_sample ();
+	}
+	if (start < 0 || end <= start) {
+		return jsonrpc_error (id, -32602, "Nothing to export: set start_samples/end_samples (end > start), or give the session a range");
+	}
+
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			return jsonrpc_error (id, -32003, std::string ("An export is already running: ") + hx_export_active->id);
+		}
+	}
+
+	if (!hx_settle_queued_changes (session, loop, 10000)) {
+		PBD::warning << "MCPHttp: session_export_mix: queued changes did not settle within 10 s; exporting anyway" << endmsg;
+	}
+
+	ARDOUR::Session* sess   = &session;
+	const std::string name  = PBD::basename_nosuffix (path);
+	std::string       r = hx_run_on_ui (loop, id, 30000, [sess, id, path, folder, name, start, end, bits, normalize, norm_dbfs] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.get_export_status ()->running ()) {
+			return jsonrpc_error (id, -32003, "The session is already exporting");
+		}
+		if (!s.master_out ()) {
+			return jsonrpc_error (id, -32000, "The session has no master bus");
+		}
+
+		std::shared_ptr<HxExportJob> job (new HxExportJob);
+		job->session        = sess;
+		job->requested_path = path;
+		job->start          = start;
+		job->end            = end;
+		job->manager.reset (new ARDOUR::ExportProfileManager (s, ARDOUR::ExportProfileManager::RangeExport));
+
+		ARDOUR::ExportProfileManager& mgr = *job->manager;
+		ARDOUR::ExportPresetPtr       wav;
+		for (auto const& p : mgr.get_presets ()) {
+			if (p->id ().to_s () == "75969a1c-3133-4694-864b-a1fa50e43348") { /* share/export/wav.preset */
+				wav = p;
+			}
+		}
+		if (!wav) {
+			return jsonrpc_error (id, -32000, "The WAV export preset (wav.preset) is not installed");
+		}
+		mgr.load_preset (wav);
+
+		auto cc = mgr.get_channel_configs ();
+		if (cc.empty () || cc.front ()->config->get_n_chans () == 0) {
+			return jsonrpc_error (id, -32000, "No master-bus channels to export");
+		}
+
+		std::shared_ptr<ARDOUR::ExportHandler> handler = s.get_export_handler ();
+		auto ts = mgr.get_timespans ();
+		if (ts.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no timespan state)");
+		}
+		if (ts.front ()->timespans->empty ()) {
+			ts.front ()->timespans->push_back (handler->add_timespan ());
+		}
+		ARDOUR::ExportTimespanPtr span = ts.front ()->timespans->front ();
+		span->set_name (name);
+		span->set_realtime (false);
+		span->set_range (start, end);
+
+		auto fms = mgr.get_formats ();
+		auto fns = mgr.get_filenames ();
+		if (fms.empty () || fns.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no format or filename)");
+		}
+		for (auto const& fm : fms) {
+			std::shared_ptr<ARDOUR::ExportFormatSpecification> f = fm->format;
+			f->set_sample_format (bits == 16 ? ARDOUR::ExportFormatBase::SF_16 : bits == 24 ? ARDOUR::ExportFormatBase::SF_24 : ARDOUR::ExportFormatBase::SF_Float);
+			f->set_dither_type (bits == 16 ? ARDOUR::ExportFormatBase::D_Shaped : ARDOUR::ExportFormatBase::D_None);
+			f->set_normalize (normalize);
+			f->set_normalize_loudness (false);
+			f->set_normalize_dbfs (norm_dbfs);
+			f->set_analyse (true);
+			f->set_tag (false);
+		}
+		for (auto const& fn : fns) {
+			fn->filename->set_folder (folder);
+			fn->filename->set_timespan (span);
+		}
+		job->produced_path = fns.front ()->filename->get_path (fms.front ()->format);
+
+		mgr.prepare_for_export ();
+		try {
+			if (0 != handler->do_export ()) {
+				return jsonrpc_error (id, -32000, "The engine refused to start the export (is the audio engine running?)");
+			}
+		} catch (std::exception& e) {
+			return jsonrpc_error (id, -32000, std::string ("Export initialization failed: ") + e.what ());
+		}
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->id      = string_compose ("export-%1", ++hx_export_counter);
+		job->state   = "running";
+		job->started = std::chrono::steady_clock::now ();
+		hx_export_jobs[job->id] = job;
+		hx_export_active        = job;
+		return hx_result (id, "Export started", hx_export_job_json (job));
+	});
+
+	if (!wait_ms || *wait_ms <= 0 || r.find ("\"error\"") != std::string::npos) {
+		return r;
+	}
+
+	/* optional blocking: poll until done or the wait runs out */
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+	}
+	if (!job) {
+		return r;
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds ((long long)std::min (*wait_ms, 600000.0));
+	while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		hx_export_tick (loop);
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			if (job->state != "running") {
+				return hx_result (id, job->state == "done" ? "Export finished" : "Export failed", hx_export_job_json (job));
+			}
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (50));
+	}
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	return hx_result (id, "Export still running (poll export_status)", hx_export_job_json (job));
+}
+
+static std::string
+hx_export_status (const pt::ptree& root, const std::string& id)
+{
+	const std::string jid = hx_arg_string (root, { "job_id", "jobId" }).value_or ("");
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	if (jid.empty ()) {
+		std::ostringstream st;
+		st << "{\"jobs\":[";
+		bool first = true;
+		for (auto const& j : hx_export_jobs) {
+			st << (first ? "" : ",") << hx_export_job_json (j.second);
+			first = false;
+		}
+		st << "]}";
+		return hx_result (id, "Export jobs", st.str ());
+	}
+	auto it = hx_export_jobs.find (jid);
+	if (it == hx_export_jobs.end ()) {
+		return jsonrpc_error (id, -32602, "Unknown job_id");
+	}
+	return hx_result (id, std::string ("Export ") + it->second->state, hx_export_job_json (it->second));
+}
+
+/* ---- session/list_snapshots ------------------------------------------- */
+
+static std::string
+hx_session_list_snapshots (ARDOUR::Session& session, const std::string& id)
+{
+	std::vector<std::string> snaps;
+	try {
+		Glib::Dir dir (session.path ());
+		for (Glib::DirIterator i = dir.begin (); i != dir.end (); ++i) {
+			const std::string f = *i;
+			const std::string suffix (ARDOUR::statefile_suffix);
+			if (f.size () > suffix.size () && f.compare (f.size () - suffix.size (), suffix.size (), suffix) == 0 && f[0] != '.') {
+				snaps.push_back (f.substr (0, f.size () - suffix.size ()));
+			}
+		}
+	} catch (Glib::Error const& e) {
+		return jsonrpc_error (id, -32000, std::string ("Cannot read the session folder: ") + e.what ());
+	}
+	std::sort (snaps.begin (), snaps.end ());
+
+	std::ostringstream st;
+	st << "{\"sessionName\":\"" << json_escape (session.name ()) << "\",\"current\":\"" << json_escape (session.snap_name ()) << "\""
+	   << ",\"folder\":\"" << json_escape (session.path ()) << "\",\"dirty\":" << (session.dirty () ? "true" : "false") << ",\"snapshots\":[";
+	for (size_t i = 0; i < snaps.size (); ++i) {
+		const std::string file = Glib::build_filename (session.path (), snaps[i] + ARDOUR::statefile_suffix);
+		GStatBuf          sb;
+		long long         mtime = 0;
+		if (g_stat (file.c_str (), &sb) == 0) {
+			mtime = (long long)sb.st_mtime;
+		}
+		st << (i ? "," : "") << "{\"name\":\"" << json_escape (snaps[i]) << "\",\"file\":\"" << json_escape (file) << "\""
+		   << ",\"current\":" << (snaps[i] == session.snap_name () ? "true" : "false") << ",\"modified\":" << mtime << "}";
+	}
+	st << "]}";
+	return hx_result (id, string_compose ("%1 snapshot(s)", snaps.size ()), st.str ());
+}
+
+/* MCPHttpServer::stop (), after the service thread has gone: the session this
+ * server belongs to is closing, so no job may touch it again (the job tables are
+ * static and outlive the server) */
+static void
+hx_export_forget ()
+{
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	for (auto& j : hx_export_jobs) {
+		if (j.second->state == "running") {
+			j.second->state    = "failed";
+			j.second->error    = "The MCP server stopped (session closed?) before the export finished";
+			j.second->finished = std::chrono::steady_clock::now ();
+		}
+		j.second->session = 0;
+		j.second->manager.reset ();
+	}
+	hx_export_active.reset ();
+}
+
+/* ---- region/get_warp, region/set_warp, region/clear_warp (Hypnomix warp maps, phase A) ---- */
+
+static std::string
+hx_source_json (const std::shared_ptr<ARDOUR::Source>& src)
+{
+	std::shared_ptr<ARDOUR::FileSource> fs = std::dynamic_pointer_cast<ARDOUR::FileSource> (src);
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (src->id ().to_s ()) << "\",\"name\":\"" << json_escape (src->name ()) << "\""
+	   << ",\"path\":\"" << json_escape (fs ? fs->path () : std::string ()) << "\"}";
+	return ss.str ();
+}
+
+static std::string
+hx_warp_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	const double      sr    = ar->session ().sample_rate ();
+	const samplepos_t pos   = ar->position_sample ();
+	const samplepos_t start = ar->start_sample ();
+	std::ostringstream ss;
+	ss << std::setprecision (12);
+	ss << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"warped\":" << (ar->has_warp_map () ? "true" : "false")
+	   << ",\"sampleRate\":" << (long long)sr
+	   << ",\"positionSamples\":" << pos << ",\"startSamples\":" << start << ",\"lengthSamples\":" << ar->length_samples ()
+	   << ",\"anchors\":[";
+	std::vector<ARDOUR::WarpAnchor> const& an = ar->warp_map ().anchors ();
+	for (size_t i = 0; i < an.size (); ++i) {
+		const samplepos_t tl = pos + (an[i].natural - start);
+		ss << (i ? "," : "") << "{\"source_time\":" << an[i].source / sr << ",\"timeline_time\":" << tl / sr
+		   << ",\"source_sample\":" << an[i].source << ",\"timeline_sample\":" << tl << "}";
+	}
+	ss << "],\"playingSources\":[";
+	for (uint32_t c = 0; c < ar->n_channels (); ++c) {
+		ss << (c ? "," : "") << hx_source_json (ar->source (c));
+	}
+	ss << "],\"originalSources\":[";
+	std::vector<std::shared_ptr<ARDOUR::AudioSource> > orig;
+	std::string                                         err;
+	if (ARDOUR::RegionWarp::original_sources (ar, orig, err)) {
+		for (size_t c = 0; c < orig.size (); ++c) {
+			ss << (c ? "," : "") << hx_source_json (orig[c]);
+		}
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hx_region_get_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 10000, [args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		return hx_result (id, ar->has_warp_map () ? string_compose ("%1 warp anchor(s)", ar->warp_map ().anchors ().size ()) : std::string ("Region is not warped"), hx_warp_json (ar));
+	});
+}
+
+struct HxAnchorArg {
+	bool   samples; /* true: source_sample/timeline_sample, false: seconds */
+	double source;
+	double timeline;
+};
+
+static std::string
+hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const pt::ptree* pn = hx_arg_node (root, { "anchors", "markers" });
+	if (!pn || (pn->empty () && !pn->data ().empty ())) { /* missing, or a scalar instead of an array (would clear the map) */
+		return jsonrpc_error (id, -32602, "Missing anchors ([{source_time, timeline_time}, ...] in seconds; [] or region_clear_warp removes the map)");
+	}
+	std::vector<HxAnchorArg> in;
+	for (pt::ptree::const_iterator i = pn->begin (); i != pn->end (); ++i) {
+		auto num = [&] (const char* k, double& out) -> bool {
+			boost::optional<const pt::ptree&> c = i->second.get_child_optional (k);
+			if (!c || !c->empty ()) {
+				return false;
+			}
+			char* end = 0;
+			out       = std::strtod (c->data ().c_str (), &end);
+			return end && *end == '\0' && std::isfinite (out);
+		};
+		HxAnchorArg a;
+		if (num ("source_sample", a.source) && num ("timeline_sample", a.timeline)) {
+			a.samples = true;
+		} else if (num ("source_time", a.source) && num ("timeline_time", a.timeline)) {
+			a.samples = false;
+		} else {
+			return jsonrpc_error (id, -32602, "Each anchor must be {source_time, timeline_time} (seconds) or {source_sample, timeline_sample}");
+		}
+		/* keep the sample conversion (llround to int64) and natural = start + (tl - pos) far from overflow */
+		const double lim = a.samples ? 1e12 : 1e7;
+		if (std::fabs (a.source) > lim || std::fabs (a.timeline) > lim) {
+			return jsonrpc_error (id, -32602, "Anchor time out of range");
+		}
+		in.push_back (a);
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 300000, [sess, args, id, in] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const double      sr    = sess->sample_rate ();
+		const samplepos_t pos   = ar->position_sample ();
+		const samplepos_t start = ar->start_sample ();
+		std::vector<ARDOUR::WarpAnchor> an;
+		for (auto const& a : in) {
+			const double src = a.samples ? a.source : a.source * sr;
+			const double tl  = a.samples ? a.timeline : a.timeline * sr;
+			an.push_back (ARDOUR::WarpAnchor (start + ((samplepos_t)llround (tl) - pos), (samplepos_t)llround (src)));
+		}
+		std::sort (an.begin (), an.end (), [] (ARDOUR::WarpAnchor const& x, ARDOUR::WarpAnchor const& y) { return x.natural < y.natural; });
+		if (an.empty () && !ar->has_warp_map ()) {
+			return hx_result (id, "Region is not warped", hx_warp_json (ar));
+		}
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::apply (ar, an, err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Warp not applied: ") + err);
+		}
+		std::string js = hx_warp_json (nr);
+		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
+		return hx_result (id, an.empty () ? "Warp map removed: the region plays its original audio" : string_compose ("Region warped with %1 anchor(s) (new region id %2)", an.size (), nr->id ().to_s ()), js);
+	});
+}
+
+static std::string
+hx_region_clear_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 60000, [args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (!ar->has_warp_map ()) {
+			return hx_result (id, "Region is not warped", hx_warp_json (ar));
+		}
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::clear (ar, err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Warp not cleared: ") + err);
+		}
+		std::string js = hx_warp_json (nr);
+		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
+		return hx_result (id, "Warp map removed: the region plays its original audio", js);
+	});
+}
+
+/* ==== Hypnomix takes and comping: playlist_list, playlist_new, playlist_select, take_list, comp_range ====
+ * (ardour/take_comp.h; kept in one block so merges with other Hypnomix tool blocks stay easy) */
+
+static std::shared_ptr<ARDOUR::Track>
+hx_takes_track (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_route_id_arg (root);
+	if (rid.empty ()) {
+		err = "Missing track_id";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	std::shared_ptr<ARDOUR::Track> tr = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, rid));
+	if (!tr) {
+		err = "Track not found (track_id must be a track's route id from tracks_list)";
+		return tr;
+	}
+	if (tr->data_type () != ARDOUR::DataType::AUDIO) {
+		err = "Takes and comping work on audio tracks";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	return tr;
+}
+
+static std::shared_ptr<ARDOUR::Playlist>
+hx_takes_playlist_of (ARDOUR::Session& session, const std::shared_ptr<ARDOUR::Track>& tr, const std::string& pid)
+{
+	for (auto const& p : ARDOUR::TakeComp::playlists_for_track (session, tr)) {
+		if (p->id ().to_s () == pid) {
+			return p;
+		}
+	}
+	return std::shared_ptr<ARDOUR::Playlist> ();
+}
+
+static std::string
+hx_takes_regions_json (const std::shared_ptr<ARDOUR::Playlist>& pl)
+{
+	ARDOUR::RegionList rl = pl->region_list_property ().rlist ();
+	rl.sort ([] (std::shared_ptr<ARDOUR::Region> const& a, std::shared_ptr<ARDOUR::Region> const& b) { return a->position_sample () < b->position_sample (); });
+	std::ostringstream ss;
+	ss << "[";
+	bool first = true;
+	for (auto const& r : rl) {
+		std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+		ss << (first ? "" : ",") << "{\"id\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"positionSamples\":" << r->position_sample () << ",\"lengthSamples\":" << r->length_samples ()
+		   << ",\"startSamples\":" << r->start_sample () << ",\"layer\":" << r->layer ()
+		   << ",\"muted\":" << (r->muted () ? "true" : "false");
+		if (ar) {
+			ss << ",\"gainDb\":" << hx_db_json (accurate_coefficient_to_dB (ar->scale_amplitude ()))
+			   << ",\"fadeInSamples\":" << ar->fade_in_length ().samples () << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
+			   << ",\"sourceName\":\"" << json_escape (ar->source (0) ? ar->source (0)->name () : std::string ()) << "\"";
+		}
+		ss << "}";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_takes_playlist_json (const std::shared_ptr<ARDOUR::Track>& tr, const std::shared_ptr<ARDOUR::Playlist>& p, bool with_regions)
+{
+	int        n       = 0;
+	const bool is_take = ARDOUR::TakeComp::is_take (p, &n);
+	samplepos_t lo = 0, hi = 0;
+	bool        any = false;
+	for (auto const& r : p->region_list_property ().rlist ()) {
+		const samplepos_t a = r->position_sample (), b = a + r->length_samples ();
+		lo  = any ? std::min (lo, a) : a;
+		hi  = any ? std::max (hi, b) : b;
+		any = true;
+	}
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (p->id ().to_s ()) << "\",\"name\":\"" << json_escape (p->name ()) << "\""
+	   << ",\"active\":" << (tr->playlist () == p ? "true" : "false") << ",\"isTake\":" << (is_take ? "true" : "false")
+	   << ",\"take\":";
+	if (is_take) {
+		ss << n;
+	} else {
+		ss << "null";
+	}
+	ss << ",\"regionCount\":" << p->n_regions ();
+	if (any) {
+		ss << ",\"startSamples\":" << lo << ",\"endSamples\":" << hi;
+	} else {
+		ss << ",\"startSamples\":null,\"endSamples\":null";
+	}
+	if (with_regions) {
+		ss << ",\"regions\":" << hx_takes_regions_json (p);
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_playlist_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const bool regions = hx_arg_bool (args, { "include_regions", "includeRegions" }, false);
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (tr->name ()) << "\""
+		   << ",\"activePlaylistId\":\"" << json_escape (tr->playlist () ? tr->playlist ()->id ().to_s () : std::string ()) << "\",\"playlists\":[";
+		bool first = true;
+		size_t count = 0;
+		for (auto const& p : ARDOUR::TakeComp::playlists_for_track (*sess, tr)) {
+			ss << (first ? "" : ",") << hx_takes_playlist_json (tr, p, regions);
+			first = false;
+			++count;
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 playlist(s) on %2", count, tr->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> name = hx_arg_string (root, { "name" });
+	if (name && (name->empty () || name->size () > 200)) {
+		return jsonrpc_error (id, -32602, "name must be 1..200 characters");
+	}
+	const bool select = hx_arg_bool (root, { "select" }, false);
+	const bool copy   = hx_arg_bool (root, { "copy_active", "copyActive" }, false);
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, name, select, copy] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl;
+		if (name) {
+			if (sess->playlists ()->by_name (*name)) {
+				return jsonrpc_error (id, -32602, "A playlist with that name already exists");
+			}
+			pl = copy && tr->playlist () ? ARDOUR::PlaylistFactory::create (tr->playlist (), *name, false)
+			                             : ARDOUR::PlaylistFactory::create (ARDOUR::DataType::AUDIO, *sess, *name, false);
+			if (pl) {
+				pl->set_orig_track_id (tr->id ());
+				tr->PlaylistAdded (); /* EMIT SIGNAL */
+			}
+		} else {
+			pl = ARDOUR::TakeComp::new_take (*sess, tr, err);
+			if (pl && copy && tr->playlist ()) {
+				/* a take that starts as a copy of what the track plays now */
+				std::shared_ptr<ARDOUR::Playlist> src = tr->playlist ();
+				pl->freeze ();
+				for (auto const& r : src->region_list_property ().rlist ()) {
+					pl->add_region (ARDOUR::RegionFactory::create (r, true), r->position (), 1, false);
+				}
+				pl->thaw ();
+			}
+		}
+		if (!pl) {
+			return jsonrpc_error (id, -32000, err.empty () ? std::string ("Could not create the playlist") : err);
+		}
+		if (select && tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+			return jsonrpc_error (id, -32000, "Playlist created but could not be selected");
+		}
+		return hx_result (id, string_compose ("Playlist \"%1\" created%2", pl->name (), select ? " and selected" : ""), hx_takes_playlist_json (tr, pl, false));
+	});
+}
+
+static std::string
+hx_playlist_select (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<std::string> pid  = hx_arg_string (root, { "playlist_id", "playlistId" });
+	std::optional<std::string> name = hx_arg_string (root, { "name" });
+	if ((!pid || pid->empty ()) && (!name || name->empty ())) {
+		return jsonrpc_error (id, -32602, "Pass playlist_id or name");
+	}
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, pid, name] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl;
+		for (auto const& p : ARDOUR::TakeComp::playlists_for_track (*sess, tr)) {
+			if ((pid && !pid->empty () && p->id ().to_s () == *pid) || ((!pid || pid->empty ()) && name && p->name () == *name)) {
+				pl = p;
+				break;
+			}
+		}
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "No such playlist on this track (see playlist_list)");
+		}
+		if (tr->playlist () != pl) {
+			if (sess->actively_recording ()) {
+				return jsonrpc_error (id, -32000, "Cannot switch playlists while recording");
+			}
+			if (tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+				return jsonrpc_error (id, -32000, "Could not select the playlist");
+			}
+		}
+		return hx_result (id, string_compose ("%1 now plays \"%2\"", tr->name (), pl->name ()), hx_takes_playlist_json (tr, pl, false));
+	});
+}
+
+static std::string
+hx_take_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const bool regions = hx_arg_bool (args, { "include_regions", "includeRegions" }, true);
+		std::shared_ptr<ARDOUR::Playlist> active = tr->playlist ();
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (tr->name ()) << "\""
+		   << ",\"sampleRate\":" << (long long)sess->sample_rate () << ",\"comp\":";
+		if (active && !ARDOUR::TakeComp::is_take (active)) {
+			ss << hx_takes_playlist_json (tr, active, regions);
+		} else {
+			ss << "null";
+		}
+		ss << ",\"auditioning\":" << (active && ARDOUR::TakeComp::is_take (active) ? "true" : "false")
+		   << ",\"recordTakes\":" << (sess->config.get_hx_record_takes () ? "true" : "false") << ",\"takes\":[";
+		std::vector<std::shared_ptr<ARDOUR::Playlist> > takes = ARDOUR::TakeComp::takes_for_track (*sess, tr);
+		for (size_t i = 0; i < takes.size (); ++i) {
+			ss << (i ? "," : "") << hx_takes_playlist_json (tr, takes[i], regions);
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 take(s) on %2", takes.size (), tr->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_comp_range (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<double> ss_, es_, st_, et_, xf_, take_n;
+	if (!hx_arg_number (root, { "start_sample", "startSample" }, ss_) || !hx_arg_number (root, { "end_sample", "endSample" }, es_)
+	    || !hx_arg_number (root, { "start" }, st_) || !hx_arg_number (root, { "end" }, et_)
+	    || !hx_arg_number (root, { "xfade_ms", "xfadeMs" }, xf_) || !hx_arg_number (root, { "take" }, take_n)) {
+		return jsonrpc_error (id, -32602, "start_sample, end_sample, start, end, xfade_ms and take must be numbers");
+	}
+	const bool by_samples = ss_ || es_;
+	const bool by_seconds = st_ || et_;
+	if (by_samples == by_seconds || (by_samples && (!ss_ || !es_)) || (by_seconds && (!st_ || !et_))) {
+		return jsonrpc_error (id, -32602, "Give the range as start_sample + end_sample, or as start + end in seconds (not both)");
+	}
+	const double lo = by_samples ? *ss_ : *st_;
+	const double hi = by_samples ? *es_ : *et_;
+	if (lo < 0 || hi <= lo || hi > (by_samples ? 1e12 : 1e7)) {
+		return jsonrpc_error (id, -32602, "Need 0 <= start < end");
+	}
+	const double xfade_ms = xf_ ? *xf_ : 10.0;
+	if (xfade_ms < 0 || xfade_ms > 500) {
+		return jsonrpc_error (id, -32602, "xfade_ms must be 0 .. 500");
+	}
+	std::optional<std::string> take_pid = hx_arg_string (root, { "take_playlist_id", "takePlaylistId" });
+	std::optional<std::string> comp_pid = hx_arg_string (root, { "comp_playlist_id", "compPlaylistId" });
+	if (take_n && (*take_n < 1 || *take_n != std::floor (*take_n) || *take_n > 1e6)) {
+		return jsonrpc_error (id, -32602, "take must be a take number >= 1 (see take_list)");
+	}
+	if ((!take_pid || take_pid->empty ()) == !take_n) {
+		return jsonrpc_error (id, -32602, "Pass take (the take number) or take_playlist_id (one of them)");
+	}
+	ARDOUR::FadeShape shape = ARDOUR::FadeLinear;
+	std::optional<std::string> shape_s = hx_arg_string (root, { "shape" });
+	if (shape_s && !hx_fade_shape (*shape_s, shape)) {
+		return jsonrpc_error (id, -32602, "shape must be one of linear, fast, slow, constant_power, symmetric");
+	}
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 30000, [sess, args, id, by_samples, lo, hi, xfade_ms, take_pid, comp_pid, take_n, shape] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Track> tr = hx_takes_track (*sess, args, err);
+		if (!tr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (sess->actively_recording ()) {
+			return jsonrpc_error (id, -32000, "Cannot comp while recording");
+		}
+		std::shared_ptr<ARDOUR::Playlist> take;
+		if (take_n) {
+			for (auto const& p : ARDOUR::TakeComp::takes_for_track (*sess, tr)) {
+				int n = 0;
+				if (ARDOUR::TakeComp::is_take (p, &n) && n == (int)*take_n) {
+					take = p;
+					break;
+				}
+			}
+		} else {
+			take = hx_takes_playlist_of (*sess, tr, *take_pid);
+		}
+		if (!take) {
+			return jsonrpc_error (id, -32602, "No such take on this track (see take_list)");
+		}
+		std::shared_ptr<ARDOUR::Playlist> comp = tr->playlist ();
+		if (comp_pid && !comp_pid->empty ()) {
+			comp = hx_takes_playlist_of (*sess, tr, *comp_pid);
+			if (!comp) {
+				return jsonrpc_error (id, -32602, "No such comp playlist on this track");
+			}
+		}
+		const double      sr = sess->sample_rate ();
+		const samplepos_t s  = by_samples ? (samplepos_t)llround (lo) : (samplepos_t)llround (lo * sr);
+		const samplepos_t e  = by_samples ? (samplepos_t)llround (hi) : (samplepos_t)llround (hi * sr);
+		const samplecnt_t x  = (samplecnt_t)llround (xfade_ms * sr / 1000.0);
+
+		ARDOUR::TakeComp::CompResult res;
+		if (!ARDOUR::TakeComp::comp_range (*sess, tr, take, comp, s, e, x, shape, res, err)) {
+			return jsonrpc_error (id, -32602, std::string ("Not comped: ") + err);
+		}
+		std::ostringstream st;
+		st << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"compPlaylistId\":\"" << json_escape (comp->id ().to_s ()) << "\""
+		   << ",\"takePlaylistId\":\"" << json_escape (take->id ().to_s ()) << "\",\"takeName\":\"" << json_escape (take->name ()) << "\""
+		   << ",\"startSample\":" << res.start << ",\"endSample\":" << res.end << ",\"xfadeSamples\":" << res.xfade
+		   << ",\"joins\":[{\"centerSample\":" << res.start << ",\"fromSample\":" << std::max<samplepos_t> (0, res.start - res.xfade / 2)
+		   << ",\"toSample\":" << res.start + res.xfade / 2 << "},{\"centerSample\":" << res.end << ",\"fromSample\":" << res.end - res.xfade / 2
+		   << ",\"toSample\":" << res.end + res.xfade / 2 << "}],\"addedRegionIds\":[";
+		for (size_t i = 0; i < res.added.size (); ++i) {
+			st << (i ? "," : "") << "\"" << json_escape (res.added[i]->id ().to_s ()) << "\"";
+		}
+		st << "],\"removedRegionIds\":" << json_string_array (res.removed) << ",\"trimmedRegionIds\":" << json_string_array (res.trimmed)
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Comped %1 region(s) from \"%2\" onto \"%3\" (one undo step)", res.added.size (), take->name (), comp->name ()), st.str ());
+	});
+}
+
+static bool
+dispatch_hypnomix_takes_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "playlist_list" || tool_name == "playlist/list") {
+		response = hx_playlist_list (session, loop, root, id);
+	} else if (tool_name == "playlist_new" || tool_name == "playlist/new") {
+		response = hx_playlist_new (session, loop, root, id);
+	} else if (tool_name == "playlist_select" || tool_name == "playlist/select") {
+		response = hx_playlist_select (session, loop, root, id);
+	} else if (tool_name == "take_list" || tool_name == "take/list") {
+		response = hx_take_list (session, loop, root, id);
+	} else if (tool_name == "comp_range" || tool_name == "comp/range") {
+		response = hx_comp_range (session, loop, root, id);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ==== end of Hypnomix takes and comping ==== */
+
+/* ========================================================================
+ * Hypnomix: sidechains and group tracks (LIVE_GAPS.md step 7)
+ *
+ *   plugin/set_sidechain  feed a plug-in's sidechain input from another track (a pre- or post-fader send
+ *                         marked as a sidechain send, the way the GTK pin dialog makes one), or from nothing
+ *   plugin/get_sidechain  read the feeds back: one plug-in, one track's plug-ins, or every sidechain in the session
+ *   group/create          a "group track" as Live has it: a RouteGroup plus its subgroup bus, made together;
+ *                         the members' outputs go to the bus, gain / mute / solo shared only as asked
+ *   group/add, group/remove, group/delete, group/set, group/list
+ *
+ * None of this is in Ardour's undo history (routing, route groups and processors are not): every reply
+ * says undoable:false and how to put it back (the opposite call). Everything runs on the UI event loop.
+ * ======================================================================== */
+
+static std::string
+hxg_jstr (const std::string& s)
+{
+	return std::string ("\"") + json_escape (s) + "\"";
+}
+
+static std::vector<std::string>
+hxg_arg_strings (const pt::ptree& root, std::initializer_list<const char*> keys)
+{
+	std::vector<std::string> out;
+	const pt::ptree*         n = hx_arg_node (root, keys);
+	if (!n) {
+		return out;
+	}
+	if (n->empty ()) {
+		if (!n->data ().empty ()) {
+			out.push_back (n->data ());
+		}
+		return out;
+	}
+	for (pt::ptree::const_iterator i = n->begin (); i != n->end (); ++i) {
+		out.push_back (i->second.data ());
+	}
+	return out;
+}
+
+/* a tri-state bool: unset, true or false (strings "true"/"false"/"1"/"0") */
+static bool
+hxg_arg_tribool (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<bool>& out)
+{
+	out = std::nullopt;
+	std::optional<std::string> s = hx_arg_string (root, keys);
+	if (!s) {
+		return hx_arg_node (root, keys) == 0;
+	}
+	if (*s == "true" || *s == "1") {
+		out = true;
+	} else if (*s == "false" || *s == "0") {
+		out = false;
+	} else if (!s->empty () && *s != "null") {
+		return false;
+	}
+	return true;
+}
+
+/* ---- sidechains --------------------------------------------------------- */
+
+struct HxgFeed {
+	std::shared_ptr<ARDOUR::Route>     route;
+	std::shared_ptr<ARDOUR::Processor> send; /* null for a direct output connection */
+	bool                               post_fader = false;
+};
+
+static bool
+hxg_after_amp (const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::Processor>& p)
+{
+	bool seen_amp = false, after = false;
+	std::shared_ptr<ARDOUR::Processor> amp = r->amp ();
+	r->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+		std::shared_ptr<ARDOUR::Processor> q = wp.lock ();
+		if (q == amp) {
+			seen_amp = true;
+		}
+		if (q == p) {
+			after = seen_amp;
+		}
+	});
+	return after;
+}
+
+static std::vector<HxgFeed>
+hxg_feeds (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::PluginInsert>& pi)
+{
+	std::vector<HxgFeed>        out;
+	std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+	if (!io) {
+		return out;
+	}
+	std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+	for (auto const& r : *rl) {
+		if (r->is_auditioner ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::Processor> proc;
+		for (uint32_t n = 0; (proc = r->nth_send (n)); ++n) {
+			std::shared_ptr<ARDOUR::IOProcessor> iop = std::dynamic_pointer_cast<ARDOUR::IOProcessor> (proc);
+			if (iop && iop->output () && iop->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (io))) {
+				HxgFeed f;
+				f.route      = r;
+				f.send       = proc;
+				f.post_fader = hxg_after_amp (r, proc);
+				out.push_back (f);
+			}
+		}
+		if (r->output () && r->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (io))) {
+			HxgFeed f;
+			f.route      = r;
+			f.post_fader = true;
+			out.push_back (f);
+		}
+	}
+	return out;
+}
+
+/* does `from` reach `to` through the routing as it is now (outputs, sends, sidechain inputs)? Route::feeds ()
+ * reads the session's route graph, which is only resorted later (from the backend), so a connection made a
+ * moment ago is not in it yet (checker fix: group_add made a bus loop that way) */
+static bool
+hxg_reaches (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& from, const std::shared_ptr<ARDOUR::Route>& to)
+{
+	if (!from || !to) {
+		return false;
+	}
+	if (from->feeds (to)) {
+		return true;
+	}
+	std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> todo (1, from);
+	std::set<ARDOUR::Route*>                    seen;
+	seen.insert (from.get ());
+	while (!todo.empty ()) {
+		std::shared_ptr<ARDOUR::Route> a = todo.back ();
+		todo.pop_back ();
+		for (auto const& b : *rl) {
+			if (b == a || seen.count (b.get ()) || b->is_auditioner ()) {
+				continue;
+			}
+			if (a->direct_feeds_according_to_reality (b)) {
+				if (b == to) {
+					return true;
+				}
+				seen.insert (b.get ());
+				todo.push_back (b);
+			}
+		}
+	}
+	return false;
+}
+
+/* the plug-in's own "use the sidechain" switch (ACE Compressor/Expander: "Sidechain"), if it has one */
+static bool
+hxg_sidechain_switch (const std::shared_ptr<ARDOUR::PluginInsert>& pi, uint32_t& ppi_out, uint32_t& cid_out, std::string& label)
+{
+	std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+	if (!pip) {
+		return false;
+	}
+	bool ok = false;
+	for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+		const uint32_t cid = pip->nth_parameter (ppi, ok);
+		if (!ok || !pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+			continue;
+		}
+		ARDOUR::ParameterDescriptor pd;
+		if (pip->get_parameter_descriptor (cid, pd) != 0 || !pd.toggled) {
+			continue;
+		}
+		std::string l = pd.label;
+		std::transform (l.begin (), l.end (), l.begin (), [] (unsigned char c) { return std::tolower (c); });
+		if (l.find ("sidechain") != std::string::npos || l.find ("side chain") != std::string::npos || l == "sc" || l.find ("key input") != std::string::npos) {
+			ppi_out = ppi;
+			cid_out = cid;
+			label   = pd.label;
+			return true;
+		}
+	}
+	return false;
+}
+
+static std::string
+hxg_sidechain_json (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& route, uint32_t index, const std::shared_ptr<ARDOUR::PluginInsert>& pi)
+{
+	std::ostringstream st;
+	const ARDOUR::ChanCount pins = pi->sidechain_input_pins ();
+	std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+	st << "{\"trackId\":" << hxg_jstr (route->id ().to_s ()) << ",\"trackName\":" << hxg_jstr (route->name ())
+	   << ",\"pluginIndex\":" << index << ",\"pluginName\":" << hxg_jstr (pi->name ())
+	   << ",\"canSidechain\":" << ((pins.n_audio () > 0 || pi->has_sidechain ()) ? "true" : "false")
+	   << ",\"sidechainPins\":" << pins.n_audio ()
+	   << ",\"hasSidechainInput\":" << (pi->has_sidechain () ? "true" : "false")
+	   << ",\"sidechainPorts\":" << (io ? io->n_ports ().n_audio () : 0);
+	uint32_t    sw_ppi = 0, sw_cid = 0;
+	std::string sw_label;
+	if (hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+		std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+		st << ",\"switch\":{\"parameterIndex\":" << sw_ppi << ",\"label\":" << hxg_jstr (sw_label) << ",\"on\":"
+		   << ((c && c->get_value () > 0.5) ? "true" : "false") << "}";
+	} else {
+		st << ",\"switch\":null";
+	}
+	st << ",\"sources\":[";
+	std::vector<HxgFeed> feeds = hxg_feeds (s, pi);
+	for (size_t i = 0; i < feeds.size (); ++i) {
+		const HxgFeed& f = feeds[i];
+		st << (i ? "," : "") << "{\"trackId\":" << hxg_jstr (f.route->id ().to_s ()) << ",\"name\":" << hxg_jstr (f.route->name ())
+		   << ",\"kind\":" << hxg_jstr (f.send ? "send" : "direct")
+		   << ",\"tap\":" << hxg_jstr (f.post_fader ? "post_fader" : "pre_fader");
+		if (f.send) {
+			std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
+			st << ",\"sendName\":" << hxg_jstr (f.send->name ());
+			if (snd && snd->gain_control ()) {
+				st << ",\"sendDb\":" << hx_db_json (accurate_coefficient_to_dB (snd->gain_control ()->get_value ()));
+			}
+		}
+		st << "}";
+	}
+	st << "]}";
+	return st.str ();
+}
+
+static std::shared_ptr<ARDOUR::PluginInsert>
+hxg_plugin (ARDOUR::Session& s, const std::string& rid, int index, std::shared_ptr<ARDOUR::Route>& route, std::string& err)
+{
+	route = route_by_mcp_id (s, rid);
+	if (!route) {
+		err = rid.empty () ? "Missing track_id" : "Route not found";
+		return std::shared_ptr<ARDOUR::PluginInsert> ();
+	}
+	if (index < 0) {
+		err = "plugin_index must be a whole number >= 0";
+		return std::shared_ptr<ARDOUR::PluginInsert> ();
+	}
+	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (route->nth_plugin ((uint32_t)index));
+	if (!pi) {
+		err = "No plug-in at that plugin_index on this track (track_get_info lists them)";
+	}
+	return pi;
+}
+
+static bool
+hxg_index_arg (const pt::ptree& root, int& out)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "plugin_index", "pluginIndex" }, v) || !v || *v < 0 || std::floor (*v) != *v || *v > 100000) {
+		return false;
+	}
+	out = (int)*v;
+	return true;
+}
+
+static std::string
+hxg_plugin_set_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_route_id_arg (root);
+	int               index = -1;
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!hxg_index_arg (root, index)) {
+		return jsonrpc_error (id, -32602, "plugin_index must be a whole number >= 0");
+	}
+	/* source: a route id, or none ("", "none" or null) to stop feeding the sidechain */
+	std::string src_id;
+	if (const pt::ptree* sn = hx_arg_node (root, { "source_track_id", "sourceTrackId" })) {
+		if (!sn->empty ()) {
+			return jsonrpc_error (id, -32602, "source_track_id must be a route id string, \"none\" or null");
+		}
+		src_id = sn->data ();
+		if (src_id == "none" || src_id == "null") {
+			src_id.clear ();
+		}
+	} else {
+		return jsonrpc_error (id, -32602, "Missing source_track_id (a route id, or \"none\" to disconnect)");
+	}
+	const std::string tap = hx_arg_string (root, { "tap" }).value_or ("pre_fader");
+	if (tap != "pre_fader" && tap != "post_fader") {
+		return jsonrpc_error (id, -32602, "tap must be \"pre_fader\" (after the source's plug-ins, before its fader: Live's \"Post FX\") or \"post_fader\"");
+	}
+	const bool use_switch = hx_arg_bool (root, { "set_switch", "setSwitch" }, true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 20000, [sess, rid, index, src_id, tap, use_switch, id] () -> std::string {
+		ARDOUR::Session&               s = *sess;
+		std::shared_ptr<ARDOUR::Route> route;
+		std::string                    err;
+		std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (s, rid, index, route, err);
+		if (!pi) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32000, "The session is recording: sidechain routing waits until it stops");
+		}
+		std::shared_ptr<ARDOUR::Route> src;
+		if (!src_id.empty ()) {
+			src = route_by_mcp_id (s, src_id);
+			if (!src) {
+				return jsonrpc_error (id, -32602, "source_track_id: route not found");
+			}
+			if (src == route) {
+				return jsonrpc_error (id, -32602, "A track cannot key its own plug-in's sidechain from itself (that is ordinary compression with extra latency)");
+			}
+			if (src->is_singleton () || src->is_auditioner ()) {
+				return jsonrpc_error (id, -32602, "The master and monitor buses cannot feed a sidechain");
+			}
+			if (hxg_reaches (s, route, src)) {
+				return jsonrpc_error (id, -32602, std::string ("Feedback: '") + route->name () + "' already feeds '" + src->name () + "', so '" + src->name () + "' cannot key it");
+			}
+			if (src->amp ()->input_streams ().n_audio () == 0) {
+				return jsonrpc_error (id, -32602, "The source has no audio to send");
+			}
+			if (pi->sidechain_input_pins ().n_audio () == 0 && !pi->has_sidechain ()) {
+				return jsonrpc_error (id, -32602, std::string ("'") + pi->name () + "' has no sidechain input pins: it cannot be keyed from another track");
+			}
+		}
+
+		std::vector<std::string> was;
+		for (auto const& f : hxg_feeds (s, pi)) {
+			was.push_back (f.route->id ().to_s ());
+		}
+
+		/* what feeds it now goes AFTER the new feed is in place (checker fix): a send removed first frees its
+		 * send id at once while its ports are unregistered later, so the new send got the same name and its
+		 * ports failed to register ("Port already exists"), and the old feed was already gone */
+		const std::vector<HxgFeed> old_feeds = hxg_feeds (s, pi);
+		auto drop_old = [&] () {
+			for (auto const& f : old_feeds) {
+				if (f.send) {
+					std::shared_ptr<ARDOUR::Send> snd = std::dynamic_pointer_cast<ARDOUR::Send> (f.send);
+					if (snd) {
+						snd->set_remove_on_disconnect (false);
+					}
+					f.route->remove_processor (f.send);
+				}
+			}
+			if (std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ()) {
+				for (auto const& f : old_feeds) { /* direct connections */
+					if (f.send) {
+						continue;
+					}
+					for (uint32_t i = 0; i < io->n_ports ().n_total (); ++i) {
+						std::shared_ptr<ARDOUR::Port> p = io->nth (i);
+						for (uint32_t k = 0; p && k < f.route->output ()->n_ports ().n_total (); ++k) {
+							std::shared_ptr<ARDOUR::Port> o = f.route->output ()->nth (k);
+							if (o && p->connected_to (o->name ())) {
+								io->disconnect (p, o->name ());
+							}
+						}
+					}
+				}
+			}
+		};
+
+		/* feed it from the source, then drop the old feeds */
+		std::string switch_note;
+		if (src) {
+			if (!pi->has_sidechain () && !route->add_sidechain (pi)) {
+				return jsonrpc_error (id, -32000, "Could not add a sidechain input to the plug-in (its pin configuration refused it)");
+			}
+			std::shared_ptr<ARDOUR::IO> io = pi->sidechain_input ();
+			if (!io) {
+				return jsonrpc_error (id, -32000, "The plug-in has no sidechain input after adding one");
+			}
+			if (io->n_ports ().n_audio () == 0) {
+				io->add_port ("", ARDOUR::DataType::AUDIO);
+			}
+			const uint32_t nsc = io->n_ports ().n_audio ();
+			if (nsc == 0) {
+				return jsonrpc_error (id, -32000, "Could not add an audio port to the sidechain input");
+			}
+
+			std::shared_ptr<ARDOUR::Send> send (new ARDOUR::Send (s, src->pannable (), src->mute_master ()));
+			const ARDOUR::ChanCount outs (src->amp ()->input_streams ());
+			try {
+				PBD::Mutex::Lock lm (ARDOUR::AudioEngine::instance ()->process_lock ());
+				send->output ()->ensure_io (outs, false);
+			} catch (...) {
+				return jsonrpc_error (id, -32000, "Could not register the sidechain send's ports");
+			}
+			std::string    sendname    = send->name ();
+			std::string::size_type last = sendname.find_last_not_of ("0123456789");
+			if (last != std::string::npos) {
+				send->output ()->set_pretty_name (string_compose ("SC %1 (%2)", src->name (), sendname.substr (last + 1)));
+			}
+			std::shared_ptr<ARDOUR::PortSet> ps (send->output ()->ports ());
+			std::vector<std::shared_ptr<ARDOUR::Port>> sp;
+			for (ARDOUR::PortSet::iterator i = ps->begin (ARDOUR::DataType::AUDIO); i != ps->end (ARDOUR::DataType::AUDIO); ++i) {
+				sp.push_back (std::dynamic_pointer_cast<ARDOUR::Port> (*i));
+			}
+			const uint32_t nsend = sp.size ();
+			if (nsend == 0) {
+				return jsonrpc_error (id, -32000, "The sidechain send has no audio ports");
+			}
+			/* channel i of the source -> sidechain port i (wrapping both ways): a stereo source sums into a
+			 * mono key, a mono source feeds every key port */
+			for (uint32_t i = 0; i < std::max (nsend, nsc); ++i) {
+				std::shared_ptr<ARDOUR::Port> a = sp[i % nsend];
+				std::shared_ptr<ARDOUR::Port> b = io->audio (i % nsc);
+				if (a && b && !a->connected_to (b->name ())) {
+					a->connect (b->name ());
+				}
+			}
+			if (src->add_processor (send, tap == "post_fader" ? ARDOUR::PostFader : ARDOUR::PreFader) != 0) {
+				return jsonrpc_error (id, -32000, "The source track refused the sidechain send (the old feed is kept)");
+			}
+			send->set_remove_on_disconnect (true);
+			drop_old ();
+			uint32_t    sw_ppi = 0, sw_cid = 0;
+			std::string sw_label;
+			if (use_switch && hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+				std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+				if (c) {
+					c->set_value (1.0, PBD::Controllable::NoGroup);
+					switch_note = std::string ("; '") + sw_label + "' switched on";
+				}
+			}
+		} else {
+			drop_old ();
+		}
+		if (!src && use_switch) {
+			uint32_t    sw_ppi = 0, sw_cid = 0;
+			std::string sw_label;
+			if (hxg_sidechain_switch (pi, sw_ppi, sw_cid, sw_label)) {
+				std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, sw_cid));
+				if (c) {
+					c->set_value (0.0, PBD::Controllable::NoGroup);
+					switch_note = std::string ("; '") + sw_label + "' switched off";
+				}
+			}
+		}
+		s.set_dirty ();
+
+		std::ostringstream st;
+		std::string        js = hxg_sidechain_json (s, route, (uint32_t)index, pi);
+		st << "{\"previousSources\":[";
+		for (size_t i = 0; i < was.size (); ++i) {
+			st << (i ? "," : "") << hxg_jstr (was[i]);
+		}
+		st << "],\"undoable\":false,\"sidechain\":" << js << "}";
+		const std::string text = src ? (std::string ("Sidechain of '") + pi->name () + "' on '" + route->name () + "' fed by '" + src->name () + "'" + switch_note)
+		                             : (std::string ("Sidechain of '") + pi->name () + "' on '" + route->name () + "' no longer fed" + switch_note);
+		return hx_result (id, text + " (not in the undo history: call again with the previous source to put it back)", st.str ());
+	});
+}
+
+static std::string
+hxg_plugin_get_sidechain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid  = hx_route_id_arg (root);
+	int               index = -1;
+	const bool        have_index = hx_arg_node (root, { "plugin_index", "pluginIndex" }) != 0;
+	if (have_index && !hxg_index_arg (root, index)) {
+		return jsonrpc_error (id, -32602, "plugin_index must be a whole number >= 0");
+	}
+	if (have_index && rid.empty ()) {
+		return jsonrpc_error (id, -32602, "plugin_index needs track_id");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, index, have_index, id] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (have_index) {
+			std::shared_ptr<ARDOUR::Route> route;
+			std::string                    err;
+			std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (s, rid, index, route, err);
+			if (!pi) {
+				return jsonrpc_error (id, -32602, err);
+			}
+			return hx_result (id, "Sidechain", std::string ("{\"sidechains\":[") + hxg_sidechain_json (s, route, (uint32_t)index, pi) + "]}");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+		if (!rid.empty ()) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, rid);
+			if (!r) {
+				return jsonrpc_error (id, -32602, "Route not found");
+			}
+			routes.push_back (r);
+		} else {
+			routes = hx_ordered_routes (s);
+			if (s.master_out ()) {
+				routes.push_back (s.master_out ());
+			}
+		}
+		std::ostringstream st;
+		st << "{\"sidechains\":[";
+		bool first = true;
+		for (auto const& r : routes) {
+			std::shared_ptr<ARDOUR::Processor> p;
+			for (uint32_t n = 0; (p = r->nth_plugin (n)); ++n) {
+				std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+				if (!pi) {
+					continue;
+				}
+				/* the whole session: only plug-ins that can take a key; one track: all of them */
+				if (rid.empty () && pi->sidechain_input_pins ().n_audio () == 0 && !pi->has_sidechain ()) {
+					continue;
+				}
+				st << (first ? "" : ",") << hxg_sidechain_json (s, r, n, pi);
+				first = false;
+			}
+		}
+		st << "]}";
+		return hx_result (id, "Sidechains", st.str ());
+	});
+}
+
+/* ---- group tracks --------------------------------------------------------- */
+
+static std::shared_ptr<ARDOUR::RouteGroup>
+hxg_group (ARDOUR::Session& s, const std::string& gid)
+{
+	for (auto const& g : s.route_groups ()) {
+		if (g->id ().to_s () == gid) {
+			return g;
+		}
+	}
+	return std::shared_ptr<ARDOUR::RouteGroup> ();
+}
+
+static std::string
+hxg_group_json (const std::shared_ptr<ARDOUR::RouteGroup>& g)
+{
+	std::ostringstream             st;
+	std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+	st << "{\"groupId\":" << hxg_jstr (g->id ().to_s ()) << ",\"name\":" << hxg_jstr (g->name ());
+	if (bus) {
+		st << ",\"busId\":" << hxg_jstr (bus->id ().to_s ()) << ",\"busName\":" << hxg_jstr (bus->name ());
+	} else {
+		st << ",\"busId\":null,\"busName\":null";
+	}
+	st << ",\"shares\":{\"gain\":" << (g->is_gain () ? "true" : "false") << ",\"relative\":" << (g->is_relative () ? "true" : "false")
+	   << ",\"mute\":" << (g->is_mute () ? "true" : "false") << ",\"solo\":" << (g->is_solo () ? "true" : "false")
+	   << ",\"recenable\":" << (g->is_recenable () ? "true" : "false") << ",\"select\":" << (g->is_select () ? "true" : "false")
+	   << ",\"color\":" << (g->is_color () ? "true" : "false") << "}"
+	   << ",\"active\":" << (g->is_active () ? "true" : "false") << ",\"folded\":" << (g->is_hidden () ? "true" : "false")
+	   << ",\"color\":\"" << hx_color_string (g->rgba ()) << "\",\"members\":[";
+	std::vector<std::shared_ptr<ARDOUR::Route>> m (g->route_list ()->begin (), g->route_list ()->end ());
+	std::stable_sort (m.begin (), m.end (), [] (std::shared_ptr<ARDOUR::Route> const& a, std::shared_ptr<ARDOUR::Route> const& b) {
+		return a->presentation_info ().order () < b->presentation_info ().order ();
+	});
+	for (size_t i = 0; i < m.size (); ++i) {
+		bool to_bus = bus && m[i]->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (bus->input ()));
+		st << (i ? "," : "") << "{\"trackId\":" << hxg_jstr (m[i]->id ().to_s ()) << ",\"name\":" << hxg_jstr (m[i]->name ())
+		   << ",\"routedToBus\":" << (to_bus ? "true" : "false") << "}";
+	}
+	st << "]}";
+	return st.str ();
+}
+
+/* put the bus right above the group's topmost member and the members, in their order, right under it */
+static void
+hxg_tidy_order (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g)
+{
+	std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> cur = hx_ordered_routes (s);
+	std::vector<std::shared_ptr<ARDOUR::Route>> block, rest;
+	std::shared_ptr<ARDOUR::RouteList>         mem = g->route_list ();
+	long first = -1;
+	for (size_t i = 0; i < cur.size (); ++i) {
+		const bool is_member = std::find (mem->begin (), mem->end (), cur[i]) != mem->end ();
+		if (is_member && first < 0) {
+			first = (long)rest.size ();
+		}
+		if (is_member) {
+			block.push_back (cur[i]);
+		} else if (cur[i] != bus) {
+			rest.push_back (cur[i]);
+		}
+	}
+	if (first < 0) {
+		return;
+	}
+	if (bus) {
+		block.insert (block.begin (), bus);
+	}
+	rest.insert (rest.begin () + first, block.begin (), block.end ());
+	ARDOUR::PresentationInfo::ChangeSuspender cs;
+	ARDOUR::PresentationInfo::order_t         o = 0;
+	for (auto const& r : rest) {
+		r->set_presentation_order (o++);
+	}
+}
+
+/* a member leaving its group: when it was routed to the group's bus, it goes to the master again; a member of a
+ * plain route group (no bus), or one routed elsewhere, keeps its routing (checker fix: it was always rerouted) */
+static void
+hxg_to_master (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::Route>& bus)
+{
+	if (!bus || !r->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (bus->input ()))) {
+		return;
+	}
+	r->output ()->disconnect ();
+	if (s.master_out () && r != s.master_out ()) {
+		r->output ()->connect_ports_to_bundle (s.master_out ()->input ()->bundle (), true, true);
+	}
+}
+
+/* members for create/add: every id a reorderable route, none the master, none in a group already */
+static std::string
+hxg_members (ARDOUR::Session& s, const std::vector<std::string>& ids, const std::shared_ptr<ARDOUR::RouteGroup>& into, std::vector<std::shared_ptr<ARDOUR::Route>>& out)
+{
+	if (ids.empty ()) {
+		return "track_ids must list at least one route id";
+	}
+	std::shared_ptr<ARDOUR::Route> bus = into ? into->subgroup_bus ().lock () : std::shared_ptr<ARDOUR::Route> ();
+	for (auto const& tid : ids) {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, tid);
+		if (!r) {
+			return std::string ("Route not found: ") + tid;
+		}
+		if (r->is_singleton () || r->is_auditioner ()) {
+			return "The master and monitor buses cannot go in a group";
+		}
+		if (std::find (out.begin (), out.end (), r) != out.end ()) {
+			return std::string ("track_ids lists a route twice: ") + tid;
+		}
+		if (r == bus) {
+			return std::string ("'") + r->name () + "' is this group's own bus";
+		}
+		if (std::shared_ptr<ARDOUR::RouteGroup> og = r->route_group ()) {
+			if (og == into) {
+				return std::string ("'") + r->name () + "' is already in this group";
+			}
+			return std::string ("'") + r->name () + "' is in the group '" + og->name () + "': group_remove it from there first";
+		}
+		if (bus && (r->output ()->n_ports ().n_audio () != bus->input ()->n_ports ().n_audio ())) {
+			std::ostringstream m;
+			m << "'" << r->name () << "' has " << r->output ()->n_ports ().n_audio () << " output channel(s) and the group bus has "
+			  << bus->input ()->n_ports ().n_audio () << " input(s): it cannot be routed to the bus";
+			return m.str ();
+		}
+		if (bus && hxg_reaches (s, bus, r)) {
+			return std::string ("Feedback: the group bus already feeds '") + r->name () + "'";
+		}
+		out.push_back (r);
+	}
+	return std::string ();
+}
+
+static std::string
+hxg_group_create (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              name = hx_arg_string (root, { "name" }).value_or ("");
+	const std::vector<std::string> ids  = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	std::optional<bool>            gain, mute, solo, relative;
+	if (name.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing name");
+	}
+	if (!hxg_arg_tribool (root, { "gain" }, gain) || !hxg_arg_tribool (root, { "mute" }, mute) || !hxg_arg_tribool (root, { "solo" }, solo)
+	    || !hxg_arg_tribool (root, { "relative" }, relative)) {
+		return jsonrpc_error (id, -32602, "gain, mute, solo and relative must be true or false");
+	}
+	uint32_t rgba = 0;
+	const std::optional<std::string> color = hx_arg_string (root, { "color" });
+	if (color && !color->empty () && !hx_parse_color (*color, rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, name, ids, gain, mute, solo, relative, color, rgba, id] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32000, "The session is recording: grouping waits until it stops");
+		}
+		for (auto const& g : s.route_groups ()) {
+			if (g->name () == name) {
+				return jsonrpc_error (id, -32602, std::string ("A group called '") + name + "' exists already");
+			}
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> members;
+		const std::string err = hxg_members (s, ids, std::shared_ptr<ARDOUR::RouteGroup> (), members);
+		if (!err.empty ()) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		uint32_t nout = 0;
+		for (auto const& r : members) {
+			if (r->output ()->n_ports ().n_midi () > 0 && r->output ()->n_ports ().n_audio () == 0) {
+				return jsonrpc_error (id, -32602, std::string ("'") + r->name () + "' has only MIDI outputs: a group bus here is audio");
+			}
+			if (nout && r->output ()->n_ports ().n_audio () != nout) {
+				return jsonrpc_error (id, -32602, "The tracks have different numbers of output channels: one group bus cannot take them all");
+			}
+			nout = r->output ()->n_ports ().n_audio ();
+		}
+
+		std::shared_ptr<ARDOUR::RouteGroup> g = s.new_route_group (name);
+		if (!g) {
+			return jsonrpc_error (id, -32000, "Could not make the route group");
+		}
+		g->set_active (true, 0);
+		g->set_relative (relative.value_or (true), 0);
+		g->set_gain (gain.value_or (false));
+		g->set_mute (mute.value_or (false));
+		g->set_solo (solo.value_or (false));
+		g->set_recenable (false);
+		g->set_select (true);
+		g->set_route_active (false);
+		g->set_color (false);
+		g->set_monitoring (false);
+		g->set_hidden (false, 0);
+		if (color && !color->empty ()) {
+			g->set_rgba (rgba);
+		}
+		s.add_route_group (g);
+		for (auto const& r : members) {
+			g->add (r);
+		}
+		if (!g->can_subgroup (false, ARDOUR::PreFader)) {
+			s.remove_route_group (g);
+			return jsonrpc_error (id, -32000, "Ardour refused to make a subgroup bus for these tracks (different output types or channel counts)");
+		}
+		g->make_subgroup (false, ARDOUR::PreFader);
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		if (!bus) {
+			s.remove_route_group (g);
+			for (auto const& r : members) {
+				hxg_to_master (s, r, bus);
+			}
+			return jsonrpc_error (id, -32000, "Could not make the group bus");
+		}
+		if (color && !color->empty ()) {
+			bus->presentation_info ().set_color (rgba);
+		}
+		hxg_tidy_order (s, g);
+		s.set_dirty ();
+		return hx_result (id, std::string ("Group '") + name + "' made: " + std::to_string (members.size ()) + " track(s) routed to its bus (not in the undo history: group_delete undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_add (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const std::vector<std::string> ids = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, ids, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> members;
+		const std::string err = hxg_members (s, ids, g, members);
+		if (!err.empty ()) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		for (auto const& r : members) {
+			g->add (r);
+			if (bus) {
+				r->output ()->connect_ports_to_bundle (bus->input ()->bundle (), true, true);
+			}
+		}
+		hxg_tidy_order (s, g);
+		s.set_dirty ();
+		return hx_result (id, std::to_string (members.size ()) + " track(s) added to '" + g->name () + "'" + (bus ? " and routed to its bus" : "") + " (not in the undo history: group_remove undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+/* the bus's own plug-ins and sends go with it: removing one that has any needs confirm */
+static bool
+hxg_bus_has_work (const std::shared_ptr<ARDOUR::Route>& bus)
+{
+	return bus && (bus->nth_plugin (0) || bus->nth_send (0));
+}
+
+static std::string
+hxg_dissolve (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::RouteGroup>& g, std::vector<std::string>& moved)
+{
+	std::shared_ptr<ARDOUR::Route>              bus = g->subgroup_bus ().lock ();
+	std::vector<std::shared_ptr<ARDOUR::Route>> m (g->route_list ()->begin (), g->route_list ()->end ());
+	const std::string                           name = g->name ();
+	for (auto const& r : m) {
+		g->remove (r);
+		hxg_to_master (s, r, bus);
+		moved.push_back (r->id ().to_s ());
+	}
+	s.remove_route_group (g);
+	if (bus) {
+		s.remove_route (bus);
+	}
+	return name;
+}
+
+static std::string
+hxg_group_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string              gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const std::vector<std::string> ids = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	const bool                     confirm = hx_arg_bool (root, { "confirm" }, false);
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	if (ids.empty ()) {
+		return jsonrpc_error (id, -32602, "track_ids must list at least one member (group_delete ungroups them all)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, ids, confirm, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> rm;
+		for (auto const& tid : ids) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (s, tid);
+			if (!r) {
+				return jsonrpc_error (id, -32602, std::string ("Route not found: ") + tid);
+			}
+			if (r->route_group () != g) {
+				return jsonrpc_error (id, -32602, std::string ("'") + r->name () + "' is not in the group '" + g->name () + "'");
+			}
+			if (std::find (rm.begin (), rm.end (), r) == rm.end ()) {
+				rm.push_back (r);
+			}
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		const bool                     empties = rm.size () >= g->size ();
+		if (empties && hxg_bus_has_work (bus) && !confirm) {
+			return jsonrpc_error (id, -32602, std::string ("That empties '") + g->name () + "', and its bus (with its plug-ins or sends) goes with it, which cannot be undone: pass confirm:true after asking the person");
+		}
+		std::vector<std::string> moved;
+		if (empties) {
+			const std::string name = hxg_dissolve (s, g, moved);
+			s.set_dirty ();
+			return hx_result (id, std::string ("Group '") + name + "' emptied and removed with its bus; its tracks go to the master again (not in the undo history)",
+			                  std::string ("{\"group\":null,\"dissolved\":true,\"removed\":") + std::to_string (moved.size ()) + ",\"undoable\":false}");
+		}
+		for (auto const& r : rm) {
+			g->remove (r);
+			hxg_to_master (s, r, bus);
+		}
+		s.set_dirty ();
+		return hx_result (id, std::to_string (rm.size ()) + " track(s) taken out of '" + g->name () + "': they go to the master again (not in the undo history: group_add undoes it)",
+		                  std::string ("{\"group\":") + hxg_group_json (g) + ",\"dissolved\":false,\"removed\":" + std::to_string (rm.size ()) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_delete (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string gid     = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	const bool        confirm = hx_arg_bool (root, { "confirm" }, false);
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, gid, confirm, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		if (hxg_bus_has_work (g->subgroup_bus ().lock ()) && !confirm) {
+			return jsonrpc_error (id, -32602, std::string ("The bus of '") + g->name () + "' has plug-ins or sends that go with it, which cannot be undone: pass confirm:true after asking the person");
+		}
+		std::vector<std::string> moved;
+		const std::string        name = hxg_dissolve (s, g, moved);
+		s.set_dirty ();
+		std::ostringstream st;
+		st << "{\"name\":" << hxg_jstr (name) << ",\"ungrouped\":[";
+		for (size_t i = 0; i < moved.size (); ++i) {
+			st << (i ? "," : "") << hxg_jstr (moved[i]);
+		}
+		st << "],\"undoable\":false}";
+		return hx_result (id, std::string ("Ungrouped '") + name + "': its bus is removed and its tracks go to the master again (not in the undo history: group_create makes it again)", st.str ());
+	});
+}
+
+static std::string
+hxg_group_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string gid = hx_arg_string (root, { "group_id", "groupId" }).value_or ("");
+	if (gid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing group_id (group_list gives them)");
+	}
+	std::optional<bool> gain, mute, solo, relative, active, folded;
+	if (!hxg_arg_tribool (root, { "gain" }, gain) || !hxg_arg_tribool (root, { "mute" }, mute) || !hxg_arg_tribool (root, { "solo" }, solo)
+	    || !hxg_arg_tribool (root, { "relative" }, relative) || !hxg_arg_tribool (root, { "active" }, active) || !hxg_arg_tribool (root, { "folded" }, folded)) {
+		return jsonrpc_error (id, -32602, "gain, mute, solo, relative, active and folded must be true or false");
+	}
+	const std::optional<std::string> name  = hx_arg_string (root, { "name" });
+	const std::optional<std::string> color = hx_arg_string (root, { "color" });
+	uint32_t                         rgba  = 0;
+	if (color && !hx_parse_color (*color, rgba)) {
+		return jsonrpc_error (id, -32602, "color must be \"#rrggbb\"");
+	}
+	if (name && name->empty ()) {
+		return jsonrpc_error (id, -32602, "name cannot be empty");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, gid, gain, mute, solo, relative, active, folded, name, color, rgba, id] () -> std::string {
+		ARDOUR::Session&                    s = *sess;
+		std::shared_ptr<ARDOUR::RouteGroup> g = hxg_group (s, gid);
+		if (!g) {
+			return jsonrpc_error (id, -32602, "Group not found");
+		}
+		std::shared_ptr<ARDOUR::Route> bus = g->subgroup_bus ().lock ();
+		if (name && *name != g->name ()) {
+			for (auto const& o : s.route_groups ()) {
+				if (o != g && o->name () == *name) {
+					return jsonrpc_error (id, -32602, std::string ("A group called '") + *name + "' exists already");
+				}
+			}
+			g->set_name (*name);
+			if (bus) {
+				bus->set_name (*name);
+			}
+		}
+		if (gain) { g->set_gain (*gain); }
+		if (mute) { g->set_mute (*mute); }
+		if (solo) { g->set_solo (*solo); }
+		if (relative) { g->set_relative (*relative, 0); }
+		if (active) { g->set_active (*active, 0); }
+		if (folded) { g->set_hidden (*folded, 0); }
+		if (color) {
+			g->set_rgba (rgba);
+			if (bus) {
+				bus->presentation_info ().set_color (rgba);
+			}
+		}
+		s.set_dirty ();
+		return hx_result (id, std::string ("Group '") + g->name () + "' updated (not in the undo history)", std::string ("{\"group\":") + hxg_group_json (g) + ",\"undoable\":false}");
+	});
+}
+
+static std::string
+hxg_group_list (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		std::ostringstream st;
+		st << "{\"groups\":[";
+		bool first = true;
+		for (auto const& g : sess->route_groups ()) {
+			st << (first ? "" : ",") << hxg_group_json (g);
+			first = false;
+		}
+		st << "]}";
+		return hx_result (id, "Groups", st.str ());
+	});
+}
+
+static bool
+dispatch_hx_groups_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/set_sidechain") {
+		response = hx_guarded (id, [&] () { return hxg_plugin_set_sidechain (session, loop, root, id); });
+	} else if (tool_name == "plugin/get_sidechain") {
+		response = hx_guarded (id, [&] () { return hxg_plugin_get_sidechain (session, loop, root, id); });
+	} else if (tool_name == "group/create") {
+		response = hx_guarded (id, [&] () { return hxg_group_create (session, loop, root, id); });
+	} else if (tool_name == "group/add") {
+		response = hx_guarded (id, [&] () { return hxg_group_add (session, loop, root, id); });
+	} else if (tool_name == "group/remove") {
+		response = hx_guarded (id, [&] () { return hxg_group_remove (session, loop, root, id); });
+	} else if (tool_name == "group/delete") {
+		response = hx_guarded (id, [&] () { return hxg_group_delete (session, loop, root, id); });
+	} else if (tool_name == "group/set") {
+		response = hx_guarded (id, [&] () { return hxg_group_set (session, loop, root, id); });
+	} else if (tool_name == "group/list") {
+		response = hx_guarded (id, [&] () { return hxg_group_list (session, loop, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static bool
+dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (dispatch_hypnomix_takes_tool_call (session, loop, tool_name, root, id, response)) { /* takes and comping */
+		return true;
+	}
+	if (tool_name == "session/import_audio") {
+		response = hx_session_import_audio (session, loop, root, id);
+	} else if (tool_name == "region/get_peaks") {
+		response = hx_region_get_peaks (root, id);
+	} else if (tool_name == "meters/get") {
+		response = hx_meters_get (session, loop, root, id);
+	} else if (tool_name == "region/set_fades") {
+		response = hx_region_set_fades (session, loop, root, id);
+	} else if (tool_name == "region/get_warp") {
+		response = hx_region_get_warp (session, loop, root, id);
+	} else if (tool_name == "region/set_warp") {
+		response = hx_region_set_warp (session, loop, root, id);
+	} else if (tool_name == "region/clear_warp") {
+		response = hx_region_clear_warp (session, loop, root, id);
+	} else if (tool_name == "region/set_envelope") {
+		response = hx_region_set_envelope (session, loop, root, id);
+	} else if (tool_name == "region/mute") {
+		response = hx_region_mute (session, loop, root, id);
+	} else if (tool_name == "region/remove") {
+		response = hx_region_remove (session, loop, root, id);
+	} else if (tool_name == "track/set_color") {
+		response = hx_track_set_color (session, loop, root, id);
+	} else if (tool_name == "track/reorder") {
+		response = hx_track_reorder (session, loop, root, id);
+	} else if (tool_name == "track/remove") {
+		response = hx_track_remove (session, loop, root, id);
+	} else if (tool_name == "session/export_mix") {
+		response = hx_session_export_mix (session, loop, root, id);
+	} else if (tool_name == "export/status") {
+		response = hx_export_status (root, id);
+	} else if (tool_name == "session/list_snapshots") {
+		response = hx_session_list_snapshots (session, id);
+	} else if (tool_name == "session/open_snapshot") {
+		response = jsonrpc_error (id, -32601,
+		                          "session_open_snapshot is not available: switching snapshots closes and reloads the session, which "
+		                          "destroys this MCP server mid-request. Use session_list_snapshots, then open the snapshot from the app "
+		                          "(or relaunch Hypnomix with that .ardour file).");
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ------------------------------------------------------------------------
+ * Hypnomix (meters branch): the meter stream's address, track_bounce, and the
+ * song card. A separate block so it merges apart from the other Hypnomix tools:
+ * meters/stream_info, track/bounce, session/get_card, session/set_card.
+ * ------------------------------------------------------------------------ */
+
+/* strict arguments: every key must be one the tool's schema names (or its camelCase alias) */
+static bool
+hx2_unknown_args (const pt::ptree& root, std::initializer_list<const char*> allowed, std::string& bad)
+{
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return false;
+	}
+	for (auto const& kv : *args) {
+		bool ok = false;
+		for (const char* a : allowed) {
+			if (kv.first == a) {
+				ok = true;
+			}
+		}
+		if (!ok) {
+			bad = kv.first;
+			return true;
+		}
+	}
+	return false;
+}
+
+static std::string
+hx2_meters_stream_info (const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ArdourSurface::HxMetersInfo i = ArdourSurface::hx_meters_info ();
+	std::ostringstream          st;
+	st << "{\"running\":" << (i.running ? "true" : "false");
+	if (i.running) {
+		st << ",\"url\":\"ws://127.0.0.1:" << i.port << "/meters?token=" << i.token << "\""
+		   << ",\"port\":" << i.port << ",\"path\":\"/meters\",\"token\":\"" << i.token << "\"";
+	} else {
+		st << ",\"url\":null,\"port\":null,\"path\":\"/meters\",\"token\":null";
+	}
+	st << ",\"rateHz\":" << i.rate_hz << ",\"blockMs\":" << i.block_ms << ",\"frames\":" << i.frames
+	   << ",\"clients\":" << i.clients << ",\"routesMeasured\":" << i.taps << ",\"droppedFrames\":" << i.dropped;
+	char b[64];
+	snprintf (b, sizeof (b), ",\"cpuPercent\":%.3f,\"tickMs\":%.4f", i.cpu_percent, i.tick_ms_avg);
+	st << b;
+	if (!i.error.empty ()) {
+		st << ",\"error\":\"" << json_escape (i.error) << "\"";
+	}
+	st << "}";
+	return hx_result (id, i.running ? "Meter stream: connect a WebSocket to the url" : "The meter stream is not running", st.str ());
+}
+
+/* ---- track/bounce: one track through its own chain (its output ports, post-fader and pan) ---- */
+
+static std::string
+hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "path", "start_samples", "startSamples", "end_samples", "endSamples", "bit_depth", "bitDepth", "wait_ms", "waitMs" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (session, rid);
+	if (!route) {
+		return jsonrpc_error (id, -32602, "Route not found");
+	}
+	if (route->is_master () || route->is_monitor ()) {
+		return jsonrpc_error (id, -32602, "Bounce a track or bus; for the master use session_export_mix");
+	}
+	const std::string path = hx_arg_string (root, { "path" }).value_or ("");
+	if (path.empty () || !Glib::path_is_absolute (path) || path.size () < 5 || lower_ascii (path.substr (path.size () - 4)) != ".wav") {
+		return jsonrpc_error (id, -32602, "path must be an absolute file path ending in .wav");
+	}
+	const std::string folder = Glib::path_get_dirname (path);
+	if (!Glib::file_test (folder, Glib::FILE_TEST_IS_DIR)) {
+		return jsonrpc_error (id, -32602, std::string ("Folder does not exist: ") + folder);
+	}
+	std::optional<double> s_opt, e_opt, bits_opt, wait_ms;
+	if (!hx_arg_number (root, { "start_samples", "startSamples" }, s_opt) || !hx_arg_number (root, { "end_samples", "endSamples" }, e_opt) || !hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) || !hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms)) {
+		return jsonrpc_error (id, -32602, "start_samples, end_samples, bit_depth and wait_ms must be numbers");
+	}
+	if (bits_opt && *bits_opt != 16 && *bits_opt != 24 && *bits_opt != 32) {
+		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32 (32 = float)");
+	}
+	const int bits = bits_opt ? (int)*bits_opt : 24;
+	samplepos_t start = 0, end = 0;
+	if (s_opt || e_opt) {
+		if (!s_opt || !e_opt) {
+			return jsonrpc_error (id, -32602, "Give both start_samples and end_samples, or neither (session range)");
+		}
+		/* a huge end (1e300, or past what a sample position holds) must not start a bounce that never ends */
+		if (!std::isfinite (*s_opt) || !std::isfinite (*e_opt) || *s_opt < 0 || *e_opt > 4.0e15) {
+			return jsonrpc_error (id, -32602, "start_samples and end_samples must be sample positions (0 or more)");
+		}
+		start = (samplepos_t)llround (*s_opt);
+		end   = (samplepos_t)llround (*e_opt);
+	} else if (ARDOUR::Location* srl = session.locations ()->session_range_location ()) {
+		start = srl->start_sample ();
+		end   = srl->end_sample ();
+	}
+	if (start < 0 || end <= start) {
+		return jsonrpc_error (id, -32602, "Nothing to bounce: set start_samples/end_samples (end > start), or give the session a range");
+	}
+	if (end - start > (samplepos_t)std::max<samplecnt_t> (8000, session.nominal_sample_rate ()) * 3600 * 2) {
+		return jsonrpc_error (id, -32602, "The range is longer than 2 hours: give a shorter start_samples/end_samples");
+	}
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			return jsonrpc_error (id, -32003, std::string ("An export is already running: ") + hx_export_active->id);
+		}
+	}
+	if (!hx_settle_queued_changes (session, loop, 10000)) {
+		PBD::warning << "MCPHttp: track_bounce: queued changes did not settle within 10 s; bouncing anyway" << endmsg;
+	}
+
+	ARDOUR::Session*  sess = &session;
+	const std::string name = PBD::basename_nosuffix (path);
+	std::string       r = hx_run_on_ui (loop, id, 30000, [sess, route, id, path, folder, name, start, end, bits] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.get_export_status ()->running ()) {
+			return jsonrpc_error (id, -32003, "The session is already exporting");
+		}
+		const uint32_t n_audio = route->n_outputs ().n_audio ();
+		if (n_audio == 0) {
+			return jsonrpc_error (id, -32000, "The track has no audio outputs");
+		}
+
+		std::shared_ptr<HxExportJob> job (new HxExportJob);
+		job->session        = sess;
+		job->requested_path = path;
+		job->start          = start;
+		job->end            = end;
+		job->manager.reset (new ARDOUR::ExportProfileManager (s, ARDOUR::ExportProfileManager::RangeExport));
+
+		ARDOUR::ExportProfileManager& mgr = *job->manager;
+		ARDOUR::ExportPresetPtr       wav;
+		for (auto const& p : mgr.get_presets ()) {
+			if (p->id ().to_s () == "75969a1c-3133-4694-864b-a1fa50e43348") { /* share/export/wav.preset */
+				wav = p;
+			}
+		}
+		if (!wav) {
+			return jsonrpc_error (id, -32000, "The WAV export preset (wav.preset) is not installed");
+		}
+		mgr.load_preset (wav);
+
+		/* the channels: the track's own output ports (what it sends on, after its plug-ins, fader and pan),
+		 * as the export dialog's "track output" stem export does */
+		mgr.clear_channel_configs ();
+		ARDOUR::ExportProfileManager::ChannelConfigStatePtr state = mgr.add_channel_config ();
+		for (uint32_t i = 0; i < n_audio; ++i) {
+			std::shared_ptr<ARDOUR::AudioPort> port = route->output ()->audio (i);
+			if (!port) {
+				continue;
+			}
+			ARDOUR::ExportChannelPtr channel (new ARDOUR::PortExportChannel ());
+			static_cast<ARDOUR::PortExportChannel*> (channel.get ())->add_port (port);
+			state->config->register_channel (channel);
+		}
+		if (state->config->get_n_chans () == 0) {
+			return jsonrpc_error (id, -32000, "The track's output ports are not available");
+		}
+		state->config->set_name (route->name ());
+
+		std::shared_ptr<ARDOUR::ExportHandler> handler = s.get_export_handler ();
+		auto ts = mgr.get_timespans ();
+		if (ts.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no timespan state)");
+		}
+		if (ts.front ()->timespans->empty ()) {
+			ts.front ()->timespans->push_back (handler->add_timespan ());
+		}
+		ARDOUR::ExportTimespanPtr span = ts.front ()->timespans->front ();
+		span->set_name (name);
+		span->set_realtime (false);
+		span->set_range (start, end);
+
+		auto fms = mgr.get_formats ();
+		auto fns = mgr.get_filenames ();
+		if (fms.empty () || fns.empty ()) {
+			return jsonrpc_error (id, -32000, "Export setup failed (no format or filename)");
+		}
+		for (auto const& fm : fms) {
+			std::shared_ptr<ARDOUR::ExportFormatSpecification> f = fm->format;
+			f->set_sample_format (bits == 16 ? ARDOUR::ExportFormatBase::SF_16 : bits == 24 ? ARDOUR::ExportFormatBase::SF_24 : ARDOUR::ExportFormatBase::SF_Float);
+			f->set_dither_type (bits == 16 ? ARDOUR::ExportFormatBase::D_Shaped : ARDOUR::ExportFormatBase::D_None);
+			f->set_normalize (false);
+			f->set_normalize_loudness (false);
+			f->set_analyse (true);
+			f->set_tag (false);
+		}
+		for (auto const& fn : fns) {
+			fn->filename->set_folder (folder);
+			fn->filename->set_timespan (span);
+			fn->filename->set_channel_config (state->config);
+			fn->filename->include_channel_config = false;
+		}
+		job->produced_path = fns.front ()->filename->get_path (fms.front ()->format);
+
+		mgr.prepare_for_export ();
+		try {
+			if (0 != handler->do_export ()) {
+				return jsonrpc_error (id, -32000, "The engine refused to start the bounce (is the audio engine running?)");
+			}
+		} catch (std::exception& e) {
+			return jsonrpc_error (id, -32000, std::string ("Bounce initialization failed: ") + e.what ());
+		}
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->id      = string_compose ("bounce-%1", ++hx_export_counter);
+		job->state   = "running";
+		job->started = std::chrono::steady_clock::now ();
+		hx_export_jobs[job->id] = job;
+		hx_export_active        = job;
+		return hx_result (id, "Bounce started", hx_export_job_json (job));
+	});
+
+	if (r.find ("\"error\"") != std::string::npos) {
+		return r;
+	}
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+	}
+	auto with_track = [&] (const std::string& text, const std::string& js) {
+		std::ostringstream st;
+		st << js.substr (0, js.size () - 1) << ",\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\",\"trackName\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"source\":\"track output (after its plug-ins, fader and pan; not its sends)\""
+		   << ",\"muted\":" << (route->muted () ? "true" : "false")
+		   << ",\"silencedBySolo\":" << (route->muted_by_others_soloing () ? "true" : "false") << "}"; /* another track soloed: it bounces silent too */
+		return hx_result (id, text, st.str ());
+	};
+	if (!job) {
+		return r;
+	}
+	if (!wait_ms || *wait_ms <= 0) {
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		return with_track ("Bounce started (poll export_status)", hx_export_job_json (job));
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds ((long long)std::min (*wait_ms, 600000.0));
+	while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		hx_export_tick (loop);
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			if (job->state != "running") {
+				return with_track (job->state == "done" ? "Bounce finished" : "Bounce failed", hx_export_job_json (job));
+			}
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (50));
+	}
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	return with_track ("Bounce still running (poll export_status)", hx_export_job_json (job));
+}
+
+/* ---- session/get_card, session/set_card: the song card in the session's extra XML ---- */
+
+static const char* const HX2_CARD = "HypnomixCard";
+
+static std::string
+hx2_card_json (ARDOUR::Session& s)
+{
+	XMLNode* n = s.extra_xml (HX2_CARD);
+	if (!n) {
+		return "null";
+	}
+	std::ostringstream st;
+	std::string        v;
+	st << "{";
+	bool first = true;
+	auto str   = [&] (const char* prop, const char* key) {
+		if (n->get_property (prop, v)) {
+			st << (first ? "" : ",") << "\"" << key << "\":\"" << json_escape (v) << "\"";
+			first = false;
+		}
+	};
+	auto number = [&] (const char* prop, const char* key) {
+		double d;
+		if (n->get_property (prop, d) && std::isfinite (d)) {
+			char b[48];
+			snprintf (b, sizeof (b), "%s\"%s\":%.6g", first ? "" : ",", key, d);
+			st << b;
+			first = false;
+		}
+	};
+	str ("key", "key");
+	number ("tempo", "tempo");
+	str ("genre", "genre");
+	number ("target-lufs", "targetLufs");
+	number ("ceiling-dbtp", "ceilingDbtp");
+	if (XMLNode* notes = n->child ("Notes")) {
+		st << (first ? "" : ",") << "\"notes\":\"" << json_escape (notes->child_content ()) << "\"";
+		first = false;
+	}
+	str ("updated", "updated");
+	st << "}";
+	return st.str ();
+}
+
+static std::string
+hx2_session_get_card (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id] () -> std::string {
+		const std::string c = hx2_card_json (*sess);
+		return hx_result (id, c == "null" ? "This session has no song card yet" : "Song card", std::string ("{\"card\":") + c + "}");
+	});
+}
+
+static std::string
+hx2_session_set_card (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "key", "tempo", "notes", "genre", "target_lufs", "targetLufs", "ceiling_dbtp", "ceilingDbtp", "clear" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	/* a field given as null removes it; a field left out keeps its value; clear:true starts from an empty card */
+	auto is_null = [&] (std::initializer_list<const char*> keys) {
+		const pt::ptree* n = hx_arg_node (root, keys);
+		return n && n->empty () && n->data () == "null";
+	};
+	struct Text { const char* prop; std::initializer_list<const char*> keys; size_t max; };
+	std::vector<std::pair<std::string, std::optional<std::string>>> texts; /* prop -> value (nullopt: remove) */
+	for (auto const& t : { Text { "key", { "key" }, 40 }, Text { "genre", { "genre" }, 80 }, Text { "notes", { "notes" }, 20000 } }) {
+		const pt::ptree* n = hx_arg_node (root, t.keys);
+		if (!n) {
+			continue;
+		}
+		if (is_null (t.keys)) {
+			texts.push_back ({ t.prop, std::nullopt });
+			continue;
+		}
+		if (!n->empty ()) {
+			return jsonrpc_error (id, -32602, std::string (t.prop) + " must be a string");
+		}
+		if (n->data ().size () > t.max) {
+			return jsonrpc_error (id, -32602, string_compose ("%1 is longer than %2 characters", t.prop, t.max));
+		}
+		texts.push_back ({ t.prop, n->data () });
+	}
+	struct Num { const char* prop; std::initializer_list<const char*> keys; double lo, hi; };
+	std::vector<std::pair<std::string, std::optional<double>>> nums;
+	for (auto const& t : { Num { "tempo", { "tempo" }, 20, 999 }, Num { "target-lufs", { "target_lufs", "targetLufs" }, -40, 0 }, Num { "ceiling-dbtp", { "ceiling_dbtp", "ceilingDbtp" }, -12, 0 } }) {
+		if (!hx_arg_node (root, t.keys)) {
+			continue;
+		}
+		if (is_null (t.keys)) {
+			nums.push_back ({ t.prop, std::nullopt });
+			continue;
+		}
+		std::optional<double> v;
+		if (!hx_arg_number (root, t.keys, v) || !v) {
+			return jsonrpc_error (id, -32602, std::string (t.prop) + " must be a number");
+		}
+		if (*v < t.lo || *v > t.hi) {
+			return jsonrpc_error (id, -32602, string_compose ("%1 must be between %2 and %3", t.prop, t.lo, t.hi));
+		}
+		nums.push_back ({ t.prop, v });
+	}
+	const bool clear = hx_arg_bool (root, { "clear" }, false);
+	if (texts.empty () && nums.empty () && !clear) {
+		return jsonrpc_error (id, -32602, "Nothing to set: give key, tempo, notes, genre, target_lufs, ceiling_dbtp, or clear");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, texts, nums, clear] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		XMLNode*         old = clear ? 0 : s.extra_xml (HX2_CARD);
+		XMLNode*         n   = old ? new XMLNode (*old) : new XMLNode (HX2_CARD);
+		for (auto const& t : texts) {
+			if (t.first == "notes") {
+				n->remove_nodes_and_delete ("Notes");
+				if (t.second && !t.second->empty ()) {
+					XMLNode* c = n->add_child ("Notes");
+					c->add_content (*t.second);
+				}
+			} else if (t.second) {
+				n->set_property (t.first.c_str (), *t.second);
+			} else {
+				n->remove_property (t.first);
+			}
+		}
+		for (auto const& t : nums) {
+			if (t.second) {
+				n->set_property (t.first.c_str (), *t.second);
+			} else {
+				n->remove_property (t.first);
+			}
+		}
+		char      tb[32];
+		time_t    now = time (0);
+		struct tm tmv;
+		gmtime_r (&now, &tmv);
+		strftime (tb, sizeof (tb), "%Y-%m-%dT%H:%M:%SZ", &tmv);
+		n->set_property ("updated", std::string (tb));
+		s.add_extra_xml (*n); /* takes it; replaces the old card */
+		s.set_dirty ();
+		return hx_result (id, "Song card set (it is kept when the session is saved: session_save)", std::string ("{\"card\":") + hx2_card_json (s) + ",\"dirty\":true}");
+	});
+}
+
+static bool
+dispatch_hx2_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "meters/stream_info") {
+		response = hx_guarded (id, [&] { return hx2_meters_stream_info (root, id); });
+	} else if (tool_name == "track/bounce") {
+		response = hx_guarded (id, [&] { return hx2_track_bounce (session, loop, root, id); });
+	} else if (tool_name == "session/get_card") {
+		response = hx_guarded (id, [&] { return hx2_session_get_card (session, loop, root, id); });
+	} else if (tool_name == "session/set_card") {
+		response = hx_guarded (id, [&] { return hx2_session_set_card (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of the meters branch's block ---------------------------------- */
+
+/* ------------------------------------------------------------------------
+ * Hypnomix: cues (Session view clips) and A/B playlists
+ * (cue/list, cue/set_clip, cue/set_props, cue/launch, cue/stop, scene/launch,
+ *  ab/list, ab/use_playlist).
+ *
+ * Every track has a TriggerBox (Ardour's cue slots, 16 per track). A clip is
+ * loaded into a slot by the TriggerBox worker thread and swapped in by the
+ * process thread, so cue_set_clip waits (on this service thread, polling the
+ * UI thread) until the slot holds the new clip. Launches go into the box's
+ * queue and start on the slot's quantization (a bar by default); launching
+ * while the transport is stopped starts it, as in the Cue page. A track with a
+ * clip in any slot no longer plays its playlist (Ardour's session option
+ * triggerbox-overrides-disk-monitoring), so loops belong on their own track.
+ *
+ * A/B: a track's other playlists (from playlists_for_track) are the B versions
+ * that hypnomix abset writes for clip fixes; ab_use_playlist switches which one
+ * the track plays (not an undo step: like the editor's playlist button).
+ * ------------------------------------------------------------------------ */
+
+static const char*
+hx_trigger_state_name (ARDOUR::Trigger::State s)
+{
+	switch (s) {
+	case ARDOUR::Trigger::Stopped:         return "stopped";
+	case ARDOUR::Trigger::WaitingToStart:  return "waiting_to_start";
+	case ARDOUR::Trigger::Running:         return "running";
+	case ARDOUR::Trigger::WaitingForRetrigger: return "waiting_for_retrigger";
+	case ARDOUR::Trigger::WaitingToStop:   return "waiting_to_stop";
+	case ARDOUR::Trigger::WaitingToSwitch: return "waiting_to_switch";
+	case ARDOUR::Trigger::Stopping:        return "stopping";
+	}
+	return "unknown";
+}
+
+static const char*
+hx_launch_style_name (ARDOUR::Trigger::LaunchStyle s)
+{
+	switch (s) {
+	case ARDOUR::Trigger::OneShot:   return "oneshot";
+	case ARDOUR::Trigger::ReTrigger: return "retrigger";
+	case ARDOUR::Trigger::Gate:      return "gate";
+	case ARDOUR::Trigger::Toggle:    return "toggle";
+	case ARDOUR::Trigger::Repeat:    return "repeat";
+	}
+	return "oneshot";
+}
+
+static bool
+hx_launch_style_from (const std::string& s, ARDOUR::Trigger::LaunchStyle& out)
+{
+	if (s == "oneshot" || s == "trigger") { out = ARDOUR::Trigger::OneShot; return true; }
+	if (s == "retrigger") { out = ARDOUR::Trigger::ReTrigger; return true; }
+	if (s == "gate")      { out = ARDOUR::Trigger::Gate; return true; }
+	if (s == "toggle")    { out = ARDOUR::Trigger::Toggle; return true; }
+	if (s == "repeat")    { out = ARDOUR::Trigger::Repeat; return true; }
+	return false;
+}
+
+static const char*
+hx_follow_name (ARDOUR::FollowAction::Type t)
+{
+	switch (t) {
+	case ARDOUR::FollowAction::None:           return "none";
+	case ARDOUR::FollowAction::Stop:           return "stop";
+	case ARDOUR::FollowAction::Again:          return "again";
+	case ARDOUR::FollowAction::ForwardTrigger: return "next";
+	case ARDOUR::FollowAction::ReverseTrigger: return "prev";
+	case ARDOUR::FollowAction::FirstTrigger:   return "first";
+	case ARDOUR::FollowAction::LastTrigger:    return "last";
+	case ARDOUR::FollowAction::JumpTrigger:    return "jump";
+	}
+	return "none";
+}
+
+static bool
+hx_follow_from (const std::string& s, ARDOUR::FollowAction::Type& out)
+{
+	if (s == "none")  { out = ARDOUR::FollowAction::None; return true; }
+	if (s == "stop")  { out = ARDOUR::FollowAction::Stop; return true; }
+	if (s == "again" || s == "loop") { out = ARDOUR::FollowAction::Again; return true; }
+	if (s == "next")  { out = ARDOUR::FollowAction::ForwardTrigger; return true; }
+	if (s == "prev")  { out = ARDOUR::FollowAction::ReverseTrigger; return true; }
+	if (s == "first") { out = ARDOUR::FollowAction::FirstTrigger; return true; }
+	if (s == "last")  { out = ARDOUR::FollowAction::LastTrigger; return true; }
+	if (s == "jump")  { out = ARDOUR::FollowAction::JumpTrigger; return true; }
+	return false;
+}
+
+static const char*
+hx_quantize_name (Temporal::BBT_Offset const& q)
+{
+	const int32_t tpb = (int32_t) Temporal::ticks_per_beat;
+	if (q.bars < 0)                               return "none";
+	if (q == Temporal::BBT_Offset (8, 0, 0))      return "8bars";
+	if (q == Temporal::BBT_Offset (4, 0, 0))      return "4bars";
+	if (q == Temporal::BBT_Offset (2, 0, 0))      return "2bars";
+	if (q == Temporal::BBT_Offset (1, 0, 0))      return "bar";
+	if (q == Temporal::BBT_Offset (0, 2, 0))      return "half";
+	if (q == Temporal::BBT_Offset (0, 1, 0))      return "beat";
+	if (q == Temporal::BBT_Offset (0, 0, tpb / 2)) return "eighth";
+	if (q == Temporal::BBT_Offset (0, 0, tpb / 4)) return "sixteenth";
+	return "other";
+}
+
+static bool
+hx_quantize_from (const std::string& s, Temporal::BBT_Offset& out)
+{
+	const int32_t tpb = (int32_t) Temporal::ticks_per_beat;
+	if (s == "none")      { out = Temporal::BBT_Offset (-1, 0, 0); return true; }
+	if (s == "8bars")     { out = Temporal::BBT_Offset (8, 0, 0); return true; }
+	if (s == "4bars")     { out = Temporal::BBT_Offset (4, 0, 0); return true; }
+	if (s == "2bars")     { out = Temporal::BBT_Offset (2, 0, 0); return true; }
+	if (s == "bar")       { out = Temporal::BBT_Offset (1, 0, 0); return true; }
+	if (s == "half")      { out = Temporal::BBT_Offset (0, 2, 0); return true; }
+	if (s == "beat")      { out = Temporal::BBT_Offset (0, 1, 0); return true; }
+	if (s == "eighth")    { out = Temporal::BBT_Offset (0, 0, tpb / 2); return true; }
+	if (s == "sixteenth") { out = Temporal::BBT_Offset (0, 0, tpb / 4); return true; }
+	return false;
+}
+
+static std::shared_ptr<ARDOUR::Track>
+hx_cue_track (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	const std::string tid = hx_route_id_arg (root);
+	if (tid.empty ()) {
+		err = "Missing track_id";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+	if (!t) {
+		err = "track_id is not a track in this session (buses have no cue slots)";
+		return t;
+	}
+	if (!t->triggerbox ()) {
+		err = "This track has no cue slots";
+		return std::shared_ptr<ARDOUR::Track> ();
+	}
+	return t;
+}
+
+/* false (and err) when the slot argument is missing or out of range; reads the box's slot count */
+static bool
+hx_cue_slot_arg (const pt::ptree& root, std::shared_ptr<ARDOUR::TriggerBox> const& box, const char* key, uint32_t& slot, std::string& err)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { key }, v) || !v) {
+		err = std::string ("Missing ") + key + " (an integer from 0)";
+		return false;
+	}
+	const uint32_t n = (uint32_t) ARDOUR::TriggerBox::default_triggers_per_box;
+	if (*v < 0 || *v != std::floor (*v) || *v >= n) {
+		err = string_compose ("%1 must be an integer from 0 to %2", key, n - 1);
+		return false;
+	}
+	slot = (uint32_t) *v;
+	(void) box;
+	return true;
+}
+
+static std::string
+hx_cue_slot_json (ARDOUR::Session& session, ARDOUR::TriggerPtr const& t, bool playing, bool queued = false)
+{
+	std::ostringstream ss;
+	ss << std::setprecision (10);
+	std::shared_ptr<ARDOUR::Region> r = t->the_region ();
+	const Temporal::BBT_Offset q  = t->quantization ();
+	const Temporal::BBT_Offset fl = t->follow_length ();
+	ss << "{\"slot\":" << t->index ()
+	   << ",\"empty\":" << (r ? "false" : "true")
+	   << ",\"name\":\"" << json_escape (r ? t->name () : std::string ()) << "\""
+	   << ",\"regionId\":" << (r ? std::string ("\"") + json_escape (r->id ().to_s ()) + "\"" : std::string ("null"))
+	   << ",\"state\":\"" << hx_trigger_state_name (t->state ()) << "\""
+	   << ",\"playing\":" << (playing ? "true" : "false")
+	   << ",\"queued\":" << (queued ? "true" : "false") /* launched, waiting for its quantization (state stays "stopped") */
+	   << ",\"launchStyle\":\"" << hx_launch_style_name (t->launch_style ()) << "\""
+	   << ",\"quantize\":\"" << hx_quantize_name (q) << "\""
+	   << ",\"quantization\":{\"bars\":" << q.bars << ",\"beats\":" << q.beats << ",\"ticks\":" << q.ticks << "}"
+	   << ",\"followAction\":\"" << hx_follow_name (t->follow_action0 ().type) << "\""
+	   << ",\"followAction2\":\"" << hx_follow_name (t->follow_action1 ().type) << "\""
+	   << ",\"followProbability\":" << t->follow_action_probability ()
+	   << ",\"followCount\":" << t->follow_count ()
+	   << ",\"useFollowLength\":" << (t->use_follow_length () ? "true" : "false")
+	   << ",\"followLength\":{\"bars\":" << fl.bars << ",\"beats\":" << fl.beats << ",\"ticks\":" << fl.ticks << "}"
+	   << ",\"jumpTargets\":[";
+	ARDOUR::FollowAction::Targets const& tg = t->follow_action0 ().targets;
+	bool first = true;
+	for (size_t i = 0; i < tg.size (); ++i) {
+		if (tg.test (i)) {
+			ss << (first ? "" : ",") << i;
+			first = false;
+		}
+	}
+	ss << "],\"gainDb\":" << hx_db_json (accurate_coefficient_to_dB (t->gain ()))
+	   << ",\"stretchable\":" << (t->stretchable () ? "true" : "false")
+	   << ",\"cueIsolated\":" << (t->cue_isolated () ? "true" : "false")
+	   << ",\"tempo\":" << (r ? t->segment_tempo () : 0.0)
+	   << ",\"estimatedTempo\":" << (r ? t->estimated_tempo () : 0.0)
+	   << ",\"loopCount\":" << t->loop_count ();
+	std::shared_ptr<ARDOUR::AudioTrigger> at = std::dynamic_pointer_cast<ARDOUR::AudioTrigger> (t);
+	if (at && r) {
+		ss << ",\"beats\":" << at->segment_beatcnt ()
+		   << ",\"lengthSamples\":" << at->data_length ()
+		   << ",\"lengthSeconds\":" << (double) at->data_length () / session.sample_rate ();
+	}
+	if (playing) {
+		ss << ",\"positionFraction\":" << t->position_as_fraction ();
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const& tr, bool all_slots)
+{
+	std::shared_ptr<ARDOUR::TriggerBox> box = tr->triggerbox ();
+	ARDOUR::TriggerPtr                   cur = box->currently_playing ();
+	ARDOUR::TriggerPtr                   nxt = box->peek_next_trigger (); /* reads the launch queue, never takes from it */
+	std::ostringstream ss;
+	ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"name\":\"" << json_escape (tr->name ()) << "\""
+	   << ",\"dataType\":\"" << (box->data_type () == ARDOUR::DataType::MIDI ? "midi" : "audio") << "\""
+	   << ",\"cueVisible\":" << (tr->presentation_info ().trigger_track () ? "true" : "false")
+	   << ",\"playingSlot\":" << (cur ? (int) cur->index () : -1)
+	   << ",\"queuedSlot\":" << (nxt ? (int) nxt->index () : -1)
+	   << ",\"slotCount\":" << ARDOUR::TriggerBox::default_triggers_per_box
+	   << ",\"slots\":[";
+	bool first = true;
+	for (int32_t n = 0; n < ARDOUR::TriggerBox::default_triggers_per_box; ++n) {
+		ARDOUR::TriggerPtr t = box->trigger (n);
+		if (!t || (!all_slots && !t->the_region ())) {
+			continue;
+		}
+		ss << (first ? "" : ",") << hx_cue_slot_json (session, t, cur && cur.get () == t.get (), nxt && nxt.get () == t.get ());
+		first = false;
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string tid       = hx_route_id_arg (root);
+	const bool        all_slots = hx_arg_bool (root, { "all_slots", "allSlots" }, false);
+	ARDOUR::Session*  sess      = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, all_slots, id] () -> std::string {
+		std::vector<std::shared_ptr<ARDOUR::Track> > tracks;
+		if (!tid.empty ()) {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			if (!t || !t->triggerbox ()) {
+				return jsonrpc_error (id, -32602, "track_id is not a track with cue slots in this session");
+			}
+			tracks.push_back (t);
+		} else {
+			for (auto const& r : hx_ordered_routes (*sess)) {
+				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+				if (t && t->triggerbox ()) {
+					tracks.push_back (t);
+				}
+			}
+		}
+		std::ostringstream ss;
+		int clips = 0, playing = 0;
+		ss << "{\"rolling\":" << (sess->transport_rolling () ? "true" : "false")
+		   << ",\"sample\":" << sess->transport_sample ()
+		   << ",\"sampleRate\":" << (long long) sess->sample_rate ()
+		   << ",\"scenes\":" << ARDOUR::TriggerBox::default_triggers_per_box
+		   << ",\"tracks\":[";
+		for (size_t i = 0; i < tracks.size (); ++i) {
+			std::shared_ptr<ARDOUR::TriggerBox> box = tracks[i]->triggerbox ();
+			for (int32_t n = 0; n < ARDOUR::TriggerBox::default_triggers_per_box; ++n) {
+				ARDOUR::TriggerPtr t = box->trigger (n);
+				clips += (t && t->the_region ()) ? 1 : 0;
+			}
+			playing += box->currently_playing () ? 1 : 0;
+			ss << (i ? "," : "") << hx_cue_track_json (*sess, tracks[i], all_slots);
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 track(s), %2 clip(s) in cue slots, %3 playing", tracks.size (), clips, playing), ss.str ());
+	});
+}
+
+/* the slot's Trigger object changes when a clip is swapped in: wait for that on the service thread */
+static bool
+hx_cue_wait_swap (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tid, uint32_t slot, const void* old_trigger, bool want_empty, int timeout_ms)
+{
+	ARDOUR::Session* sess     = &session;
+	const auto       deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		std::string r = hx_run_on_ui (loop, "0", 5000, [sess, tid, slot, old_trigger, want_empty] () -> std::string {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			if (!t || !t->triggerbox ()) {
+				return "gone";
+			}
+			ARDOUR::TriggerPtr tr = t->triggerbox ()->trigger (slot);
+			if (!tr) {
+				return "wait";
+			}
+			if (want_empty) {
+				return tr->the_region () ? "wait" : "done";
+			}
+			return (tr.get () != old_trigger && tr->the_region ()) ? "done" : "wait";
+		});
+		if (r == "done") {
+			return true;
+		}
+		if (r == "gone") {
+			return false;
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (20));
+	}
+	return false;
+}
+
+struct HxCueProps {
+	std::optional<ARDOUR::Trigger::LaunchStyle> launch;
+	std::optional<Temporal::BBT_Offset>         quantize;
+	std::optional<ARDOUR::FollowAction>         follow0;
+	std::optional<ARDOUR::FollowAction>         follow1;
+	std::optional<int>                          probability;
+	std::optional<uint32_t>                     follow_count;
+	std::optional<double>                       follow_bars; /* 0 = off */
+	std::optional<double>                       gain_db;
+	std::optional<bool>                         stretchable;
+	std::optional<bool>                         cue_isolated;
+	std::optional<double>                       tempo;
+	std::optional<double>                       beats;
+	std::optional<std::string>                  name;
+	bool                                        any = false;
+};
+
+static bool
+hx_cue_follow_arg (const pt::ptree& root, const char* key, const char* targets_key, std::optional<ARDOUR::FollowAction>& out, std::string& err)
+{
+	std::optional<std::string> s = hx_arg_string (root, { key });
+	if (!s) {
+		if (hx_arg_node (root, { key })) {
+			err = std::string (key) + " must be a string";
+			return false;
+		}
+		return true;
+	}
+	ARDOUR::FollowAction::Type ty;
+	if (!hx_follow_from (*s, ty)) {
+		err = std::string (key) + " must be one of none, stop, again, next, prev, first, last, jump";
+		return false;
+	}
+	ARDOUR::FollowAction fa (ty);
+	if (ty == ARDOUR::FollowAction::JumpTrigger) {
+		const pt::ptree* tn = hx_arg_node (root, { targets_key });
+		if (!tn || tn->empty ()) {
+			err = std::string ("a jump needs ") + targets_key + " (slot numbers to jump to)";
+			return false;
+		}
+		for (pt::ptree::const_iterator i = tn->begin (); i != tn->end (); ++i) {
+			char*        end = 0;
+			const double v   = std::strtod (i->second.data ().c_str (), &end);
+			if (!end || *end != '\0' || v < 0 || v >= ARDOUR::TriggerBox::default_triggers_per_box || v != std::floor (v)) {
+				err = std::string (targets_key) + " must hold slot numbers from 0";
+				return false;
+			}
+			fa.targets.set ((size_t) v);
+		}
+	}
+	out = fa;
+	return true;
+}
+
+static bool
+hx_cue_props_parse (const pt::ptree& root, HxCueProps& p, std::string& err)
+{
+	if (std::optional<std::string> s = hx_arg_string (root, { "launch_style", "launchStyle" })) {
+		ARDOUR::Trigger::LaunchStyle ls;
+		if (!hx_launch_style_from (*s, ls)) {
+			err = "launch_style must be one of oneshot, retrigger, gate, toggle, repeat";
+			return false;
+		}
+		p.launch = ls;
+	}
+	if (std::optional<std::string> s = hx_arg_string (root, { "quantize" })) {
+		Temporal::BBT_Offset q;
+		if (!hx_quantize_from (*s, q)) {
+			err = "quantize must be one of none, 8bars, 4bars, 2bars, bar, half, beat, eighth, sixteenth";
+			return false;
+		}
+		p.quantize = q;
+	}
+	if (!hx_cue_follow_arg (root, "follow_action", "jump_targets", p.follow0, err) ||
+	    !hx_cue_follow_arg (root, "follow_action2", "jump_targets2", p.follow1, err)) {
+		return false;
+	}
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "follow_probability" }, v) || (v && (*v < 0 || *v > 100))) {
+		err = "follow_probability must be a number from 0 to 100 (the chance of follow_action2)";
+		return false;
+	}
+	if (v) { p.probability = (int) llround (*v); }
+	if (!hx_arg_number (root, { "follow_count" }, v) || (v && (*v < 1 || *v > 128 || *v != std::floor (*v)))) {
+		err = "follow_count must be an integer from 1 to 128 (plays before the follow action)";
+		return false;
+	}
+	if (v) { p.follow_count = (uint32_t) *v; }
+	if (!hx_arg_number (root, { "follow_length_bars" }, v) || (v && (*v < 0 || *v > 1024 || *v != std::floor (*v)))) {
+		err = "follow_length_bars must be an integer from 0 (off: the clip's own length) to 1024";
+		return false;
+	}
+	p.follow_bars = v;
+	if (!hx_arg_number (root, { "gain_db" }, v) || (v && (*v < -60 || *v > 12))) {
+		err = "gain_db must be a number from -60 to 12";
+		return false;
+	}
+	p.gain_db = v;
+	if (!hx_arg_number (root, { "tempo", "bpm" }, v) || (v && (*v < 20 || *v > 400))) {
+		err = "tempo must be the clip's own BPM, 20 to 400";
+		return false;
+	}
+	p.tempo = v;
+	if (!hx_arg_number (root, { "beats" }, v) || (v && (*v <= 0 || *v > 4096))) {
+		err = "beats must be the clip's length in beats, above 0";
+		return false;
+	}
+	p.beats = v;
+	if (hx_arg_node (root, { "stretchable" })) { p.stretchable = hx_arg_bool (root, { "stretchable" }, true); }
+	if (hx_arg_node (root, { "cue_isolated" })) { p.cue_isolated = hx_arg_bool (root, { "cue_isolated" }, false); }
+	if (std::optional<std::string> s = hx_arg_string (root, { "name" })) {
+		p.name = *s;
+	}
+	p.any = p.launch || p.quantize || p.follow0 || p.follow1 || p.probability || p.follow_count || p.follow_bars || p.gain_db ||
+	        p.stretchable || p.cue_isolated || p.tempo || p.beats || p.name;
+	return true;
+}
+
+/* on the UI thread: the setters CAS into the trigger's ui_state, which the process thread picks up */
+static void
+hx_cue_props_apply (ARDOUR::TriggerPtr const& t, HxCueProps const& p)
+{
+	if (p.launch)       { t->set_launch_style (*p.launch); }
+	if (p.quantize)     { t->set_quantization (*p.quantize); }
+	if (p.follow0)      { t->set_follow_action0 (*p.follow0); }
+	if (p.follow1)      { t->set_follow_action1 (*p.follow1); }
+	if (p.probability)  { t->set_follow_action_probability (*p.probability); }
+	if (p.follow_count) { t->set_follow_count (*p.follow_count); }
+	if (p.follow_bars) {
+		if (*p.follow_bars > 0) {
+			t->set_follow_length (Temporal::BBT_Offset ((int32_t) *p.follow_bars, 0, 0));
+			t->set_use_follow_length (true);
+		} else {
+			t->set_use_follow_length (false);
+		}
+	}
+	if (p.gain_db)      { t->set_gain (dB_to_coefficient ((float) *p.gain_db)); }
+	if (p.stretchable)  { t->set_stretchable (*p.stretchable); }
+	if (p.cue_isolated) { t->set_cue_isolated (*p.cue_isolated); }
+	if (p.name)         { t->set_name (*p.name); }
+	if (std::shared_ptr<ARDOUR::AudioTrigger> at = std::dynamic_pointer_cast<ARDOUR::AudioTrigger> (t)) {
+		if (p.tempo) { at->set_segment_tempo (*p.tempo); }
+		if (p.beats) { at->set_segment_beatcnt (*p.beats); }
+	}
+}
+
+static std::string
+hx_cue_slot_reply (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& id, const std::string& tid, uint32_t slot, const std::string& text)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, slot, id, text] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		ARDOUR::TriggerPtr tr  = t->triggerbox ()->trigger (slot);
+		ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
+		ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
+		if (!tr) {
+			return jsonrpc_error (id, -32000, "No such slot");
+		}
+		return hx_result (id, text, std::string ("{\"trackId\":\"") + json_escape (tid) + "\"," + hx_cue_slot_json (*sess, tr, cur && cur.get () == tr.get (), nxt && nxt.get () == tr.get ()).substr (1));
+	});
+}
+
+static std::string
+hx_cue_set_clip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string                    err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<std::string> rid  = hx_arg_string (root, { "region_id", "regionId" });
+	std::optional<std::string> file = hx_arg_string (root, { "file", "path" });
+	const bool                 clear = hx_arg_bool (root, { "clear" }, false);
+	if ((rid ? 1 : 0) + (file ? 1 : 0) + (clear ? 1 : 0) != 1) {
+		return jsonrpc_error (id, -32602, "Give exactly one of region_id, file or clear:true");
+	}
+	const bool tpaudio = tr->triggerbox ()->data_type () == ARDOUR::DataType::AUDIO;
+	if (rid) {
+		std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (*rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Region not found");
+		}
+		if ((std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r) != 0) != tpaudio) {
+			return jsonrpc_error (id, -32602, tpaudio ? "An audio track's slots take audio regions" : "A MIDI track's slots take MIDI regions");
+		}
+	}
+	if (file) {
+		if (file->empty () || !Glib::path_is_absolute (*file)) {
+			return jsonrpc_error (id, -32602, "file must be an absolute path");
+		}
+		if (!Glib::file_test (*file, Glib::FILE_TEST_IS_REGULAR)) {
+			return jsonrpc_error (id, -32602, std::string ("File not found: ") + *file);
+		}
+		if (ARDOUR::SMFSource::safe_midi_file_extension (*file) == tpaudio) {
+			return jsonrpc_error (id, -32602, tpaudio ? "An audio track's slots take audio files" : "A MIDI track's slots take MIDI files");
+		}
+		/* Hypnomix (check): a file no reader opens never arrives in the slot; refuse it now instead of holding the
+		 * MCP service thread (every other request) for the 60 s wait below */
+		if (tpaudio) {
+			ARDOUR::SoundFileInfo info;
+			std::string           emsg;
+			if (!ARDOUR::AudioFileSource::get_soundfile_info (*file, info, emsg) || info.channels == 0 || info.length <= 0) {
+				/* the readers' messages can be a bare NUL or other control bytes: keep only printable text */
+				emsg.erase (std::remove_if (emsg.begin (), emsg.end (), [] (unsigned char ch) { return ch < 0x20 || ch == 0x7f; }), emsg.end ());
+				return jsonrpc_error (id, -32602, std::string ("Not an audio file the engine can read: ") + *file + (emsg.empty () ? std::string () : " (" + emsg + ")"));
+			}
+		} else if (!ARDOUR::SMFSource::valid_midi_file (*file)) {
+			return jsonrpc_error (id, -32602, std::string ("Not a MIDI file the engine can read: ") + *file);
+		}
+	}
+	HxCueProps props;
+	if (!hx_cue_props_parse (root, props, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const bool        show = hx_arg_bool (root, { "show" }, true);
+	const std::string tid  = tr->id ().to_s ();
+
+	/* 1. hand the clip to the box (UI thread); remember which Trigger object is in the slot now */
+	ARDOUR::Session* sess = &session;
+	std::shared_ptr<const void*> old (new const void* (0));
+	const std::string             r_id = rid.value_or ("");
+	const std::string             path = file.value_or ("");
+	std::string started = hx_run_on_ui (loop, id, 600000, [sess, tid, slot, r_id, path, clear, show, old, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+		ARDOUR::TriggerPtr                   cur = box->trigger (slot);
+		*old                                     = cur.get ();
+		if (show && !t->presentation_info ().trigger_track ()) {
+			t->presentation_info ().set_trigger_track (true);
+		}
+		if (clear) {
+			if (cur && cur->the_region ()) {
+				cur->set_region (std::shared_ptr<ARDOUR::Region> ());
+			}
+		} else if (!r_id.empty ()) {
+			std::shared_ptr<ARDOUR::Region> r = region_by_mcp_id (r_id);
+			if (!r) {
+				return jsonrpc_error (id, -32602, "Region not found");
+			}
+			/* a copy: trimming the Arrangement region later must not change the clip */
+			std::shared_ptr<ARDOUR::Region> copy = ARDOUR::RegionFactory::create (std::shared_ptr<const ARDOUR::Region> (r), true);
+			box->set_from_selection (slot, copy);
+		} else {
+			box->set_from_path (slot, path);
+		}
+		sess->set_dirty ();
+		return "ok";
+	});
+	if (started != "ok") {
+		return started;
+	}
+
+	/* 2. wait for the worker to load it and the process thread to swap it in */
+	if (!hx_cue_wait_swap (session, loop, tid, slot, *old, clear, 60000)) {
+		return jsonrpc_error (id, -32000, clear ? "The slot was not cleared within 60 s (is the engine running?)"
+		                                        : "The clip did not arrive in the slot within 60 s (the file may not load, or the engine is not running)");
+	}
+
+	/* 3. settings, on the new Trigger */
+	if (props.any) {
+		std::string applied = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, props, id] () -> std::string {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			if (!t || !t->triggerbox () || !t->triggerbox ()->trigger (slot)) {
+				return jsonrpc_error (id, -32000, "The track went away");
+			}
+			hx_cue_props_apply (t->triggerbox ()->trigger (slot), props);
+			return "ok";
+		});
+		if (applied != "ok") {
+			return applied;
+		}
+	}
+	return hx_cue_slot_reply (session, loop, id, tid, slot, clear ? "Slot cleared" : "Clip loaded into the slot");
+}
+
+static std::string
+hx_cue_set_props (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string                    err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	HxCueProps props;
+	if (!hx_cue_props_parse (root, props, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (!props.any) {
+		return jsonrpc_error (id, -32602, "Nothing to set: give launch_style, quantize, follow_action, follow_count, gain_db, tempo, beats, stretchable or name");
+	}
+	ARDOUR::Session*  sess = &session;
+	const std::string tid  = tr->id ().to_s ();
+	std::string       done = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, props, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox () || !t->triggerbox ()->trigger (slot)) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		ARDOUR::TriggerPtr tg = t->triggerbox ()->trigger (slot);
+		if (!tg->the_region () && (props.tempo || props.beats || props.name)) {
+			return jsonrpc_error (id, -32602, "The slot is empty: tempo, beats and name need a clip");
+		}
+		hx_cue_props_apply (tg, props);
+		return "ok";
+	});
+	if (done != "ok") {
+		return done;
+	}
+	/* the process thread copies ui_state into the trigger at its next cycle */
+	std::this_thread::sleep_for (std::chrono::milliseconds (60));
+	return hx_cue_slot_reply (session, loop, id, tid, slot, "Slot settings changed");
+}
+
+static std::string
+hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string                    err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> vel;
+	if (!hx_arg_number (root, { "velocity" }, vel) || (vel && (*vel < 0 || *vel > 1))) {
+		return jsonrpc_error (id, -32602, "velocity must be a number from 0 to 1");
+	}
+	const float       v    = vel ? (float) *vel : 1.0f;
+	ARDOUR::Session*  sess = &session;
+	const std::string tid  = tr->id ().to_s ();
+	/* Hypnomix: a launch during a stop that is still under way (e.g. the editor's) is shut down again by the stop's
+	 * butler half (TriggerBox::non_realtime_transport_stop); launch once the stop is done. */
+	if (!hx_wait_pending_stop (session, 2000)) {
+		return jsonrpc_error (id, -32000, "The transport is still stopping after 2 s; launch again once it has stopped");
+	}
+	const bool        was_rolling = session.transport_state_rolling ();
+	std::string       done = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		ARDOUR::TriggerPtr tg = t->triggerbox ()->trigger (slot);
+		if (!tg || !tg->playable ()) {
+			return jsonrpc_error (id, -32602, "The slot is empty (cue_stop stops a track's clip)");
+		}
+		/* bang = a click on the slot; it starts on the slot's quantization and rolls the transport if stopped */
+		tg->bang (v);
+		return "ok";
+	});
+	if (done != "ok") {
+		return done;
+	}
+	std::this_thread::sleep_for (std::chrono::milliseconds (60));
+	/* Hypnomix: a stop requested just before the launch (one the guard above could not see yet: still in the
+	 * session's event queue) shuts the slot down again when it lands. If the transport was rolling at the launch
+	 * and has stopped since, let the stop finish; if it took the clip with it (slot stopped, transport stopped),
+	 * launch once more. */
+	if (was_rolling && session.transport_stopped_or_stopping ()) {
+		hx_wait_pending_stop (session, 2000);
+		std::string again = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v] () -> std::string {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			ARDOUR::TriggerPtr             tg = (t && t->triggerbox ()) ? t->triggerbox ()->trigger (slot) : ARDOUR::TriggerPtr ();
+			if (tg && tg->playable () && tg->state () == ARDOUR::Trigger::Stopped && !sess->transport_state_rolling ()) {
+				tg->bang (v);
+				return "again";
+			}
+			return "ok";
+		});
+		if (again == "again") {
+			std::this_thread::sleep_for (std::chrono::milliseconds (60));
+		}
+	}
+	return hx_cue_slot_reply (session, loop, id, tid, slot, "Launched: it starts on the slot's quantization");
+}
+
+static std::string
+hx_cue_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string tid = hx_route_id_arg (root);
+	const bool        now = hx_arg_bool (root, { "now", "immediately" }, false);
+	if (!tid.empty ()) {
+		std::string err;
+		if (!hx_cue_track (session, root, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, now, id] () -> std::string {
+		if (tid.empty ()) {
+			sess->trigger_stop_all (now);
+			return hx_result (id, now ? "Every clip stopped" : "Every clip stops at its quantization", std::string ("{\"all\":true,\"now\":") + (now ? "true" : "false") + "}");
+		}
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		if (now) {
+			t->triggerbox ()->stop_all_immediately ();
+		} else {
+			t->triggerbox ()->stop_all_quantized ();
+		}
+		return hx_result (id, now ? "The track's clip stopped" : "The track's clip stops at its quantization",
+		                  std::string ("{\"trackId\":\"") + json_escape (tid) + "\",\"now\":" + (now ? "true" : "false") + "}");
+	});
+}
+
+static std::string
+hx_scene_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "scene", "row" }, v) || !v || *v < 0 || *v != std::floor (*v) || *v >= ARDOUR::TriggerBox::default_triggers_per_box) {
+		return jsonrpc_error (id, -32602, string_compose ("scene must be an integer from 0 to %1", ARDOUR::TriggerBox::default_triggers_per_box - 1));
+	}
+	const int32_t    scene = (int32_t) *v;
+	ARDOUR::Session* sess  = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, scene, id] () -> std::string {
+		/* every track's slot in this row starts on its quantization (cue-isolated slots excepted); the transport rolls */
+		sess->trigger_cue_row (scene);
+		return hx_result (id, string_compose ("Scene %1 launched", scene + 1), string_compose ("{\"scene\":%1}", scene));
+	});
+}
+
+/* ---- ab/list, ab/use_playlist ---- */
+
+static std::string
+hx_ab_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const& t)
+{
+	std::shared_ptr<ARDOUR::Playlist> act = t->playlist ();
+	std::ostringstream ss;
+	ss << "{\"trackId\":\"" << json_escape (t->id ().to_s ()) << "\",\"name\":\"" << json_escape (t->name ()) << "\""
+	   << ",\"activePlaylist\":" << (act ? std::string ("{\"id\":\"") + json_escape (act->id ().to_s ()) + "\",\"name\":\"" + json_escape (act->name ()) + "\"}" : std::string ("null"))
+	   << ",\"playlists\":[";
+	std::vector<std::shared_ptr<ARDOUR::Playlist> > pls = session.playlists ()->playlists_for_track (t);
+	if (act && std::find (pls.begin (), pls.end (), act) == pls.end ()) {
+		pls.insert (pls.begin (), act);
+	}
+	for (size_t i = 0; i < pls.size (); ++i) {
+		ss << (i ? "," : "") << "{\"id\":\"" << json_escape (pls[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (pls[i]->name ())
+		   << "\",\"regions\":" << pls[i]->n_regions () << ",\"active\":" << (pls[i] == act ? "true" : "false") << "}";
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hx_ab_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string tid  = hx_route_id_arg (root);
+	ARDOUR::Session*  sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, id] () -> std::string {
+		std::ostringstream ss;
+		ss << "{\"tracks\":[";
+		int n = 0;
+		for (auto const& r : hx_ordered_routes (*sess)) {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+			if (!t || (!tid.empty () && t->id ().to_s () != tid)) {
+				continue;
+			}
+			ss << (n++ ? "," : "") << hx_ab_track_json (*sess, t);
+		}
+		ss << "]}";
+		if (!tid.empty () && !n) {
+			return jsonrpc_error (id, -32602, "track_id is not a track in this session");
+		}
+		return hx_result (id, string_compose ("%1 track(s)", n), ss.str ());
+	});
+}
+
+static std::string
+hx_ab_use_playlist (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string                    err;
+	const std::string              tid = hx_route_id_arg (root);
+	std::shared_ptr<ARDOUR::Track> tr  = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+	if (!tr) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id is not a track in this session");
+	}
+	std::optional<std::string> pid   = hx_arg_string (root, { "playlist_id", "playlistId" });
+	std::optional<std::string> pname = hx_arg_string (root, { "playlist_name", "playlistName" });
+	if ((pid ? 1 : 0) + (pname ? 1 : 0) != 1) {
+		return jsonrpc_error (id, -32602, "Give playlist_id or playlist_name (from ab_list)");
+	}
+	if (pid && !is_decimal_pbd_id_string (*pid)) {
+		return jsonrpc_error (id, -32602, "playlist_id must be a decimal id string");
+	}
+	ARDOUR::Session* sess = &session;
+	const std::string by_id = pid.value_or (""), by_name = pname.value_or ("");
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, by_id, by_name, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = by_id.empty () ? sess->playlists ()->by_name (by_name) : sess->playlists ()->by_id (PBD::ID (by_id));
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "No such playlist");
+		}
+		if (pl->data_type () != t->data_type ()) {
+			return jsonrpc_error (id, -32602, "That playlist holds another kind of data than the track");
+		}
+		std::vector<std::shared_ptr<ARDOUR::Playlist> > mine = sess->playlists ()->playlists_for_track (t);
+		if (pl != t->playlist () && std::find (mine.begin (), mine.end (), pl) == mine.end ()) {
+			return jsonrpc_error (id, -32602, "That playlist belongs to another track");
+		}
+		const bool changed = pl != t->playlist ();
+		if (changed && t->use_playlist (t->data_type (), pl, false)) {
+			return jsonrpc_error (id, -32000, "The track could not switch to that playlist");
+		}
+		return hx_result (id, changed ? string_compose ("%1 now plays %2", t->name (), pl->name ()) : std::string ("Already playing that playlist"),
+		                  std::string ("{\"changed\":") + (changed ? "true" : "false") + "," + hx_ab_track_json (*sess, t).substr (1));
+	});
+}
+
+static bool
+dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	/* like transport_*: launching rolls the transport, which would cut a running bounce short */
+	if (tool_name == "cue/launch" || tool_name == "cue/stop" || tool_name == "scene/launch") {
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): clips cannot be launched or stopped until it finishes; check export_status");
+			return true;
+		}
+	}
+	if (tool_name == "cue/list") {
+		response = hx_cue_list (session, loop, root, id);
+	} else if (tool_name == "cue/set_clip") {
+		response = hx_cue_set_clip (session, loop, root, id);
+	} else if (tool_name == "cue/set_props") {
+		response = hx_cue_set_props (session, loop, root, id);
+	} else if (tool_name == "cue/launch") {
+		response = hx_cue_launch (session, loop, root, id);
+	} else if (tool_name == "cue/stop") {
+		response = hx_cue_stop (session, loop, root, id);
+	} else if (tool_name == "scene/launch") {
+		response = hx_scene_launch (session, loop, root, id);
+	} else if (tool_name == "ab/list") {
+		response = hx_ab_list (session, loop, root, id);
+	} else if (tool_name == "ab/use_playlist") {
+		response = hx_ab_use_playlist (session, loop, root, id);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix cues and A/B ---- */
+
+/* ------------------------------------------------------------------------
+ * Hypnomix (mpe-input branch): MIDI input ports and the per-note monitor.
+ * A separate block so it merges apart from the other Hypnomix tools.
+ *
+ *   midi_ports_list              read only
+ *   midi_port_set_flags          changes the port's metadata (user config file port_metadata), not an undo step:
+ *                                the result gives the previous flags, so a caller can put them back
+ *   midi_track_connect_input     changes a track's input connections; Ardour does not keep connection
+ *   midi_track_disconnect_input  changes in its undo history, so the result gives the previous connections
+ *   midi_monitor_get             read only (the first call attaches a tap to the track's MIDI input: it
+ *                                changes nothing in the session and nothing that is heard)
+ *   midi_monitor_stop            detaches the tap (nothing in the session changes)
+ * ------------------------------------------------------------------------ */
+
+static const char*
+hxm_flag_names[] = { "music", "control", "selection", "virtual", "mpe" };
+
+static const ARDOUR::MidiPortFlags
+hxm_flag_bits[] = { ARDOUR::MidiPortMusic, ARDOUR::MidiPortControl, ARDOUR::MidiPortSelection, ARDOUR::MidiPortVirtual, ARDOUR::MidiPortMPE };
+
+static std::string
+hxm_flags_json (ARDOUR::MidiPortFlags f)
+{
+	std::ostringstream ss;
+	ss << "{";
+	for (size_t i = 0; i < sizeof (hxm_flag_bits) / sizeof (hxm_flag_bits[0]); ++i) {
+		ss << (i ? "," : "") << "\"" << hxm_flag_names[i] << "\":" << ((f & hxm_flag_bits[i]) ? "true" : "false");
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hxm_str_list (std::vector<std::string> const& v)
+{
+	std::ostringstream ss;
+	ss << "[";
+	for (size_t i = 0; i < v.size (); ++i) {
+		ss << (i ? "," : "") << "\"" << json_escape (v[i]) << "\"";
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+/* MIDI ports that are not the session's own: backend IsOutput ports deliver data into the engine (direction
+ * "input": controllers, virtual sources, the Dummy's midi_capture ports), IsInput ports take data out of it */
+static std::vector<std::string>
+hxm_external_ports (bool for_input)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	std::vector<std::string> ports, out;
+	if (!ae || !ae->running ()) {
+		return out;
+	}
+	ae->get_ports (std::string (), ARDOUR::DataType::MIDI, for_input ? ARDOUR::IsOutput : ARDOUR::IsInput, ports);
+	for (auto const& p : ports) {
+		if (ae->port_is_mine (p) && !ARDOUR::PortManager::port_is_virtual_piano (p)) {
+			continue;
+		}
+		out.push_back (p);
+	}
+	return out;
+}
+
+/* the route's first MIDI input port, or null */
+static std::shared_ptr<ARDOUR::MidiPort>
+hxm_route_midi_in (std::shared_ptr<ARDOUR::Route> const& r)
+{
+	if (!r || !r->input ()) {
+		return std::shared_ptr<ARDOUR::MidiPort> ();
+	}
+	return std::dynamic_pointer_cast<ARDOUR::MidiPort> (r->input ()->ports ()->port (ARDOUR::DataType::MIDI, 0));
+}
+
+static std::vector<std::string>
+hxm_connections (std::shared_ptr<ARDOUR::Port> const& p)
+{
+	std::vector<std::string> c;
+	if (p) {
+		p->get_connections (c);
+	}
+	std::sort (c.begin (), c.end ());
+	return c;
+}
+
+/* a port given by full name, or by its pretty or hardware name if exactly one port has it */
+static std::string
+hxm_resolve_port (std::string const& given, bool for_input, std::string& err)
+{
+	ARDOUR::AudioEngine*     ae  = ARDOUR::AudioEngine::instance ();
+	std::vector<std::string> all = hxm_external_ports (for_input);
+	for (auto const& p : all) {
+		if (p == given) {
+			return p;
+		}
+	}
+	std::vector<std::string> hits;
+	for (auto const& p : all) {
+		if (ae->get_pretty_name_by_name (p) == given || ae->get_hardware_port_name_by_name (p) == given || ae->short_port_name_from_port_name (p) == given) {
+			hits.push_back (p);
+		}
+	}
+	if (hits.size () == 1) {
+		return hits[0];
+	}
+	err = hits.empty () ? std::string ("No ") + (for_input ? "MIDI input" : "MIDI output") + " port named '" + given + "' (see midi_ports_list)"
+	                    : "More than one port is called '" + given + "': give its full name from midi_ports_list";
+	return std::string ();
+}
+
+static std::string
+hxm_port_json (ARDOUR::Session& session, std::string const& name, bool for_input)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	const bool phys = ae->port_is_physical (name);
+	const bool vkbd = ARDOUR::PortManager::port_is_virtual_piano (name);
+	std::ostringstream ss;
+	ss << "{\"name\":\"" << json_escape (name) << "\",\"prettyName\":\"" << json_escape (ae->get_pretty_name_by_name (name))
+	   << "\",\"hardwareName\":\"" << json_escape (ae->get_hardware_port_name_by_name (name))
+	   << "\",\"direction\":\"" << (for_input ? "input" : "output") << "\",\"physical\":" << (phys ? "true" : "false")
+	   << ",\"virtualKeyboard\":" << (vkbd ? "true" : "false")
+	   << ",\"controlOnly\":" << (ARDOUR::PortManager::port_is_control_only (name) ? "true" : "false")
+	   << ",\"flags\":" << hxm_flags_json (ae->midi_port_metadata (name));
+	/* which tracks' MIDI inputs (or outputs) it is connected to */
+	ss << ",\"tracks\":[";
+	int n = 0;
+	for (auto const& r : hx_ordered_routes (session)) {
+		std::shared_ptr<ARDOUR::IO> io = for_input ? r->input () : r->output ();
+		if (!io) {
+			continue;
+		}
+		for (uint32_t i = 0; i < io->n_ports ().n_midi (); ++i) {
+			std::shared_ptr<ARDOUR::Port> p = io->ports ()->port (ARDOUR::DataType::MIDI, i);
+			if (p && p->connected_to (name)) {
+				ss << (n++ ? "," : "") << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+				   << "\",\"port\":\"" << json_escape (p->name ()) << "\"}";
+			}
+		}
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hxm_ports_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "direction" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string dir = hx_arg_string (root, { "direction" }).value_or ("input");
+	if (dir != "input" && dir != "output" && dir != "all") {
+		return jsonrpc_error (id, -32602, "direction must be input, output or all");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, dir, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::ostringstream ss;
+		ss << "{\"backend\":\"" << json_escape (ae->current_backend_name ()) << "\",\"ports\":[";
+		int n = 0;
+		for (int pass = 0; pass < 2; ++pass) {
+			const bool for_input = pass == 0;
+			if ((for_input && dir == "output") || (!for_input && dir == "input")) {
+				continue;
+			}
+			for (auto const& p : hxm_external_ports (for_input)) {
+				ss << (n++ ? "," : "") << hxm_port_json (*sess, p, for_input);
+			}
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 MIDI port(s)", n), ss.str ());
+	});
+}
+
+/* "true"/"false" (JSON booleans arrive as strings), absent: nullopt; anything else: error */
+static bool
+hxm_tristate (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<bool>& out)
+{
+	out = std::nullopt;
+	const pt::ptree* n = hx_arg_node (root, keys);
+	if (!n) {
+		return true;
+	}
+	if (!n->empty ()) {
+		return false;
+	}
+	if (n->data () == "true") {
+		out = true;
+	} else if (n->data () == "false") {
+		out = false;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hxm_port_set_flags (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "port", "music", "control", "selection", "mpe" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string given = hx_arg_string (root, { "port" }).value_or ("");
+	if (given.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing port");
+	}
+	std::optional<bool> want[4];
+	const char*         keys[4] = { "music", "control", "selection", "mpe" };
+	const ARDOUR::MidiPortFlags bits[4] = { ARDOUR::MidiPortMusic, ARDOUR::MidiPortControl, ARDOUR::MidiPortSelection, ARDOUR::MidiPortMPE };
+	int given_flags = 0;
+	for (int i = 0; i < 4; ++i) {
+		if (!hxm_tristate (root, { keys[i] }, want[i])) {
+			return jsonrpc_error (id, -32602, std::string (keys[i]) + " must be true or false");
+		}
+		given_flags += want[i] ? 1 : 0;
+	}
+	if (!given_flags) {
+		return jsonrpc_error (id, -32602, "Give at least one of music, control, selection, mpe");
+	}
+	if (want[0].value_or (false) && want[1].value_or (false)) {
+		return jsonrpc_error (id, -32602, "A port is either music or control data, not both");
+	}
+	ARDOUR::Session* sess = &session;
+	std::vector<std::optional<bool> > w (want, want + 4);
+	return hx_run_on_ui (loop, id, 10000, [sess, given, w, bits, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::string err;
+		bool        for_input = true;
+		std::string name      = hxm_resolve_port (given, true, err);
+		if (name.empty ()) {
+			std::string err2;
+			name = hxm_resolve_port (given, false, err2);
+			for_input = false;
+			if (name.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+		}
+		if (ARDOUR::PortManager::port_is_virtual_piano (name)) {
+			return jsonrpc_error (id, -32602, "The virtual keyboard's flags are fixed");
+		}
+		const ARDOUR::MidiPortFlags before = ae->midi_port_metadata (name);
+		std::vector<std::optional<bool> > ww = w;
+		/* music and control exclude each other: setting one clears the other */
+		if (ww[0].value_or (false) && !ww[1]) {
+			ww[1] = false;
+		}
+		if (ww[1].value_or (false) && !ww[0]) {
+			ww[0] = false;
+		}
+		int add = 0, rem = 0;
+		for (int i = 0; i < 4; ++i) {
+			if (!ww[i]) {
+				continue;
+			}
+			if (*ww[i]) {
+				add |= bits[i];
+			} else {
+				rem |= bits[i];
+			}
+		}
+		if (rem) {
+			ae->remove_midi_port_flags (name, ARDOUR::MidiPortFlags (rem));
+		}
+		if (add) {
+			ae->add_midi_port_flags (name, ARDOUR::MidiPortFlags (add));
+		}
+		const ARDOUR::MidiPortFlags after = ae->midi_port_metadata (name);
+		std::ostringstream ss;
+		ss << "{\"changed\":" << (before != after ? "true" : "false") << ",\"previous\":" << hxm_flags_json (before)
+		   << ",\"port\":" << hxm_port_json (*sess, name, for_input) << "}";
+		return hx_result (id, before != after ? std::string ("Flags of ") + name + " changed" : std::string ("Flags unchanged"), ss.str ());
+	});
+}
+
+static std::string
+hxm_track_input (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id, bool connect)
+{
+	std::string bad;
+	if (connect ? hx2_unknown_args (root, { "track_id", "trackId", "port", "exclusive" }, bad)
+	            : hx2_unknown_args (root, { "track_id", "trackId", "port" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	const std::optional<std::string> given = hx_arg_string (root, { "port" });
+	if (connect && (!given || given->empty ())) {
+		return jsonrpc_error (id, -32602, "Missing port");
+	}
+	std::optional<bool> excl;
+	if (!hxm_tristate (root, { "exclusive" }, excl)) {
+		return jsonrpc_error (id, -32602, "exclusive must be true or false");
+	}
+	const bool       exclusive = excl.value_or (false);
+	ARDOUR::Session* sess      = &session;
+	const std::string want     = given.value_or ("");
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, want, exclusive, connect, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MidiPort> mp = hxm_route_midi_in (r);
+		if (!mp) {
+			return jsonrpc_error (id, -32602, "That track has no MIDI input");
+		}
+		std::string name;
+		if (!want.empty ()) {
+			std::string err;
+			name = hxm_resolve_port (want, true, err);
+			if (name.empty ()) {
+				/* a connected port that has since gone away can still be disconnected by its name */
+				if (!connect && mp->connected_to (want)) {
+					name = want;
+				} else {
+					return jsonrpc_error (id, -32602, err);
+				}
+			}
+		}
+		const std::vector<std::string> before = hxm_connections (mp);
+		int rv = 0;
+		if (connect) {
+			if (exclusive) {
+				for (auto const& c : before) {
+					if (c != name) {
+						rv |= r->input ()->disconnect (mp, c);
+					}
+				}
+			}
+			if (!mp->connected_to (name)) {
+				rv |= r->input ()->connect (mp, name);
+			}
+		} else if (!name.empty ()) {
+			if (mp->connected_to (name)) {
+				rv |= r->input ()->disconnect (mp, name);
+			}
+		} else {
+			for (auto const& c : before) {
+				rv |= r->input ()->disconnect (mp, c);
+			}
+		}
+		const std::vector<std::string> after = hxm_connections (mp);
+		if (rv) {
+			return jsonrpc_error (id, -32000, "The engine refused the connection change (now connected to: " + (after.empty () ? std::string ("nothing") : after[0]) + ")");
+		}
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\",\"inputPort\":\"" << json_escape (mp->name ())
+		   << "\",\"changed\":" << (before != after ? "true" : "false") << ",\"previous\":" << hxm_str_list (before) << ",\"connections\":" << hxm_str_list (after) << "}";
+		return hx_result (id, after.empty () ? r->name () + "'s MIDI input is connected to nothing" : r->name () + "'s MIDI input: " + after[0] + (after.size () > 1 ? string_compose (" and %1 more", after.size () - 1) : std::string ()), ss.str ());
+	});
+}
+
+/* ---- the per-note monitor ---- */
+
+struct HxmTap {
+	std::weak_ptr<ARDOUR::MidiPort>      port;
+	std::unique_ptr<ARDOUR::MidiInputTap> tap;
+	std::string                          port_name;
+};
+
+static std::mutex                   hxm_taps_mutex; /* service and UI threads only, never the process thread */
+static std::map<std::string, HxmTap> hxm_taps;      /* by route id */
+
+/* take the tap off its port; once the process lock was held no cycle can still be writing to it */
+static void
+hxm_detach (HxmTap& t)
+{
+	std::shared_ptr<ARDOUR::MidiPort> p = t.port.lock ();
+	ARDOUR::AudioEngine*              ae = ARDOUR::AudioEngine::instance ();
+	if (p && p->input_tap () == t.tap.get ()) {
+		p->set_input_tap (nullptr);
+	}
+	if (ae) {
+		PBD::Mutex::Lock lm (ae->process_lock ());
+	}
+	t.tap.reset ();
+}
+
+static void
+hxm_detach_all ()
+{
+	std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+	for (auto& kv : hxm_taps) {
+		hxm_detach (kv.second);
+	}
+	hxm_taps.clear ();
+}
+
+static const char*
+hxm_rpn_name (uint16_t p)
+{
+	switch (p) {
+		case 0: return "pitch_bend_range";
+		case 1: return "fine_tuning";
+		case 2: return "coarse_tuning";
+		case 5: return "modulation_depth_range";
+		case 6: return "mpe_configuration";
+		case 0x3fff: return "null";
+		default: return "other";
+	}
+}
+
+/* 0-based channel: true if it is the zone's global channel under what the tap saw (lower zone by default) */
+static bool
+hxm_is_global (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	if (s.upper_members >= 0) {
+		if (c == 15) {
+			return true;
+		}
+		if (s.upper_members > 0 && c >= 15 - s.upper_members) {
+			return false; /* a member of the upper zone (15 members reach channel 1) */
+		}
+	}
+	return c == 0;
+}
+
+static const char*
+hxm_role (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	if (s.upper_members > 0 && c >= 15 - s.upper_members && c < 15) {
+		return "member (upper zone)";
+	}
+	if (c == 15 && s.upper_members >= 0) {
+		return "global (upper zone)";
+	}
+	if (c == 0) {
+		return s.lower_members >= 0 ? "global (lower zone)" : "global (lower zone, assumed)";
+	}
+	if (s.lower_members >= 0) {
+		return c <= s.lower_members ? "member (lower zone)" : "outside the zone";
+	}
+	return "member (lower zone, assumed)";
+}
+
+static double
+hxm_range (ARDOUR::MidiInputTap::State const& s, int c, const char*& source)
+{
+	ARDOUR::MidiInputTap::Channel const& ch = s.ch[c];
+	/* MPE: RPN 0 on any member channel sets the range of every member of its zone, so a member uses the
+	 * newer of its own RPN 0 and the last one seen on another member channel */
+	const auto upper = [&s] (int k) { return s.upper_members > 0 && k < 15 && k >= 15 - s.upper_members; };
+	if (!hxm_is_global (s, c) && s.member_range_seen && upper (c) == upper (s.member_range_ch)
+	    && (!ch.range_seen || s.member_range_time > ch.range_time)) {
+		source = s.member_range_ch == c ? "rpn0" : "rpn0 (zone)";
+		return s.member_range_semis + s.member_range_cents / 100.0;
+	}
+	if (ch.range_seen) {
+		source = "rpn0";
+		return ch.range_semis + ch.range_cents / 100.0;
+	}
+	/* no track MPE setting yet (plan step B3): the specification's defaults after a configuration message */
+	source = "default";
+	return hxm_is_global (s, c) ? 2.0 : 48.0;
+}
+
+static std::string
+hxm_num (double v, int prec = 4)
+{
+	char b[48];
+	snprintf (b, sizeof (b), "%.*f", prec, v);
+	return b;
+}
+
+static std::string
+hxm_event_json (ARDOUR::MidiInputTap::State const& s, ARDOUR::MidiInputTap::Event const& e, uint64_t index, int64_t t0, uint32_t rate)
+{
+	std::ostringstream ss;
+	const uint8_t st = e.data[0];
+	ss << "{\"index\":" << index << ",\"time\":" << e.time << ",\"ms\":" << hxm_num (t0 >= 0 ? (e.time - t0) * 1000.0 / rate : 0.0, 3);
+	char hex[16];
+	std::string bytes;
+	for (int i = 0; i < std::min<int> (e.size, 3); ++i) {
+		snprintf (hex, sizeof (hex), "%s%02X", i ? " " : "", e.data[i]);
+		bytes += hex;
+	}
+	if (e.size > 3) {
+		bytes += " ...";
+	}
+	ss << ",\"bytes\":\"" << bytes << "\",\"size\":" << (int)e.size;
+	if (st >= 0xf0) {
+		ss << ",\"type\":\"" << (st == 0xf0 ? "sysex" : st >= 0xf8 ? "realtime" : "system") << "\"}";
+		return ss.str ();
+	}
+	const int c = st & 0x0f;
+	ss << ",\"ch\":" << (c + 1);
+	switch (st & 0xf0) {
+		case 0x90:
+			if (e.data[2]) {
+				ss << ",\"type\":\"note_on\",\"key\":" << (int)e.data[1] << ",\"vel\":" << (int)e.data[2];
+				break;
+			}
+			/* fall through */
+		case 0x80:
+			ss << ",\"type\":\"note_off\",\"key\":" << (int)e.data[1] << ",\"vel\":" << (int)e.data[2];
+			break;
+		case 0xe0: {
+			const int   raw = (e.data[1] & 0x7f) | ((e.data[2] & 0x7f) << 7);
+			const char* src = "";
+			const double rng = hxm_range (s, c, src);
+			ss << ",\"type\":\"bend\",\"value\":" << raw << ",\"semitones\":" << hxm_num ((raw - 8192) / 8192.0 * rng);
+			break;
+		}
+		case 0xd0:
+			ss << ",\"type\":\"pressure\",\"value\":" << (int)e.data[1];
+			break;
+		case 0xa0:
+			ss << ",\"type\":\"poly_pressure\",\"key\":" << (int)e.data[1] << ",\"value\":" << (int)e.data[2];
+			break;
+		case 0xc0:
+			ss << ",\"type\":\"program\",\"value\":" << (int)e.data[1];
+			break;
+		case 0xb0:
+			ss << ",\"type\":\"cc\",\"cc\":" << (int)e.data[1] << ",\"value\":" << (int)e.data[2];
+			break;
+		default:
+			ss << ",\"type\":\"other\"";
+	}
+	if (e.after_on) {
+		ss << ",\"afterNoteOn\":true";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::string
+hxm_channel_json (ARDOUR::MidiInputTap::State const& s, int c)
+{
+	ARDOUR::MidiInputTap::Channel const& ch = s.ch[c];
+	const char*  src = "";
+	const double rng = hxm_range (s, c, src);
+	std::ostringstream ss;
+	ss << "{\"ch\":" << (c + 1) << ",\"role\":\"" << hxm_role (s, c) << "\",\"activeNotes\":[";
+	for (int i = 0; i < ch.n_notes; ++i) {
+		ss << (i ? "," : "") << "{\"key\":" << (int)ch.notes[i].key << ",\"vel\":" << (int)ch.notes[i].vel << ",\"onTime\":" << ch.notes[i].on_time << "}";
+	}
+	ss << "],\"bend\":{\"raw\":" << ch.bend << ",\"semitones\":" << hxm_num ((ch.bend - 8192) / 8192.0 * rng) << ",\"range\":" << hxm_num (rng, 2)
+	   << ",\"rangeSource\":\"" << src << "\",\"seen\":" << (ch.bend_seen ? "true" : "false") << "}"
+	   << ",\"pressure\":" << (ch.pressure_seen ? std::to_string (ch.pressure) : std::string ("null"))
+	   << ",\"slide\":" << (ch.cc74_seen ? std::to_string (ch.cc74) : std::string ("null"));
+	if (ch.last_rpn.valid) {
+		ss << ",\"lastRpn\":{\"param\":" << ch.last_rpn.param << ",\"name\":\"" << hxm_rpn_name (ch.last_rpn.param) << "\",\"msb\":" << (int)ch.last_rpn.msb
+		   << ",\"lsb\":" << (int)ch.last_rpn.lsb << ",\"time\":" << ch.last_rpn.time << "}";
+	} else {
+		ss << ",\"lastRpn\":null";
+	}
+	ss << ",\"counts\":{\"events\":" << ch.events << ",\"noteOn\":" << ch.note_ons << ",\"noteOff\":" << ch.note_offs << ",\"bend\":" << ch.bends
+	   << ",\"pressure\":" << ch.pressures << ",\"slide\":" << ch.cc74s << ",\"otherCc\":" << ch.other_ccs << ",\"polyPressure\":" << ch.poly_pressures
+	   << ",\"program\":" << ch.programs << "}"
+	   << ",\"eventsPerSecond\":" << ch.last_window_events
+	   << ",\"flags\":{\"expressionAfterNoteOn\":" << ch.expr_after_on << ",\"noteOnsWithInitialValues\":" << ch.expr_before_on
+	   << ",\"bendOffCentreAtNoteOff\":" << ch.off_centre_at_off << ",\"staleBendAtNoteOn\":" << ch.stale_bend_at_on
+	   << ",\"channelReuse\":" << ch.reuse << ",\"notesNotTracked\":" << ch.lost_notes << "}}";
+	return ss.str ();
+}
+
+static std::string
+hxm_monitor_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "since", "max_events", "maxEvents", "all_channels", "allChannels", "reset" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty () || !is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id must be a decimal id string (from tracks_list)");
+	}
+	std::optional<double> since_d, max_d;
+	if (!hx_arg_number (root, { "since" }, since_d) || !hx_arg_number (root, { "max_events", "maxEvents" }, max_d)) {
+		return jsonrpc_error (id, -32602, "since and max_events must be numbers");
+	}
+	/* since above 2^53 is refused: a double that large is not a whole count, and casting it to uint64_t is undefined */
+	if ((since_d && (*since_d < 0 || *since_d > 9007199254740992.0 || *since_d != std::floor (*since_d))) || (max_d && (*max_d < 0 || *max_d > ARDOUR::MidiInputTap::RingSize || *max_d != std::floor (*max_d)))) {
+		return jsonrpc_error (id, -32602, string_compose ("since must be a whole number >= 0; max_events 0..%1", (int)ARDOUR::MidiInputTap::RingSize));
+	}
+	std::optional<bool> all_ch, reset;
+	if (!hxm_tristate (root, { "all_channels", "allChannels" }, all_ch) || !hxm_tristate (root, { "reset" }, reset)) {
+		return jsonrpc_error (id, -32602, "all_channels and reset must be true or false");
+	}
+	const uint64_t since = since_d ? (uint64_t)*since_d : 0;
+	const size_t   maxev = max_d ? (size_t)*max_d : 64;
+
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		return jsonrpc_error (id, -32000, "The audio engine is not running");
+	}
+	std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, tid);
+	if (!r) {
+		return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+	}
+	std::shared_ptr<ARDOUR::MidiPort> mp = hxm_route_midi_in (r);
+	if (!mp) {
+		return jsonrpc_error (id, -32602, "That track has no MIDI input");
+	}
+
+	std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+	HxmTap& t        = hxm_taps[tid];
+	bool    attached = false;
+	if (!t.tap || t.port.lock () != mp || mp->input_tap () != t.tap.get ()) {
+		if (t.tap) {
+			hxm_detach (t);
+		}
+		t.tap.reset (new ARDOUR::MidiInputTap (ae->sample_rate ()));
+		t.port      = mp;
+		t.port_name = mp->name ();
+		{
+			PBD::Mutex::Lock lm (ae->process_lock ());
+			mp->set_input_tap (t.tap.get ());
+		}
+		attached = true;
+	}
+	if (reset.value_or (false) && !attached) {
+		t.tap->request_reset ();
+		/* the writer clears before its next event; until then the reader shows the old state */
+	}
+
+	ARDOUR::MidiInputTap::State st;
+	if (!t.tap->read_state (st)) {
+		return jsonrpc_error (id, -32000, "The monitor was busy: try again");
+	}
+	std::vector<ARDOUR::MidiInputTap::Event> evs (std::max<size_t> (maxev, 1));
+	uint64_t first = 0, total = 0;
+	const size_t n = maxev ? t.tap->read_events (since, evs.data (), maxev, first, total) : 0;
+	if (!maxev) {
+		total = st.events;
+		first = total;
+	}
+	const uint32_t rate = t.tap->sample_rate ();
+	const bool     all  = all_ch.value_or (false);
+
+	std::ostringstream ss;
+	ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ()) << "\",\"inputPort\":\"" << json_escape (mp->name ())
+	   << "\",\"connections\":" << hxm_str_list (hxm_connections (mp)) << ",\"attachedNow\":" << (attached ? "true" : "false")
+	   << ",\"sampleRate\":" << rate << ",\"engineTime\":" << ae->sample_time () << ",\"firstTime\":" << st.first_time << ",\"lastTime\":" << st.last_time
+	   << ",\"events\":" << total << ",\"eventsPerSecond\":" << st.last_window_events << ",\"sysex\":" << st.sysex << ",\"realtime\":" << st.realtime
+	   << ",\"zone\":{\"lower\":" << (st.lower_members >= 0 ? string_compose ("{\"members\":%1,\"time\":%2}", (int)st.lower_members, st.lower_cfg_time) : std::string ("null"))
+	   << ",\"upper\":" << (st.upper_members >= 0 ? string_compose ("{\"members\":%1,\"time\":%2}", (int)st.upper_members, st.upper_cfg_time) : std::string ("null"))
+	   << ",\"source\":\"" << (st.lower_members >= 0 || st.upper_members >= 0 ? "configuration message" : "none seen: lower zone assumed, bend ranges 2 (global) and 48 (members)") << "\"}";
+	uint64_t f_after = 0, f_init = 0, f_offc = 0, f_stale = 0, f_reuse = 0;
+	for (int c = 0; c < 16; ++c) {
+		f_after += st.ch[c].expr_after_on;
+		f_init += st.ch[c].expr_before_on;
+		f_offc += st.ch[c].off_centre_at_off;
+		f_stale += st.ch[c].stale_bend_at_on;
+		f_reuse += st.ch[c].reuse;
+	}
+	ss << ",\"flags\":{\"expressionAfterNoteOn\":" << f_after << ",\"noteOnsWithInitialValues\":" << f_init << ",\"bendOffCentreAtNoteOff\":" << f_offc
+	   << ",\"staleBendAtNoteOn\":" << f_stale << ",\"channelReuse\":" << f_reuse << "}";
+	ss << ",\"channels\":[";
+	int nc = 0;
+	for (int c = 0; c < 16; ++c) {
+		if (!all && st.ch[c].events == 0) {
+			continue;
+		}
+		ss << (nc++ ? "," : "") << hxm_channel_json (st, c);
+	}
+	ss << "],\"recent\":[";
+	for (size_t i = 0; i < n; ++i) {
+		ss << (i ? "," : "") << hxm_event_json (st, evs[i], first + i, st.first_time, rate);
+	}
+	ss << "],\"firstIndex\":" << first << ",\"nextSince\":" << total << ",\"missed\":" << (first > since ? first - since : 0) << "}";
+	return hx_result (id, attached ? std::string ("Monitor attached to ") + mp->name () + ": call again to see what arrives" : string_compose ("%1 event(s), %2 shown", total, n), ss.str ());
+}
+
+static std::string
+hxm_monitor_stop (const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::optional<std::string> tid = hx_arg_string (root, { "track_id", "trackId" });
+	if (tid && !is_decimal_pbd_id_string (*tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	int n = 0;
+	{
+		std::lock_guard<std::mutex> lk (hxm_taps_mutex);
+		for (auto it = hxm_taps.begin (); it != hxm_taps.end ();) {
+			if (tid && it->first != *tid) {
+				++it;
+				continue;
+			}
+			if (it->second.tap) {
+				++n;
+			}
+			hxm_detach (it->second);
+			it = hxm_taps.erase (it);
+		}
+	}
+	return hx_result (id, string_compose ("%1 monitor(s) stopped", n), string_compose ("{\"stopped\":%1}", n));
+}
+
+static bool
+dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_ports_list") {
+		response = hx_guarded (id, [&] () { return hxm_ports_list (session, loop, root, id); });
+	} else if (tool_name == "midi_port_set_flags") {
+		response = hx_guarded (id, [&] () { return hxm_port_set_flags (session, loop, root, id); });
+	} else if (tool_name == "midi_track_connect_input") {
+		response = hx_guarded (id, [&] () { return hxm_track_input (session, loop, root, id, true); });
+	} else if (tool_name == "midi_track_disconnect_input") {
+		response = hx_guarded (id, [&] () { return hxm_track_input (session, loop, root, id, false); });
+	} else if (tool_name == "midi_monitor_get") {
+		response = hx_guarded (id, [&] () { return hxm_monitor_get (session, loop, root, id); });
+	} else if (tool_name == "midi_monitor_stop") {
+		response = hx_guarded (id, [&] () { return hxm_monitor_stop (root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MIDI inputs and monitor ---- */
+
+
+/* ==== Hypnomix MPE: track_get_mpe (read only), track_set_mpe (changes the track; undoable) ====
+ * (ardour/mpe.h, MidiTrack::set_mpe; kept in one block so merges with other Hypnomix tool blocks stay easy) */
+
+static std::string
+hx_mpe_channel_mode_name (ARDOUR::ChannelMode m)
+{
+	switch (m) {
+	case ARDOUR::FilterChannels:
+		return "filter";
+	case ARDOUR::ForceChannel:
+		return "force";
+	default:
+		return "all";
+	}
+}
+
+static std::string
+hx_mpe_json (const std::shared_ptr<ARDOUR::MidiTrack>& mt)
+{
+	const ARDOUR::MPEConfig c = mt->mpe ();
+	std::ostringstream      ss;
+	ss << "{\"trackId\":\"" << json_escape (mt->id ().to_s ()) << "\",\"name\":\"" << json_escape (mt->name ()) << "\""
+	   << ",\"on\":" << (c.on () ? "true" : "false")
+	   << ",\"zone\":\"" << ARDOUR::MPEConfig::zone_name (c.zone) << "\"";
+	if (c.on ()) {
+		ss << ",\"members\":" << (int)c.members << ",\"memberBendRange\":" << (int)c.member_range
+		   << ",\"globalBendRange\":" << (int)c.global_range << ",\"globalChannel\":" << (int)c.global_channel () + 1
+		   << ",\"memberChannels\":[";
+		for (int i = 0; i < c.members; ++i) {
+			ss << (i ? "," : "") << (int)c.member_channel (i) + 1;
+		}
+		ss << "]";
+	} else {
+		ss << ",\"members\":null,\"memberBendRange\":null,\"globalBendRange\":null,\"globalChannel\":null,\"memberChannels\":[]";
+	}
+	ss << ",\"playbackChannelMode\":\"" << hx_mpe_channel_mode_name (mt->get_playback_channel_mode ()) << "\""
+	   << ",\"captureChannelMode\":\"" << hx_mpe_channel_mode_name (mt->get_capture_channel_mode ()) << "\""
+	   << ",\"recordedSetupFiltered\":" << (mt->playback_filter ().drop_mpe_setup () ? "true" : "false")
+	   << ",\"setupsSent\":" << mt->mpe_setups_sent ();
+
+	std::string  pname, ptype;
+	const int    sup = mt->mpe_instrument_support (pname, ptype);
+	if (pname.empty ()) {
+		ss << ",\"instrument\":null";
+	} else {
+		std::string hint;
+		if (sup == 1) {
+			hint = "The Audio Unit says it supports MPE. It may still need its own MPE switch turned on.";
+		} else if (sup == 0) {
+			hint = "The Audio Unit says it does not support MPE: per-note bend, pressure and slide may be ignored or applied to every note.";
+		} else if (ptype == "AU") {
+			hint = "The Audio Unit did not answer whether it supports MPE.";
+		} else {
+			hint = "Only an Audio Unit can be asked whether it supports MPE; check the instrument's own MPE setting.";
+		}
+		ss << ",\"instrument\":{\"name\":\"" << json_escape (pname) << "\",\"type\":\"" << json_escape (ptype) << "\""
+		   << ",\"supportsMpe\":" << (sup == 1 ? "true" : (sup == 0 ? "false" : "null"))
+		   << ",\"hint\":\"" << json_escape (hint) << "\"}";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::shared_ptr<ARDOUR::MidiTrack>
+hx_mpe_track (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_arg_string (root, { "track_id" }).value_or ("");
+	if (rid.empty ()) {
+		err = "Missing track_id";
+		return std::shared_ptr<ARDOUR::MidiTrack> ();
+	}
+	std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, rid);
+	if (!r) {
+		err = "Track not found (track_id must be a route id from tracks_list)";
+		return std::shared_ptr<ARDOUR::MidiTrack> ();
+	}
+	std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+	if (!mt) {
+		err = "MPE is a MIDI track setting: this route is not a MIDI track";
+	}
+	return mt;
+}
+
+/* an optional whole number in [lo, hi]; false (and err) if present but not one */
+static bool
+hx_mpe_int_arg (const pt::ptree& root, const char* key, int lo, int hi, std::optional<int>& out, std::string& err)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { key }, v)) {
+		err = std::string (key) + " must be a number";
+		return false;
+	}
+	out = std::nullopt;
+	if (!v) {
+		return true;
+	}
+	if (*v != std::floor (*v) || *v < lo || *v > hi) {
+		err = string_compose ("%1 must be a whole number from %2 to %3", key, lo, hi);
+		return false;
+	}
+	out = (int)*v;
+	return true;
+}
+
+static bool
+hx_mpe_bool_arg (const pt::ptree& root, const char* key, bool dflt, bool& out, std::string& err)
+{
+	const pt::ptree* n = hx_arg_node (root, { key });
+	out                = dflt;
+	if (!n) {
+		return true;
+	}
+	if (!n->empty () || (n->data () != "true" && n->data () != "false")) {
+		err = std::string (key) + " must be true or false";
+		return false;
+	}
+	out = n->data () == "true";
+	return true;
+}
+
+static std::string
+hx_mpe_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiTrack> mt = hx_mpe_track (*sess, root, err);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const ARDOUR::MPEConfig c = mt->mpe ();
+		return hx_result (id, c.on () ? string_compose ("MPE is on (%1 zone, %2 members)", ARDOUR::MPEConfig::zone_name (c.zone), (int)c.members) : std::string ("MPE is off"), hx_mpe_json (mt));
+	});
+}
+
+static std::string
+hx_mpe_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "zone", "members", "member_bend_range", "global_bend_range", "clear_channel_filter", "resend" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::optional<std::string> zs = hx_arg_string (root, { "zone" });
+	ARDOUR::MPEConfig::Zone          zone;
+	if (!zs || !ARDOUR::MPEConfig::zone_from_name (*zs, zone)) {
+		return jsonrpc_error (id, -32602, "zone must be \"off\", \"lower\" or \"upper\"");
+	}
+	std::string        err;
+	std::optional<int> members, mrange, grange;
+	bool               clear = false, resend = false;
+	if (!hx_mpe_int_arg (root, "members", 1, 15, members, err) || !hx_mpe_int_arg (root, "member_bend_range", 0, 96, mrange, err) ||
+	    !hx_mpe_int_arg (root, "global_bend_range", 0, 96, grange, err) || !hx_mpe_bool_arg (root, "clear_channel_filter", false, clear, err) ||
+	    !hx_mpe_bool_arg (root, "resend", false, resend, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (zone == ARDOUR::MPEConfig::Off && (members || mrange || grange)) {
+		return jsonrpc_error (id, -32602, "members and the bend ranges go with zone lower or upper, not off");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, zone, members, mrange, grange, clear, resend] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiTrack> mt = hx_mpe_track (*sess, root, err);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const ARDOUR::MPEConfig before = mt->mpe ();
+		ARDOUR::MPEConfig       after  = before.on () ? before : ARDOUR::MPEConfig ();
+		after.zone                     = zone;
+		if (members) { after.members = (uint8_t)*members; }
+		if (mrange) { after.member_range = (uint8_t)*mrange; }
+		if (grange) { after.global_range = (uint8_t)*grange; }
+		if (!after.on ()) {
+			after = ARDOUR::MPEConfig ();
+		}
+
+		ARDOUR::MidiTrackMpeCommand::Modes modes;
+		modes.playback_mode      = mt->get_playback_channel_mode ();
+		modes.playback_mask      = mt->get_playback_channel_mask ();
+		modes.capture_mode       = mt->get_capture_channel_mode ();
+		modes.capture_mask       = mt->get_capture_channel_mask ();
+		const bool modes_cleared = after.on () && (modes.playback_mode != ARDOUR::AllChannels || modes.capture_mode != ARDOUR::AllChannels);
+
+		bool changed = false;
+		if (after != before) {
+			const std::string why = mt->set_mpe (after, clear);
+			if (!why.empty ()) {
+				return jsonrpc_error (id, -32602, "MPE not changed: " + why);
+			}
+			changed = true;
+			sess->begin_reversible_command ("set MPE");
+			sess->add_command (new ARDOUR::MidiTrackMpeCommand (mt, before, after, modes, modes_cleared));
+			sess->commit_reversible_command ();
+		} else if (resend) {
+			mt->mpe_send_setup ();
+		}
+
+		std::string st = hx_mpe_json (mt);
+		st.insert (st.size () - 1, std::string (",\"changed\":") + (changed ? "true" : "false") + ",\"channelModesCleared\":" + (changed && modes_cleared ? "true" : "false") +
+		                               ",\"setupQueued\":" + ((after.on () && (changed || resend)) ? "true" : "false") + ",\"undoable\":" + (changed ? "true" : "false"));
+		return hx_result (id, changed ? (after.on () ? "MPE set; the setup is sent to the instrument" : "MPE off") : (resend && after.on () ? "MPE unchanged; the setup is sent again" : "MPE unchanged"), st);
+	});
+}
+
+static bool
+dispatch_hx_mpe_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "track/get_mpe") {
+		response = hx_guarded (id, [&] () { return hx_mpe_get (session, loop, root, id); });
+	} else if (tool_name == "track/set_mpe") {
+		response = hx_guarded (id, [&] () { return hx_mpe_set (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MPE ---- */
+
 } // namespace
 
 MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug_level, PBD::EventLoop* event_loop)
@@ -3045,6 +8497,7 @@ MCPHttpServer::start ()
 #endif
 
 	_info.port      = _port;
+	_info.iface     = "127.0.0.1"; /* Hypnomix: loopback only, never the LAN (the surface has no auth) */
 	_info.protocols = _protocols;
 	_info.gid       = -1;
 	_info.uid       = -1;
@@ -3059,6 +8512,8 @@ MCPHttpServer::start ()
 	_running        = true;
 	_service_thread = std::thread (&MCPHttpServer::run, this);
 
+	ArdourSurface::hx_meters_start (_session); /* Hypnomix: the meter stream (its own port and threads) */
+
 	return 0;
 }
 
@@ -3069,12 +8524,18 @@ MCPHttpServer::stop ()
 		return 0;
 	}
 
+	ArdourSurface::hx_meters_stop (); /* Hypnomix: the meter stream first (it reads the session) */
+	hxm_detach_all ();                /* Hypnomix: no monitor tap outlives the surface */
+
 	_running = false;
+	hx_stopping.store (true); /* Hypnomix: service-thread waits on this (UI) thread give up */
 	lws_cancel_service (_context);
 
 	if (_service_thread.joinable ()) {
 		_service_thread.join ();
 	}
+	hx_export_forget ();
+	hx_stopping.store (false);
 
 	lws_context_destroy (_context);
 	_context = 0;
@@ -3110,6 +8571,7 @@ MCPHttpServer::run ()
 
 	while (_running) {
 		lws_service (_context, 100);
+		hx_export_tick (_event_loop); /* Hypnomix: finish a bounce once the engine is done */
 	}
 }
 
@@ -3162,6 +8624,23 @@ MCPHttpServer::handle_http (struct lws* wsi, ClientContext& ctx)
 		path = uri;
 
 		if (path == "/mcp") {
+			/* Hypnomix: the server is on by default, so a web page in the person's browser must not be
+			 * able to drive the DAW. Requests with no Origin (local tools, proxies) or a local one pass. */
+			char origin[256];
+			if (lws_hdr_copy (wsi, origin, sizeof (origin), WSI_TOKEN_ORIGIN) > 0) {
+				std::string o (origin);
+				bool local = false;
+				for (const char* ok : { "http://127.0.0.1", "http://localhost", "http://[::1]" }) {
+					std::string p (ok);
+					if (o == p || (o.compare (0, p.size (), p) == 0 && o.size () > p.size () && o[p.size ()] == ':')) {
+						local = true;
+					}
+				}
+				if (!local) {
+					PBD::warning << "MCPHttp: refused a request from origin " << o << endmsg;
+					return send_http_status (wsi, 403);
+				}
+			}
 			ctx.mcp_post = true;
 			return 0;
 		}
@@ -3190,15 +8669,23 @@ MCPHttpServer::handle_http_body_completion (struct lws* wsi, ClientContext& ctx)
 		return send_http_status (wsi, 400);
 	}
 
-	ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+	try {
+		ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+	} catch (std::exception const& e) {
+		/* Hypnomix: a tool call missing a required argument threw out of the service thread */
+		ctx.response_body = jsonrpc_error ("null", -32602, std::string ("Invalid params: ") + e.what ());
+	} catch (...) {
+		ctx.response_body = jsonrpc_error ("null", -32603, "Internal error");
+	}
 
 	if (ctx.response_body.empty ()) {
 		return send_http_status (wsi, 202);
 	}
 
 	ctx.have_response = true;
+	ctx.sent          = 0;
 
-	if (send_json_headers (wsi)) {
+	if (send_json_headers (wsi, ctx.response_body.size ())) {
 		return 1;
 	}
 
@@ -3224,7 +8711,7 @@ MCPHttpServer::send_http_status (struct lws* wsi, unsigned int status)
 }
 
 int
-MCPHttpServer::send_json_headers (struct lws* wsi)
+MCPHttpServer::send_json_headers (struct lws* wsi, size_t content_length)
 {
 	unsigned char  out_buf[1024];
 	unsigned char* start = out_buf;
@@ -3232,7 +8719,7 @@ MCPHttpServer::send_json_headers (struct lws* wsi)
 	unsigned char* end   = &out_buf[sizeof (out_buf) - 1];
 
 #if LWS_LIBRARY_VERSION_MAJOR >= 3
-	if (lws_add_http_common_headers (wsi, 200, "application/json", LWS_ILLEGAL_HTTP_CONTENT_LEN, &p, end) || lws_add_http_header_by_token (wsi, WSI_TOKEN_HTTP_CACHE_CONTROL, reinterpret_cast<const unsigned char*> ("no-store"), 8, &p, end) || lws_finalize_write_http_header (wsi, start, &p, end)) {
+	if (lws_add_http_common_headers (wsi, 200, "application/json", (lws_filepos_t)content_length, &p, end) || lws_add_http_header_by_token (wsi, WSI_TOKEN_HTTP_CACHE_CONTROL, reinterpret_cast<const unsigned char*> ("no-store"), 8, &p, end) || lws_finalize_write_http_header (wsi, start, &p, end)) {
 		return 1;
 	}
 #else
@@ -3252,21 +8739,44 @@ MCPHttpServer::send_json_headers (struct lws* wsi)
 int
 MCPHttpServer::write_json_response (struct lws* wsi, ClientContext& ctx)
 {
-	std::vector<unsigned char> body (ctx.response_body.begin (), ctx.response_body.end ());
-	if (!body.empty () && lws_write (wsi, body.data (), body.size (), LWS_WRITE_HTTP) != (int)body.size ()) {
-		return 1;
+	/* Hypnomix: write the reply in chunks, one per writable callback, each with the LWS_PRE headroom lws
+	 * needs, the last one marked final. One lws_write of the whole body (as before) was cut short for big
+	 * replies (peaks, long region lists) or when several came at once, and the client got broken JSON. */
+	static const size_t chunk = 16384;
+
+	if (lws_partial_buffered (wsi)) {
+		lws_callback_on_writable (wsi);
+		return 0;
+	}
+
+	const size_t total = ctx.response_body.size ();
+	const size_t n     = std::min (chunk, total - ctx.sent);
+	const bool   last  = ctx.sent + n >= total;
+
+	if (n > 0) {
+		std::vector<unsigned char> buf (LWS_PRE + n);
+		memcpy (buf.data () + LWS_PRE, ctx.response_body.data () + ctx.sent, n);
+		if (lws_write (wsi, buf.data () + LWS_PRE, n, last ? LWS_WRITE_HTTP_FINAL : LWS_WRITE_HTTP) < (int)n) {
+			return -1;
+		}
+		ctx.sent += n;
+	}
+
+	if (!last) {
+		lws_callback_on_writable (wsi);
+		return 0;
 	}
 
 	ctx.have_response = false;
 	ctx.mcp_post      = false;
+	ctx.sent          = 0;
 	ctx.request_body.clear ();
 	ctx.response_body.clear ();
 
 	if (lws_http_transaction_completed (wsi)) {
 		return -1;
 	}
-
-	return -1;
+	return 0;
 }
 
 static std::string
@@ -4272,10 +9782,23 @@ handle_transport_locate_tool (ARDOUR::Session& session, const pt::ptree& root, c
 
 	session.request_locate (target_sample, false, ARDOUR::RollIfAppropriate);
 
+	/* Hypnomix: answer once the locate has landed (bounded), so a transport_get_state right after reads the new
+	 * position. A locate sent while a stop is still declicking is deferred by the engine and lands after it. */
+	bool landed = false;
+	if (!session.actively_recording ()) {
+		const samplecnt_t slack = std::max<samplecnt_t> (1, session.sample_rate () / 2);
+		landed = hx_wait_transport ([&session, target_sample, slack] () {
+			const samplepos_t now      = session.transport_sample ();
+			const bool        stopping = session.transport_stopped_or_stopping () && !session.transport_stopped ();
+			return !stopping && !session.transport_locating () && !session.transport_work_pending () && now >= target_sample && now - target_sample < slack;
+		}, 2000);
+	}
+
 	std::ostringstream structured;
 	structured << "{\"requestedSample\":" << target_sample
 	           << ",\"requestedBbt\":" << bbt_json_at_sample (target_sample)
-	           << ",\"transport\":" << transport_state_json_at_sample (session, target_sample)
+	           << ",\"landed\":" << (landed ? "true" : "false")
+	           << ",\"transport\":" << (landed ? transport_state_json (session) : transport_state_json_at_sample (session, target_sample))
 	           << "}";
 
 	return jsonrpc_result (
@@ -4504,15 +10027,33 @@ static std::string
 handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 {
 	session.request_stop ();
-	std::string structured = transport_state_json_override (session, session.transport_sample (), false, 0.0, "stopped");
+	/* Hypnomix: reply only once the transport has really stopped (declick done, butler work finished), so the
+	 * next call (a locate, a cue launch, a get_state) sees a stopped transport. Stop-on-grid waits for the bar. */
+	const int timeout_ms = ARDOUR::Config->get_stop_on_grid () ? 12000 : 2000;
+	/* first let the process thread take the request (and any play queued just before it) */
+	hx_wait_process_cycles (250);
+	if (!hx_wait_transport ([&session] () { return hx_transport_stop_settled (session); }, timeout_ms)) {
+		return jsonrpc_error (id, -32000, string_compose ("The transport did not stop within %1 s (now %2 at sample %3)", timeout_ms / 1000,
+		                                                  transport_state_string (session), session.transport_sample ()));
+	}
+	std::string structured = transport_state_json (session);
 	return jsonrpc_result (
 	    id,
-	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stop requested\"}],\"structuredContent\":") + structured + "}");
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stopped\"}],\"structuredContent\":") + structured + "}");
 }
 
 static bool
 dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
+	/* Hypnomix: an export rolls the transport itself; a stop or locate in the middle silently cuts the bounce
+	 * short (a scan would then judge a half-silent mix). Only reading the state is allowed meanwhile. */
+	if (tool_name.compare (0, 10, "transport/") == 0 && tool_name != "transport/get_state") {
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): the transport is busy until it finishes; check export_status");
+			return true;
+		}
+	}
 	if (tool_name == "transport/get_state") {
 		response = handle_transport_get_state_tool (session, id);
 		return true;
@@ -5986,6 +11527,8 @@ handle_midi_region_add_tool (ARDOUR::Session& session, pt::ptree& root, const st
 		return jsonrpc_error (id, -32000, "Failed to create MIDI source");
 	}
 
+	midi_track->mpe_prepare_source (midi_src); /* Hypnomix MPE: Discrete bend, pressure, CC 74 on an MPE track */
+
 	ARDOUR::SourceList srcs;
 	srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
 	if (srcs.empty () || !srcs.front ()) {
@@ -7007,12 +12550,26 @@ handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const st
 		}
 	}
 
-	const std::string structured = region_info_json (
+	std::string structured = region_info_json (
 	    region,
 	    region_resolved_via,
 	    include_analysis,
 	    analyzed_maximum_amplitude,
 	    analyzed_rms);
+
+	/* Hypnomix: fades, so a client can read back what region_set_fades wrote */
+	if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
+		const std::string::size_type close = structured.rfind ('}');
+		if (close != std::string::npos) {
+			std::ostringstream fd;
+			fd << ",\"fadeInSamples\":" << ar->fade_in_length ().samples ()
+			   << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
+			   << ",\"fadeInActive\":" << (ar->fade_in_active () ? "true" : "false")
+			   << ",\"fadeOutActive\":" << (ar->fade_out_active () ? "true" : "false")
+			   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false");
+			structured.insert (close, fd.str ());
+		}
+	}
 
 	return jsonrpc_result (
 	    id,
@@ -8092,6 +13649,38 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string plugin_tool_response;
 		if (dispatch_plugin_tool_call (_session, _event_loop, tool_name, root, id, plugin_tool_response)) {
 			return plugin_tool_response;
+		}
+
+		std::string hypnomix_tool_response;
+		if (dispatch_hypnomix_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_tool_response)) {
+			return hypnomix_tool_response;
+		}
+
+		std::string hx_groups_tool_response; /* Hypnomix: sidechains and group tracks */
+		if (dispatch_hx_groups_tool_call (_session, _event_loop, tool_name, root, id, hx_groups_tool_response)) {
+			return hx_groups_tool_response;
+		}
+
+		std::string hx2_tool_response; /* Hypnomix (meters branch): meter stream, track bounce, song card */
+		if (dispatch_hx2_tool_call (_session, _event_loop, tool_name, root, id, hx2_tool_response)) {
+			return hx2_tool_response;
+		}
+
+		/* Hypnomix: cues (Session view clips) and A/B playlists */
+		std::string hypnomix_cue_tool_response;
+		if (dispatch_hypnomix_cue_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_cue_tool_response)) {
+			return hypnomix_cue_tool_response;
+		}
+
+		/* Hypnomix: MIDI input ports and the per-note monitor */
+		std::string hxm_tool_response;
+		if (dispatch_hxm_tool_call (_session, _event_loop, tool_name, root, id, hxm_tool_response)) {
+			return hxm_tool_response;
+		}
+
+		std::string hx_mpe_tool_response; /* Hypnomix: track MPE mode */
+		if (dispatch_hx_mpe_tool_call (_session, _event_loop, tool_name, root, id, hx_mpe_tool_response)) {
+			return hx_mpe_tool_response;
 		}
 
 		std::string midi_region_tool_response;

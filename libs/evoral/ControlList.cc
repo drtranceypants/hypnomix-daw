@@ -1750,7 +1750,28 @@ ControlList::rt_safe_earliest_event_discrete_unlocked (timepos_t const& start_ti
 {
 	timepos_t start = start_time;
 
+	if (inclusive && _search_cache.left == start) {
+		/* A previous search returned the point at exactly `start` and
+		 * stepped the cache past it, and the cache is only re-searched
+		 * when `left > start`. An inclusive search must see that point
+		 * again: otherwise a new iterator at the start of a list (writing
+		 * the model to disk after playing it, or playing it a second time)
+		 * loses every list's point at that time, e.g. tick 0.
+		 */
+		_search_cache.left = timepos_t::max (time_domain ());
+	}
+
 	build_search_cache_if_necessary (start);
+
+	if (!inclusive) {
+		/* A re-searched cache (another reader moved it, or the list was
+		 * marked dirty) points at a point at exactly `start`: step past it
+		 * instead of reporting that the list has no more points.
+		 */
+		while (_search_cache.first != _events.end () && (*_search_cache.first)->when <= start) {
+			++_search_cache.first;
+		}
+	}
 
 	if (_search_cache.first != _events.end ()) {
 		const ControlEvent* const first = *_search_cache.first;

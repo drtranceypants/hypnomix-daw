@@ -64,6 +64,8 @@ class LIBARDOUR_API AudioSource : virtual public Source, public ARDOUR::AudioRea
 
 	int  build_peaks ();
 	bool peaks_ready (std::function<void()> callWhenReady, PBD::ScopedConnection** connection_created_if_not_ready, PBD::EventLoop* event_loop) const;
+	/** Hypnomix: true once the peak file is complete (no callback, for polling clients such as MCP) */
+	bool peaks_built () const { PBD::Mutex::Lock lm (_peaks_ready_lock); return _peaks_built; }
 
 	mutable PBD::Signal<void()>  PeaksReady;
 	mutable PBD::Signal<void(samplepos_t,samplepos_t)>  PeakRangeReady;

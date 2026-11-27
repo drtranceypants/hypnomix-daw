@@ -57,6 +57,7 @@ private:
 		bool        have_response;
 		std::string request_body;
 		std::string response_body;
+		size_t      sent = 0;   ///< bytes of response_body already written (Hypnomix: chunked writes)
 	};
 
 	typedef std::unordered_map<struct lws*, ClientContext> ClientMap;
@@ -83,7 +84,7 @@ private:
 	int handle_http_body_completion (struct lws*, ClientContext&);
 	int handle_http_writeable (struct lws*, ClientContext&);
 
-	int send_json_headers (struct lws*);
+	int send_json_headers (struct lws* wsi, size_t content_length);
 	int send_http_status (struct lws*, unsigned int);
 	int write_json_response (struct lws*, ClientContext&);
 

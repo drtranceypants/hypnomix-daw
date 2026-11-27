@@ -219,6 +219,7 @@ a_row < DeclickToLocate,     locate,          DeclickToLocate,   &T::interrupt_l
 defer (DeclickToLocate, start_transport),
 defer (DeclickToLocate, stop_transport),
 defer (DeclickToStop, start_transport),
+defer (DeclickToStop, locate),
 defer (WaitingForLocate, start_transport),
 defer (WaitingForLocate, stop_transport)
 
@@ -386,6 +387,19 @@ TransportFSM::process_event (Event& ev, bool already_deferred, bool& deferred)
 		case WaitingForLocate:
 		case DeclickToLocate:
 			interrupt_locate (ev);
+			break;
+		case DeclickToStop:
+			/* Hypnomix: a locate requested while the stop is still
+			 * declicking used to hit bad_transition() and be
+			 * silently dropped (stop, then click the ruler: the
+			 * playhead stayed put). Defer it; DeclickDone takes us
+			 * to Stopped, and the deferred locate then runs as a
+			 * locate-while-stopped.
+			 */
+			if (!already_deferred) {
+				defer (ev);
+			}
+			deferred = true;
 			break;
 		default:
 			bad_transition (ev); return false;

@@ -20,6 +20,13 @@
 #include <sys/mman.h>
 #include <sys/time.h>
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <thread>
+
 #undef nil
 
 #include <glibmm.h>
@@ -96,6 +103,9 @@ CoreAudioBackend::CoreAudioBackend (AudioEngine& e, AudioBackendInfo& info)
 	, _run (false)
 	, _active_ca (false)
 	, _active_fw (false)
+	, _rate_restoring (0)
+	, _rate_restore_window_start (0)
+	, _rate_restores_in_window (0)
 	, _freewheeling (false)
 	, _freewheel (false)
 	, _freewheel_ack (false)
@@ -114,6 +124,7 @@ CoreAudioBackend::CoreAudioBackend (AudioEngine& e, AudioBackendInfo& info)
 	, _dsp_load (0)
 	, _processed_samples (0)
 {
+	_pcmio_wedged = false;
 	_instance_name = s_instance_name;
 	pthread_mutex_init (&_process_callback_mutex, 0);
 	pthread_mutex_init (&_freewheel_mutex, 0);
@@ -130,7 +141,10 @@ CoreAudioBackend::CoreAudioBackend (AudioEngine& e, AudioBackendInfo& info)
 
 CoreAudioBackend::~CoreAudioBackend ()
 {
-	delete _pcmio; _pcmio = 0;
+	if (!_pcmio_wedged) {
+		delete _pcmio;
+	} /* else a thread is still stuck inside it (see _start): leak it */
+	_pcmio = 0;
 	delete _midiio; _midiio = 0;
 
 	clear_ports ();
@@ -177,8 +191,10 @@ CoreAudioBackend::enumerate_input_devices () const
 	_pcmio->input_device_list(devices);
 
 	_input_audio_device_status.push_back (DeviceStatus (get_standard_device_name(DeviceNone), true));
+	/* Hypnomix: no input unless one is asked for. Opening an input makes macOS
+	 * hold the start until someone answers the microphone question. */
+	if (_input_audio_device == "") _input_audio_device = get_standard_device_name(DeviceNone);
 	for (std::map<size_t, std::string>::const_iterator i = devices.begin (); i != devices.end(); ++i) {
-		if (_input_audio_device == "") _input_audio_device = i->second;
 		_input_audio_device_status.push_back (DeviceStatus (i->second, true));
 	}
 	return _input_audio_device_status;
@@ -193,6 +209,18 @@ CoreAudioBackend::enumerate_output_devices () const
 	_pcmio->output_device_list(devices);
 
 	_output_audio_device_status.push_back (DeviceStatus (get_standard_device_name(DeviceNone), true));
+	/* Hypnomix: default to the system's default output (System Settings -> Sound),
+	 * not the first device in the list (which can be a loopback driver that never
+	 * answers); the first listed device only when there is no default. */
+	if (_output_audio_device == "") {
+		const std::string def = _pcmio->default_device_name (false);
+		for (std::map<size_t, std::string>::const_iterator i = devices.begin (); i != devices.end(); ++i) {
+			if (!def.empty () && i->second == def) {
+				_output_audio_device = def;
+				break;
+			}
+		}
+	}
 	for (std::map<size_t, std::string>::const_iterator i = devices.begin (); i != devices.end(); ++i) {
 		if (_output_audio_device == "") _output_audio_device = i->second;
 		_output_audio_device_status.push_back (DeviceStatus (i->second, true));
@@ -480,6 +508,11 @@ CoreAudioBackend::_start (bool for_latency_measurement)
 		return BackendReinitializationError;
 	}
 
+	if (_pcmio_wedged) {
+		PBD::error << _("CoreAudioBackend: an earlier start is still stuck in the audio device; restart the program.") << endmsg;
+		return BackendInitializationError;
+	}
+
 	clear_ports ();
 
 	uint32_t device1 = name_to_id(_input_audio_device, Input);
@@ -497,7 +530,9 @@ CoreAudioBackend::_start (bool for_latency_measurement)
 	_pcmio->set_buffer_size_callback (buffer_size_callback_ptr, this);
 	_pcmio->set_sample_rate_callback (sample_rate_callback_ptr, this);
 
-	_pcmio->pcm_start (device1, device2, _samplerate, _samples_per_period, process_callback_ptr, this, dsp_stats[AudioBackend::DeviceWait]);
+	if (pcm_start_with_timeout (device1, device2)) {
+		return BackendInitializationError;
+	}
 #ifndef NDEBUG
 	printf("STATE: %d\n", _pcmio->state ());
 #endif
@@ -647,6 +682,71 @@ CoreAudioBackend::_start (bool for_latency_measurement)
 	_preinit = false;
 
 	return NoError;
+}
+
+/* Hypnomix: CoreAudio calls inside pcm_start () (AudioUnitInitialize, setting
+ * the rate or buffer size, AudioOutputUnitStart) can block for ever on a device
+ * that does not answer. Run it on a helper thread and give up after a timeout
+ * (HYPNOMIX_COREAUDIO_START_TIMEOUT seconds, default 20): the start then fails
+ * cleanly instead of hanging. The stuck thread cannot be cancelled; it keeps the
+ * CoreAudioPCM object, which is never deleted or used again ("wedged").
+ * HYPNOMIX_COREAUDIO_SIMULATE_HANG=1 (tests only) makes the helper block as a
+ * device that never answers would. Returns 0 when pcm_start () returned. */
+int
+CoreAudioBackend::pcm_start_with_timeout (uint32_t device1, uint32_t device2)
+{
+	double timeout_s = 20.0;
+	if (const char* t = getenv ("HYPNOMIX_COREAUDIO_START_TIMEOUT")) {
+		const double v = atof (t);
+		if (v > 0) {
+			timeout_s = v;
+		}
+	}
+	const bool simulate_hang = getenv ("HYPNOMIX_COREAUDIO_SIMULATE_HANG") && atoi (getenv ("HYPNOMIX_COREAUDIO_SIMULATE_HANG")) > 0;
+
+	struct Job {
+		std::mutex              m;
+		std::condition_variable cv;
+		bool                    done      = false;
+		bool                    abandoned = false;
+	};
+	std::shared_ptr<Job> job (new Job);
+
+	CoreAudioPCM*     pcm   = _pcmio;
+	uint32_t          rate  = _samplerate;
+	uint32_t          spp   = _samples_per_period;
+	PBD::TimingStats* stats = &dsp_stats[AudioBackend::DeviceWait];
+	void*             self  = this;
+
+	try {
+		std::thread t ([job, pcm, device1, device2, rate, spp, stats, self, simulate_hang] () {
+			if (simulate_hang) {
+				for (;;) { std::this_thread::sleep_for (std::chrono::seconds (3600)); }
+			}
+			pcm->pcm_start (device1, device2, rate, spp, process_callback_ptr, self, *stats);
+			std::lock_guard<std::mutex> lk (job->m);
+			job->done = true;
+			if (job->abandoned) {
+				/* answered after we gave up: do not let it call into a stopped backend */
+				pcm->pcm_stop ();
+			}
+			job->cv.notify_all ();
+		});
+		t.detach ();
+	} catch (...) {
+		PBD::error << _("CoreAudioBackend: cannot create the device start thread.") << endmsg;
+		return -1;
+	}
+
+	std::unique_lock<std::mutex> lk (job->m);
+	if (!job->cv.wait_for (lk, std::chrono::duration<double> (timeout_s), [job] { return job->done; })) {
+		_pcmio_wedged  = true;
+		job->abandoned = true;
+		PBD::error << string_compose (_("CoreAudioBackend: the audio device did not answer within %1 s (input \"%2\", output \"%3\")."),
+		                              timeout_s, _input_audio_device, _output_audio_device) << endmsg;
+		return -1;
+	}
+	return 0;
 }
 
 int
@@ -1517,6 +1617,76 @@ CoreAudioBackend::sample_rate_callback ()
 #endif
 		return;
 	}
+	/* Hypnomix: the notification of the rate change our own start made can
+	 * arrive after the start has finished (seen on a device that was at 48 kHz
+	 * when a 44.1 kHz session opened: the engine halted right after start).
+	 * Only a rate that differs from ours is a real change. */
+	if (_pcmio && _pcmio->sample_rate () == _samplerate) {
+		return;
+	}
+	/* Hypnomix: another program moved the device to its own rate (a player
+	 * starting at 48 kHz while a 44.1 kHz session is open). Ardour halts
+	 * here. Take the rate back instead, off this notification thread, and
+	 * halt only if the device refuses or the two programs keep fighting
+	 * (more than 3 times in 10 seconds). */
+	if (_rate_restoring.exchange (1)) {
+		return; /* a restore is already running; it re-checks when done */
+	}
+	pthread_t t;
+	pthread_attr_t attr;
+	pthread_attr_init (&attr);
+	pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+	if (pthread_create (&t, &attr, rate_restore_thread, this)) {
+		_rate_restoring = 0;
+		rate_lost ();
+	}
+	pthread_attr_destroy (&attr);
+}
+
+void*
+CoreAudioBackend::rate_restore_thread (void* arg)
+{
+	static_cast<CoreAudioBackend*> (arg)->rate_restore ();
+	return 0;
+}
+
+void
+CoreAudioBackend::rate_restore ()
+{
+	bool ok = false;
+	for (;;) {
+		if (!_run || !_active_ca || !_pcmio) {
+			ok = true; /* stopped meanwhile: nothing to keep */
+			break;
+		}
+		const int64_t now = g_get_monotonic_time ();
+		if (now - _rate_restore_window_start > 10 * 1000000LL) {
+			_rate_restore_window_start = now;
+			_rate_restores_in_window = 0;
+		}
+		if (++_rate_restores_in_window > 3) {
+			PBD::error << _("CoreAudioBackend: another program keeps changing the device's sample rate.") << endmsg;
+			break;
+		}
+		PBD::warning << string_compose (_("CoreAudioBackend: the device's sample rate was changed by another program; setting it back to %1 Hz."), (int) _samplerate) << endmsg;
+		if (_pcmio->restore_sample_rate (_samplerate)) {
+			break;
+		}
+		Glib::usleep (200000); /* let a late notification or a second change show */
+		if (_pcmio->sample_rate () == _samplerate) {
+			ok = true;
+			break;
+		}
+	}
+	_rate_restoring = 0;
+	if (!ok) {
+		rate_lost ();
+	}
+}
+
+void
+CoreAudioBackend::rate_lost ()
+{
 	unset_callbacks ();
 	engine.halted_callback("Sample Rate Changed.");
 	stop();

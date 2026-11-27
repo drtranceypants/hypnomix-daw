@@ -66,6 +66,7 @@
 #include "ardour/disk_reader.h"
 #include "ardour/disk_writer.h"
 #include "ardour/dsp_filter.h"
+#include "ardour/hypnomix_meter.h"
 #include "ardour/file_source.h"
 #include "ardour/filesystem_paths.h"
 #include "ardour/fluid_synth.h"
@@ -3449,6 +3450,14 @@ LuaBindings::common (lua_State* L)
 		.addFunction ("execute", &DSP::FFTSpectrum::execute)
 		.addFunction ("power_at_bin", &DSP::FFTSpectrum::power_at_bin)
 		.addFunction ("freq_at_bin", &DSP::FFTSpectrum::freq_at_bin)
+		.endClass ()
+		.beginClass <DSP::HypnomixMeter> ("HypnomixMeter")
+		.addConstructor <void (*) (double)> ()
+		.addFunction ("process", &DSP::HypnomixMeter::process)
+		.addFunction ("finish", &DSP::HypnomixMeter::finish)
+		.addFunction ("read", &DSP::HypnomixMeter::read)
+		.addFunction ("fill", &DSP::HypnomixMeter::fill)
+		.addFunction ("reset", &DSP::HypnomixMeter::reset)
 		.endClass ()
 		.beginClass <DSP::StereoCorrelation> ("StereoCorrelation")
 		.addConstructor <void (*) (float, float, float)> ()

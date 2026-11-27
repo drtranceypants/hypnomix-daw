@@ -20,6 +20,7 @@
 #pragma once
 
 #include <atomic>
+#include <bitset>
 #include <list>
 #include <vector>
 #include <optional>
@@ -189,6 +190,13 @@ private:
 	std::string   _write_source_name;
 	NoteMode      _note_mode;
 	samplepos_t   _accumulated_capture_offset;
+
+	/* notes struck in the record-start window (kept at the take's first
+	 * sample), so that their note-offs in the same window are kept too:
+	 * channel * 128 + note
+	 */
+	std::bitset<16 * 128> _preroll_notes;
+	bool keep_preroll_event (Evoral::Event<MidiBuffer::TimeType> const&);
 
 	bool          _transport_looped;
 	samplepos_t   _transport_loop_sample;

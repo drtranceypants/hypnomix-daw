@@ -1,0 +1,142 @@
+# Live features this user relies on, what Ardour 9.9 has, and how Hypnomix closes each gap
+
+Research only (2026-11-26). Nothing here is built yet. Evidence comes from reading code, not memory:
+
+- **How the user works**: the hypnomix toolkit (`~/hypnomix`, origin/main `fdf669e`):
+  `AGENTS.md`, `docs/LIVE.md`, `docs/ALIGN.md`, `docs/TEMPO.md`, `docs/LESSONS.md`, `docs/WORKFLOW.md`, the
+  `hypnomix/session/*` and `hypnomix/engineer/*` docstrings, plus the user's standing rules (native comps, gentle
+  tuning, stack alignment by warp markers, smooth automation, always group, human feel).
+  How often the toolkit names each Live device (grep over `hypnomix/`): Limiter 64, EQ Eight 46, Utility 35,
+  Glue Compressor 49 (both spellings), WarpMarker 25, Saturator 20, Reverb 19, SideChain 18, ClipSlot 17,
+  DrumGroupDevice 13, Compressor2 13, Complex Pro 9, TakeLane 7, Audio Effect Rack/AudioEffectGroupDevice 10.
+- **What Ardour 9.9 has**: this tree at base `a8f9995d13`. Paths below are relative to it.
+
+Size: S = days, M = 1-2 weeks, L = several weeks. Priority: P0 = blocks moving this user's songs off Live,
+P1 = they use it on every song, P2 = they use it sometimes, P3 = nice to have.
+
+## The table
+
+| # | Live feature | How the user uses it (evidence) | Ardour 9.9 today (evidence) | Gap | How Hypnomix replaces it | Size | Priority |
+|---|---|---|---|---|---|---|---|
+| 1 | **Warp markers** (many per clip, non-destructive, real-time) | The heart of their timing work: `alignset --apply` writes stack timing as "warp markers on the part's own clips" (`docs/ALIGN.md`); `tempomap --conform`, `tighten`, `timing` all write warp markers (`docs/TEMPO.md`, `session/tighten.py`, `session/timing.py`); `session/beats.py` `straight_warp()`; `unroll.py` copies them. Memory: stack alignment word by word, unmoved audio bit-identical. | No real-time stretch in the region read path: `libs/ardour/audioregion.cc`, `audio_playlist.cc`, `disk_reader.cc` have zero RubberBand/stretch code. `Region::_stretch` (`libs/ardour/ardour/region.h:667`) is ancestral metadata only. Offline Time-FX writes a new file: `gtk2_ardour/editor_timefx.cc` → `RBStretch`/`SPStretch`/`STStretch` (`libs/ardour/ardour/stretch.h:34-59`). Multi-point maps exist offline only: `LuaAPI::Rubberband::set_mapping` (`libs/ardour/ardour/lua_api.h:384`), used by `share/scripts/rubberband_swing.lua:121`. Rhythm Ferret (`gtk2_ardour/rhythm_ferret.cc`) splits at onsets. | **Largest gap.** No editable, non-destructive warp map on a region. | Phase A (M): a `WarpMap` stored on the region (source-time → region-time pairs in the region's XML) and a "warped source" rendered from the ORIGINAL take through `LuaAPI::Rubberband` with `set_mapping`, cached in `interchange/<s>/audiofiles/warped/`, region repointed (exactly the `session/sources.py` pattern the user already accepted for tuning: region edges, fades, gain untouched). Re-warping always re-renders from the original. Unwarped spans copied sample for sample. Phase B (L): engine C++ real-time warp in `AudioRegion::read_at` (RubberBand R3 real-time, per-region stretcher + lookahead, like `AudioTrigger::_stretcher` in `triggerbox.h:630`). MCP tools `region_get_warp`/`region_set_warp`; hypnomix `project/ardour_edit.py` writes warp maps; `alignset`/`tighten`/`tempomap` gain an Ardour writer. Web UI: warp handles on the waveform. | L | **P0** |
+| 2 | **Warp modes + clips following tempo** (Complex Pro, Beats; warped clips follow tempo automation) | `alignset` switches unwarped clips to Complex Pro "playing exactly as before"; `tempomap --follow` and `breathe` write tempo automation that "every warped clip follows" (`docs/TEMPO.md`). | Audio regions can be in music time (position follows the map) but their audio is never stretched with it (no stretcher in `audioregion.cc`). Only cue slots stretch to tempo: `Trigger::StretchMode {Crisp, Mixed, Smooth}` (`libs/ardour/ardour/triggerbox.h:136`). Tempo estimation exists: `AudioSource::estimate_tempo` (`libs/ardour/audiosource.cc:136`, MiniBPM). | Arrangement audio can't follow a tempo map. | Same engine work as #1: a region flag "follows tempo" turns the tempo map into a warp map at render (phase A: re-render on tempo change, debounced) and real time later (phase B). Modes map to RubberBand options (Crisp = percussive/transients, Smooth = Complex-Pro-like with formant preservation). | L (with #1) | P1 |
+| 3 | **Take lanes and comping** | Vocals are always the user's own comp, edited natively (a house rule); `edges.py` checks consonants across comp switches; `order.py`/`tidy.py`/`borrow.py`/`motion.py`/`workflow/taste.py` all look for `TakeLanes//AudioClip` and refuse to move comped clips. | No take lanes. What exists: `RecordMode {RecLayered, RecNonLayered, RecSoundOnSound}` (`libs/ardour/ardour/types.h:271`), layered regions with `LayerDisplay::Stacked` (`gtk2_ardour/enums.h:37`), per-track playlists and `gtk2_ardour/playlist_selector.cc`, `region_layering_order_editor.cc`, scripts `collapse_playlists.lua`, `new_clean_playlists.lua`, `_new_playlist.lua`. | No lanes view, no "swipe a range from a take into the comp". | Model: one playlist per take (named `<track>.take N`) + the track's active playlist is the comp. Engine/Lua: `comp_from_take(track, take_playlist, start, end)` copies that range into the comp with short crossfades (an EditorAction Lua + the same in C++ for MCP). MCP tools: `playlist_list`, `playlist_new_for_take`, `comp_range`. hypnomix reads takes as `Take`s in `project/model.py`. Web UI: lanes under the track, drag to comp. Recording: each pass into a new take playlist (`RecNonLayered` + auto new playlist). | M-L | **P0** |
+| 4 | **Clip gain and clip volume envelopes** | Clip gain is a main fix tool (`cliplevel.py`, `smooth.py`, `edges.py`, `vocallevel.py`); LESSONS 9 (clip gain lifts noise). | Has it: `AudioRegion::set_scale_amplitude` (`audioregion.h:84`), gain envelope with `envelope_active` (`audioregion.h:101`), region FX automation (`libs/ardour/ardour/region_fx_plugin.h`). MCP: `region_set_gain_db`/`region_set_gain_linear` only (`libs/surfaces/mcp_http/tools_json.inc`). | Envelope not reachable over MCP. hypnomix Ardour writer exists but is unmerged (`review/ardour-write` 347a01c: region gain, envelope dips, fades). | Merge 347a01c into hypnomix main. Add MCP `region_get_envelope`/`region_set_envelope` (points in seconds, dB). | S | P1 |
+| 5 | **Clip fades, crossfades** | `edges.py` shortens fades that eat a consonant, moves comp switches; `smooth.py` adds click fades; `unroll.py` keeps seams fade-free. | Has it: region FadeIn/FadeOut curves and xfades (read by hypnomix `project/ardour.py`), `share/scripts/s_set_region_fades.lua`, `x-fade.lua`. No MCP tool. | MCP only. | MCP `region_set_fades(in_ms, out_ms, shape)`; `edges` and `smooth` emit Ardour fixes through `ardour_edit.py`. | S | P1 |
+| 6 | **Utility** (gain, width, bass mono, mono, polarity, DC filter) | Mastering chain stage "Width: Utility, bass mono below 120 Hz, width 100 %, DC filter" (`docs/LIVE.md` §5, `engineer/chain.py`); 35 references. | Pieces only: trim, `polarity_processor.h`, panner width (`pan-width`), `share/scripts/a_stereo_routing.lua`, `mono_to_stereo_pan.lua`, `HiAndLowPass.lua`. No bass mono, no DC filter, no one device. | One device missing. | New ACE LV2 **"Hypnomix Utility"** in `libs/plugins/` (gain, width, mono, bass-mono with crossover Hz, L/R polarity, DC filter), modelled on `a-eq.lv2`'s build. hypnomix `chain` maps Utility → it. | S | P1 |
+| 7 | **Glue Compressor** (and Compressor with sidechain) | Mastering "Glue: 2:1, attack 30 ms, release Auto, Range 3 dB" (`docs/LIVE.md` §5); `engineer/sidechain.py`, `duck.py`, `devices.py` simulate Compressor/Glue. | ACE Compressor (`libs/plugins/a-comp.lv2`): ports `att rel kn rat thr mak sidech sidechain_in gr`. No auto release, no Range, no dry/wet, no soft clip. | Bus-glue character and Range missing. | Extend a-comp (or a new "ACE Glue" variant in the same plugin): Range (max gain reduction), auto release (program dependent), Mix, optional soft clip. Port `sidechain.py`/`duck.py`/`devices.py` simulation to its maths. | M | P1 |
+| 8 | **EQ Eight** | Tone stage "low cut 12 dB/oct at 25 Hz; low shelf, bells, high shelf" (`docs/LIVE.md` §5); `audit.py` rules (big moves, odd shelves, HPF on vocals); 46 references. | ACE EQ (`libs/plugins/a-eq.lv2/a-eq.ttl.in`): low shelf, 4 bells, high shelf (`freql/g1..g4/freqh`). No HP/LP filters or slopes. HP/LP exist separately as Lua DSP `share/scripts/HiAndLowPass.lua`. | No high/low cut in the EQ. | Add HP and LP bands with 12/24/48 dB/oct to a-eq (keeps one device per stage, like EQ Eight). `audit.py` and `chain` learn a-eq's ports. | M | P1 |
+| 9 | **Limiter** | On every master: ceiling from the song card, lookahead/release per character, "Match target" turns its Gain (`docs/LIVE.md` §5, `engineer/master.py`); 64 references; a house rule. | **None stock.** `libs/plugins/` has no limiter. | Missing. | Bundle x42-limiter (dpl, GPLv2, LV2; true-peak mode) with the app, or write an ACE Limiter (lookahead, ceiling, release, true-peak oversampling). Bundling is faster; ties into the requested free-plug-in store. | S (bundle) / M | **P0** for mastering |
+| 10 | **Saturator, Multiband Dynamics** | Mastering "Warmth: Saturator, Soft Sine", "Tame: Multiband Dynamics" (both start off); `distortion.py` reads Saturator drive. | None stock (ACE set: Compressor, Delay, EQ, Expander, Fluid Synth, Reverb, Vapor, Reasonable Synth). | Missing. | Saturator: a small ACE soft-clip LV2 (S). Multiband: bundle LSP or x42 (via the plug-in store), don't write one. | S / S | P2 |
+| 11 | **Sidechain routing** | `engineer/sidechain.py` (kick → bass), `duck.py` (vocal → reverb/delay returns); a house rule (sidechain tool done). | Has it: `SideChain` processor (`libs/ardour/ardour/sidechain.h`), `PluginInsert::sidechain_input_pins` (`plugin_insert.h:151`), a-comp `sidechain_in` + `sidech` switch. No MCP tool; hypnomix `project/ardour.py` does not read sidechain feeds. | Not scriptable from outside. | MCP `plugin_set_sidechain(track, plugin, source_route)`; `ardour.py` reads the SideChain IO connections so `sidechain`/`duck` scan Ardour sessions. | S-M | P1 |
+| 12 | **Group tracks** (bus + fold) | Rule: similar instruments always grouped (a house rule); `tidy.py`: "a new Old takes GROUP is not built here: a group needs Live"; `order.py` moves groups as blocks; `smooth-automation-rule` (never automate a mixed group). | `RouteGroup` with `subgroup_bus()` / `can_subgroup` (`libs/ardour/ardour/route_group.h:92-131`), group tabs, VCA (`vca.h`, `vca_manager.h`). No folder track that holds and folds its children; group and bus are two objects. | No single "group track". | Treat "group track" = RouteGroup + its subgroup bus, created and kept together by one MCP tool `group_create(name, tracks)` (and `group_add`/`group_remove`); web UI shows the bus as the fold header. hypnomix `tidy`/`order` gain Ardour writers (so the grouping step finally needs no person). | M | P1 |
+| 13 | **Automation (arrangement + clip)** | `vocallevel.py` smooth S-curves, `motion.py` sweeps/throws, `automation.py` list/offset, LESSONS 1-2 (restore wiped a fade). | Full automation in the engine; scripts `s_fader_automation.lua`, `s_plugin_automation.lua`, `s_thin_automation.lua`, `lfo_automation.lua`. MCP has **no** automation tools (`tools_json.inc`). | Not reachable over MCP. | MCP `automation_list(track)`, `automation_get`, `automation_write(points, curve)` (one undo step), with a server-side slope check (a house rule: steepest move < 7 dB/s). | M | P1 |
+| 14 | **Session view clip grid** | `loops.py` adds looping clips to empty Session slots; `variations.py`/`borrow.py` offer parts; `tidy.py` checks Session clips. Used sometimes, not live performance. | Has it: Cue page (`gtk2_ardour/trigger_page.cc`, `cuebox_ui.cc`), `TriggerBox`/`AudioTrigger`/`MIDITrigger` (`libs/ardour/ardour/triggerbox.h:87-865`) with launch styles, follow actions, quantization, RubberBand stretch; cue markers (`Location::IsCueMarker`, `location.h:68`); `clip_library.h`. No MCP tools. | MCP + web UI only. | MCP `cue_list`, `cue_set_slot(track, slot, region)`, `cue_launch/stop`, `cue_set_props`; `loops.py` writes into cue slots of an Ardour session. Web UI clip grid in stage 2. | M | P2 |
+| 15 | **Tempo map / tempo automation** | `tempomap --follow` (one tempo per bar), `breathe` (section tempos with glides) (`docs/TEMPO.md`). | Strong: `Temporal::TempoMap` ramps `set_ramped`, `constant_twist_tempi`/`ramped_twist_tempi`, `stretch_tempo`, `MusicTimePoint` BBT markers (`libs/temporal/temporal/tempo.h:520-866`), `gtk2_ardour/tempo_dialog.cc`, `s_tempo_map.lua`. No MCP tools; hypnomix reads ramps "as their start tempo, with a warning" (`project/ardour.py`). | MCP + full read; audio following tempo is #2. | MCP `tempo_get_map`, `tempo_set_points(points[])` (one undo); hypnomix reads ramps exactly and `tempomap`/`breathe` write Ardour tempo maps. | S-M | P2 |
+| 16 | **Max for Live: HypnomixProbe, HypnomixMain, Hypnomix (review), Hypnomix Align** | `docs/LIVE.md` (probes on every track, song card, Record and review before export, A/B/Blind); `docs/ALIGN.md` (Align device). Tested in Live 12 on 2026-11-25. | Equivalents in parts: Lua DSP (`share/scripts/*.lua` type "dsp", e.g. `_correlation_meter.lua`, `spectrogram.lua`), meters, `ebur128_analysis.h`, `loudness_dialog.cc`; the hypnomix sidebar panel in this fork (`gtk2_ardour/hypnomix_panel.cc`); `libs/surfaces/websockets`. | Probe/live measurement and song card not ported. | Probe: engine meters (K-weighted LUFS, peak, 8 bands, correlation) streamed by a small Hypnomix WebSocket surface (PLAN.md stage 2 already foresees it), not a per-track plug-in. Song card: session metadata (`Session` extra XML) edited in the panel/web UI. Align: a panel in the web UI that calls `alignset` for Ardour (needs #1). Review device: already the Hypnomix panel. | M | P1 |
+| 17 | **A/B sets** | `hypnomix abset` writes `Song (A-B).als` with B copies switched off; A/B/Blind with loudness match (`docs/LIVE.md` §4). | `share/scripts/ab_switch.lua` ("ACE A/B Switch" DSP), mixer scenes (`libs/ardour/ardour/mixer_scene.h`, MCP `session_store_mixer_scene`/`recall`), plug-in `set_enabled` over MCP, snapshots. | No one-click A/B of a finding. | `abset` for Ardour writes B as inactive processors / muted duplicate playlists; the panel's A/B/Blind flips them over MCP (`plugin_set_enabled`, `track_set_mute`) with gain matching from the meter surface. | M | P2 |
+| 18 | **Racks, macros, parallel chains** (Audio Effect Rack, Instrument/Drum Rack) | Mastering chain lives in an Audio Effect Rack "Hypnomix Master"; templates saved from it (`docs/LIVE.md` §5); `motion.py` moves "filter and reverb macros of your racks". | Serial processor box only. No macro controls, no parallel chains (only sends to buses). `__plugin_modulation.lua` is an example session script. Route templates exist. | No rack container or macros. | Phase 1: a "device chain" = a named run of processors saved/loaded as a template (hypnomix `chain` templates in `~/.hypnomix/master-chains/` become Ardour processor lists). Macros: an engine "Macro" controllable that drives N mapped plug-in parameters (C++, modelled on `control_group.h`). Parallel chains: auto-created bus with sends (UI hides it). Drum Rack: see #20. | L | P2 |
+| 19 | **Unroll looped clips** | `hypnomix unroll` before alignset/timing ("Looped clips are skipped, unroll them first"). | Regions don't loop internally (no loop property on `Region`; repeats are copies, `duplicate_to_grid.lua`). | None in Ardour itself. | Only the .als importer (#21) must unroll looped clips while converting (reuse `session/unroll.py`). | S | P3 |
+| 20 | **Instruments: Simpler/Sampler/Drum Rack** | `DrumGroupDevice` 13 refs (track naming, roles), `borrow.py` MIDI riffs; mostly recorded audio, little programming. | ACE Fluid Synth (SF2), ACE Reasonable Synth, `avldrums_midimap.lua`, `create_drum_tracks.lua`, `_fan_out_instrument.lua`. No sampler/drum rack. | No sampler. | Don't write one: the requested in-app free plug-in/pack store installs open-source samplers and drum machines (e.g. sfizz, Drumrooms/AVL kits, DrMr), and Fluid Synth covers SF2 packs. | M (store) | P2 |
+| 21 | **The .als itself** (every song lives in Live sets) | Every tool reads `.als`; the user's catalogue is in Live. hypnomix `project/als.py` reads sets into the shared model. | No Live import in Ardour. | Songs can't move into Hypnomix. | hypnomix `als2ardour`: model from `project/als.py` → new Ardour session (tracks, groups as #12, clips as regions with gain/fades/envelopes, warp markers as #1 maps, take lanes as #3 playlists, tempo map, sends/returns, stock devices mapped to ACE/Hypnomix equivalents, unknown plug-ins listed). Writes a new session folder, never touches the set. | L | **P0** |
+| 22 | **Export / Record and review before export** | Final mixes are exported then `qc`, `translate`, `master --plan` (`docs/LIVE.md` §6; a house rule). | Export engine + `loudness_dialog.cc`, `export_analysis.h`; `Track::bounce` (`libs/ardour/ardour/track.h:102`). No MCP export. | Not scriptable. | MCP `session_export(range, format, path)` and `track_bounce`; then "review before export" runs offline (faster than Live's real-time record). | S-M | P1 |
+| 23 | **Freeze / flatten / consolidate** | Rare (1 reference each). | `Track::freeze_me`/`unfreeze` (`track.h:83`), `bounce_replace.lua`. | MCP only. | MCP `track_freeze`, later. | S | P3 |
+| 24 | **MIDI tools, groove** | Timing covers MIDI notes gently (a house rule: drums, then bass); `rubberband_swing`-like groove rarely. | `Quantize` with strength and swing (`libs/ardour/ardour/quantize.h:32`), `Strum`, `Transform`, `MidiStretch`, transpose dialog, piano roll (`gtk2_ardour/pianoroll.cc`), MCP `midi_note_*`. | Essentially none. | Use `Quantize` strength (< 1, human feel) for MIDI nudges from `timing`. | S | P3 |
+| 25 | **Driving the open DAW** (AbletonOSC) | `hypnomix live`, `loop`, `probe listen --play` (`live/osc.py`, `live/loop.py`). | MCP HTTP surface (`libs/surfaces/mcp_http`, ~90 tools), OSC surface (`libs/surfaces/osc`). | Small. | `live/loop.py` grows an Ardour backend over MCP (`transport_locate_bbt`, `transport_play`, loop range). | S | P2 |
+
+## Ordered build plan: the top 10
+
+The order follows what blocks this user from moving a song off Live, then what they touch on every song.
+Every step lands with its MCP tools (`libs/surfaces/mcp_http`, documented in `tools_json.inc` and `README.md`),
+its hypnomix reader/writer, and a test on a copy of the Demo stems session under
+`~/hypnomix-daw/test-sessions/`.
+
+1. **Merge the Ardour writer and add the missing basic MCP tools** (#4, #5, #13, S-M). Merge hypnomix
+   `review/ardour-write` (347a01c). Add MCP `region_set_envelope`, `region_set_fades`, `automation_list/get/write`
+   (with the smooth-curve slope check). This makes every existing clip fix (`smooth`, `edges`, `cliplevel`,
+   `vocallevel`) work on Ardour sessions and in the open app. Files: `libs/surfaces/mcp_http/*.cc`,
+   `tools_json.inc`; hypnomix `project/ardour_edit.py`, `workflow/fix_ardour.py`.
+2. **Warp maps, phase A** (#1, M). Region property `warp-map` (XML), `LuaAPI::Rubberband::set_mapping`-based
+   render from the original source into `audiofiles/warped/`, region repointed, unmoved spans sample-exact,
+   one undo step. MCP `region_get_warp`/`region_set_warp`. hypnomix: `alignset`, `tighten`, `tempomap --conform`
+   write Ardour warp maps. Verify with the same "within 1.5 ms of the checked preview" measure as `docs/ALIGN.md`.
+3. **Take playlists and comping** (#3, M-L). One playlist per take, `comp_range` (copy range + crossfades) in C++
+   and as an EditorAction Lua, record passes into new take playlists, MCP `playlist_*`/`comp_range`, hypnomix
+   model reads takes. Keeps the native-comp rule: fixes stay clip edits on the comp regions.
+   *Built on branch `takes` (C++ `ARDOUR::TakeComp` + MCP; no EditorAction Lua yet); hypnomix `daw-takes` reads
+   take playlists as `Track.take_lanes` and the DAW view has take lanes with drag-to-comp.*
+4. **.als → Hypnomix session importer** (#21, #19, L). hypnomix `als2ardour` on top of `project/als.py` and steps
+   1-3 (gain, fades, envelopes, warp markers, take lanes, groups, tempo, sends). Unknown devices listed, never
+   guessed. Test on Demo and one more real set; compare a render of both.
+5. **Mastering devices** (#9, #6, S). Bundle x42-limiter (true peak) and write the ACE "Hypnomix Utility"
+   (width, bass mono, DC, polarity) in `libs/plugins/`. hypnomix `chain` gets an Ardour mapping
+   (`engineer/chain_ardour.py`, like `chain_reaper.py`).
+6. **EQ and glue** (#8, #7, M). HP/LP bands with slopes in `a-eq.lv2`; Range, auto release and Mix in
+   `a-comp.lv2`. `audit.py`, `devices.py`, `sidechain.py`, `duck.py` learn the ACE port names.
+7. **Sidechain and group tracks over MCP** (#11, #12, M). `plugin_set_sidechain`; `group_create/add/remove`
+   (RouteGroup + subgroup bus as one object); `ardour.py` reads sidechain feeds. `tidy` and `order` write
+   Ardour groups directly (closes the "a group needs Live" gap in `session/tidy.py`).
+   **Done (branch `groups`, 2026-11-26):** MCP `plugin_set_sidechain` / `plugin_get_sidechain` and `group_create`,
+   `group_add`, `group_remove`, `group_delete`, `group_set`, `group_list` (`libs/surfaces/mcp_http`, its own block),
+   tested by `hypnomix/tests/groups_test.py` on a copy of the Demo session (ACE Compressor on Bass keyed from Drums:
+   0 dB gain reduction with a silent key, several dB keyed; group bus metered; save/reopen). Not in Ardour's undo
+   history (routing and route groups never are): each reply says so and the opposite call puts it back. hypnomix side:
+   branch `daw-groups` (reader, sidechain/duck on Ardour, tidy/order write groups over MCP, DAW view).
+8. **Meter surface and song card** (#16, M). A small WebSocket surface streaming per-route LUFS/peak/bands/
+   correlation at 10 Hz with the song position (replaces HypnomixProbe/HypnomixMain), song card in session
+   extra XML, and MCP `session_export` / `track_bounce` (#22) for review before export.
+   **Built (branch `meters`, 2026-11-26)**: the stream is a WebSocket inside the mcp_http surface on its own
+   loopback port and thread (`libs/surfaces/mcp_http/hx_meters.cc`, MCP `meters_stream_info`), 20 Hz, fed by a
+   copy-only tap on every route's PeakMeter (`libs/ardour/hx_meter_tap.cc`) and measured off the audio thread with
+   the Probe's core; plus MCP `track_bounce`, `session_get_card` / `session_set_card`. Test:
+   `hypnomix/tests/meters_test.py`. The app side (relay, DAW view) is hypnomix branch `daw-meters`.
+9. **Warp maps, phase B + tempo following** (#1, #2, #15, L). Real-time RubberBand in `AudioRegion::read_at`
+   for warped regions (drop the rendered cache), "follows tempo" regions, MCP `tempo_get_map`/`tempo_set_points`;
+   `breathe` and `tempomap --follow` write Ardour tempo maps.
+10. **Cues and A/B** (#14, #17, M). MCP cue tools so `loops`/`variations` can fill cue slots; Ardour `abset`
+    with A/B/Blind flipping over MCP and loudness matching from the meter surface. Racks/macros (#18) and the
+    plug-in store for samplers (#20) follow after the unified app runs (as the user asked for the store).
+
+## Built since
+
+- Step 10 (cues and A/B, branch `cues`): the MCP cue and A/B playlist tools (`libs/surfaces/mcp_http/README.md`,
+  "Hypnomix cues"), tested by `hypnomix/tests/cues_test.py` on a copy of Demo. hypnomix (branch `daw-cues`): the
+  DAW view's Session view on the engine, `loops`/`variations --cues`, and `abset` for Ardour sessions switched by the
+  Review view. Loudness matching uses hypnomix's own rough-mix render, not the meter surface (step 8 was built in
+  parallel on branch `meters`; the two are not wired together yet).
+
+## Status after round 2 (branch `round2`, 2026-11-26)
+
+The fork side of steps 3, 7, 8 and 10 is merged on branch `round2` (with the `audio` engine fixes) and passes
+`run_all.sh` together: takes 52/0, groups 47/0, meters 64/0, cues 38/0, warp 48/0, engine_smoke 42/0,
+e2e_song 10/0, mcp_tools 0 failed.
+
+| step | fork side | still open |
+|---|---|---|
+| 3. Takes and comping | done | the EditorAction Lua for comping |
+| 7. Sidechain and group tracks | done | undo (routing is outside Ardour's undo history) |
+| 8. Meter stream and song card | done | `session_export` per #22 is `session_export_mix` + `track_bounce`; the app relay is hypnomix `daw-meters` |
+| 10. Cues and A/B | done | A/B loudness matching from the meter stream (uses hypnomix's render now); racks/macros, plug-in store |
+
+Steps 1, 2, 4, 5, 6 and 9 were not part of round 2 (steps 2 and 5 are on `hypnomix` already: warp phase A and the
+devices; see `hypnomix/PLAN.md`, where merging `review/ardour-write` from step 1 is still listed as to do).
+
+The hypnomix side of each step (`daw-takes`, `daw-groups`, `daw-meters`, `daw-cues`) is in the hypnomix repo and
+was not part of this merge.
+
+## Not verified
+
+This was first a reading of code and docs (steps 1-3, 7, 8 and 10 have since been built and tested, above). Two claims to confirm by test before
+building on them: that `LuaAPI::Rubberband::set_mapping` keeps unmoved spans close enough to bit-identical
+(it re-synthesises the whole region, so step 2 must stitch the original back outside moved spans, as `tune`
+does), and that a-comp's sidechain port is reachable through `PluginInsert`'s sidechain pins for every plug-in
+format the user's free plug-ins come in.
+
+## Checker notes (2026-11-26)
+
+- `LuaAPI::Rubberband`'s `percussive` flag is inverted upstream (Crisp/Smooth swapped): step 2 must swap it or use
+  its own C++ stretcher.
+- `LuaAPI::Rubberband::process()` crashes from C++ without a Lua callback: step 2/3 need a C++-native mapping API
+  (`std::map<size_t,size_t>` plus an optional progress functor, guarded `if (_cb && ...)`).
+- A `set_mapping` render does not remap the gain envelope or fades and covers only the region's extent: remap both
+  through the warp map and render from a whole-file region of the master source.

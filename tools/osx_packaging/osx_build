@@ -14,6 +14,8 @@ fi
 mkdir -p "$CACHEDIR"
 
 MIXBUS=
+HYPNOMIX=
+NODMG=
 VBM=
 WITH_HARVID=1
 WITH_XJADEO=1
@@ -78,6 +80,18 @@ while [ $# -gt 0 ] ; do
 		BUNDLENAME=MixbusVBM${major_version} ;
 		X42PLUGINS="$X42PLUGINS x42-testsignal x42-nodelay"
 		shift ;;
+	--hypnomix)
+		# Hypnomix (this fork, built with --program-name=Hypnomix).
+		# The bundle has no version suffix ("Hypnomix.app") and the
+		# bundle id is fixed (org.drtrance.hypnomix), not base.executable.
+		HYPNOMIX=1 ;
+		PRODUCT_PKG_DIR=Hypnomix;
+		APPNAME=Hypnomix ;
+		BUNDLENAME=Hypnomix ;
+		lower_case_appname=hypnomix;
+		BUNDLE_ID_BASE=org.drtrance ;
+		BUNDLE_ID_SUFFIX=hypnomix ;
+		shift ;;
 	--public)
 		WITH_HARRISON_LV2=1 ;
 		WITH_GMSYNTH=1
@@ -93,6 +107,7 @@ while [ $# -gt 0 ] ; do
 	#
 
 	--noharvid) shift ;;
+	--nodmg) NODMG=1 ; shift ;;
 	--nostrip) STRIP= ; shift ;;
 	--clean) CLEANBUILD=1 ; shift ;;
 	--sysdeps) PRINT_SYSDEPS=1; shift ;;
@@ -169,7 +184,7 @@ for file in $APPROOT/MacOS/* $Frameworks/* ; do
 	if ! file $file | grep -qs Mach-O ; then
 	    continue
 	fi
-	otool -L $file | awk '{print $1}' | egrep -v "(^@executable_path|^Ardour[0-9][.0-9]*.app)"
+	otool -L $file | awk '{print $1}' | egrep -v "(^@executable_path|^Ardour[0-9][.0-9]*.app|^${BUNDLENAME}.app)"
 	done | sort | uniq
 	exit 0
 fi
@@ -222,11 +237,11 @@ sed -e "s?@ENV@?$env?g" \
     -e "s?@VERSION@?$release_version?g" \
     -e "s?@INFOSTRING@?$info_string?g" \
     -e "s?@IDBASE@?$BUNDLE_ID_BASE?g" \
-    -e "s?@IDSUFFIX@?$EXECUTABLE?g" \
+    -e "s?@IDSUFFIX@?${BUNDLE_ID_SUFFIX:-$EXECUTABLE}?g" \
     -e "s?@BUNDLENAME@?$BUNDLENAME?g" \
     -e "s?@EXECUTABLE@?$EXECUTABLE?g" < Info.plist.in > Info.plist
 # and plist strings
-sed -e "s?@APPNAME@?$appname?" \
+sed -e "s?@APPNAME@?$APPNAME?g" \
     -e "s?@ENV@?$env?g" \
     -e "s?@VERSION@?$release_version?g" \
     -e "s?@INFOSTRING@?$info_string?g" < InfoPlist.strings.in > Resources/InfoPlist.strings || exit 1
@@ -257,13 +272,22 @@ rm -f Resources/InfoPlist.strings
 MAIN_EXECUTABLE=$EXECUTABLE
 
 echo "Copying ardour executable ...."
-cp $BUILD_ROOT/gtk2_ardour/ardour-$release_version $APPROOT/MacOS/$MAIN_EXECUTABLE
+GUI_EXE=$BUILD_ROOT/gtk2_ardour/ardour-$release_version
+if ! test -x $GUI_EXE ; then
+	# waf names the executable after the version at configure time; every commit since changes release_version
+	cfg_version=`sed -n "s/^VERSION = '\(.*\)'$/\1/p" $BUILD_ROOT/c4che/_cache.py`
+	echo "No ardour-$release_version: using the configured build's ardour-$cfg_version"
+	GUI_EXE=$BUILD_ROOT/gtk2_ardour/ardour-$cfg_version
+fi
+cp $GUI_EXE $APPROOT/MacOS/$MAIN_EXECUTABLE
 if test x$MIXBUS != x ; then
 	cp  Mixbus.icns $Resources/appIcon.icns
 elif test x$LIVETRAX != x ; then
 	cp  LiveTrax.icns $Resources/appIcon.icns
 elif test x$VBM != x ; then
 	cp  MixbusVBM.icns $Resources/appIcon.icns
+elif test x$HYPNOMIX != x ; then
+	cp  Hypnomix.icns $Resources/appIcon.icns
 else
 	cp  Ardour.icns $Resources/appIcon.icns
 fi
@@ -398,6 +422,13 @@ fi
 
 # recursively copy web-surface html/js
 cp -R $BUILD_ROOT/../share/web_surfaces $WebSurfaces
+
+# Hypnomix: the bridge the editor's Hypnomix panel runs (share/hypnomix -> Resources/hypnomix)
+if test -d $BUILD_ROOT/../share/hypnomix ; then
+	mkdir -p $Shared/hypnomix
+	cp $BUILD_ROOT/../share/hypnomix/hypnomix-bridge.sh $BUILD_ROOT/../share/hypnomix/hypnomix_bridge.py $Shared/hypnomix/
+	chmod +x $Shared/hypnomix/hypnomix-bridge.sh
+fi
 rm $WebSurfaces/wscript
 
 # recursively copy clips/media
@@ -497,6 +528,32 @@ if test -x $BUILD_ROOT/luasession/luasession; then
 	fi
 	cp -R $Frameworks/ardour-util.sh ${APPROOT}/MacOS/${BN}
 	HAVE_SESSION_UTILS=true
+fi
+
+# Hypnomix engine: Ardour's engine with no GUI, driven over MCP (hypnomix/engine).
+# The binary lives in lib/ like the session utils; Contents/MacOS/hypnomix-engine
+# sets the bundle paths and execs it (same pid, so a supervisor can signal it).
+HAVE_HYPNOMIX_ENGINE=false
+if test -x $BUILD_ROOT/hypnomix/engine/hypnomix-engine; then
+	cp $BUILD_ROOT/hypnomix/engine/hypnomix-engine $Frameworks/hypnomix-engine
+	if test x$STRIP = xall ; then
+		strip -s $Frameworks/hypnomix-engine
+	fi
+	cat > ${APPROOT}/MacOS/hypnomix-engine << EOF
+#!/bin/sh
+BIN_DIR=\$(dirname "\$0")
+BUNDLE_DIR=\$(cd "\$BIN_DIR/.." && pwd)
+export ARDOUR_DATA_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_CONFIG_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_INSTANT_XML_PATH="\$BUNDLE_DIR/Resources"
+export ARDOUR_DLL_PATH="\$BUNDLE_DIR/lib"
+export LADSPA_PATH="\$BUNDLE_DIR/Plugins"\${LADSPA_PATH:+:\$LADSPA_PATH}
+export VAMP_PATH="\$BUNDLE_DIR/lib"\${VAMP_PATH:+:\$VAMP_PATH}
+export SUIL_MODULE_DIR="\$BUNDLE_DIR/lib"
+exec "\$BUNDLE_DIR/lib/hypnomix-engine" "\$@"
+EOF
+	chmod +x ${APPROOT}/MacOS/hypnomix-engine
+	HAVE_HYPNOMIX_ENGINE=true
 fi
 
 # dynamically loaded NSS/SSL libs
@@ -606,6 +663,10 @@ if test "$HAVE_SESSION_UTILS" = true ; then
 	done
 fi
 
+if test "$HAVE_HYPNOMIX_ENGINE" = true ; then
+	executables="$executables ../lib/hypnomix-engine"
+fi
+
 if test -f "$Frameworks/ardour-vst-scanner"; then
 	executables="$executables ../lib/ardour-vst-scanner"
 fi
@@ -697,6 +758,19 @@ fi
 
 echo "Creating $APPNAME packaging directory"
 mv $APPDIR $PRODUCT_PKG_DIR/
+
+# Hypnomix: make the bundle self-contained (Homebrew @rpath libraries, ad-hoc signatures) and build the
+# engine kit another app embeds as Contents/Resources/engine (see hypnomix/fix_bundle.py)
+if test x$HYPNOMIX != x ; then
+	echo "Fixing up the bundle and building the engine kit (HypnomixEngine/) ..."
+	rm -rf HypnomixEngine
+	python3 ../../hypnomix/fix_bundle.py ${PRODUCT_PKG_DIR}/${APPDIR} --engine-kit HypnomixEngine || exit 1
+fi
+
+if test x$NODMG != x ; then
+	echo "Done: ${PRODUCT_PKG_DIR}/${APPDIR} (--nodmg: no video tools, signing or DMG)"
+	exit 0
+fi
 
 ################################################################################
 # from here on $PRODUCT_PKG_DIR/ prefix is needed
@@ -984,6 +1058,9 @@ if test -n "${APPLE_DEVELOPER_ID_FOR_APPLICATION}"; then
 	find ${PRODUCT_PKG_DIR}/${APPROOT}/lib -type f -print0 | xargs -0 -I {} -P 7 codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" "{}"
 
 	find ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS -name "${lower_case_appname}${major_version}-*" -print0 | xargs -0 -I {} -P 7 codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" "{}"
+	if test -f ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/hypnomix-engine ; then
+		codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/hypnomix-engine
+	fi
 
 	if test x$WITH_HARVID != x ; then
 		codesign --verbose --timestamp ${HARDENED_OPTIONS} --force --sign "${APPLE_DEVELOPER_ID_FOR_APPLICATION}" ${PRODUCT_PKG_DIR}/${APPROOT}/MacOS/ffmpeg_harvid
