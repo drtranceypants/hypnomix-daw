@@ -147,6 +147,25 @@ def run_tests() -> int:
             str(found_clicks),
         )
 
+        # 4b. spans past the end of a file never pass vacuously; missing onsets fail
+        short = compare.exact_spans(a, a[: SR], [(0.0, 3.0), (2.0, 3.0)], lag=0, rate=SR)
+        check(
+            "span past the end of a file is incomplete and not bit-identical",
+            all(not r["complete"] and not r["bit_identical"] for r in short),
+            str(short),
+        )
+        out = compare.stretched_match(a, a[: SR], (2.0, 3.0), lag=0, rate=SR)
+        check("stretched span outside a file fails", not out["passed"], str(out))
+        quiet = np.zeros_like(a) + 1e-4 * np.random.default_rng(3).normal(size=a.shape)
+        silent = compare.stretched_match(quiet, a, (0.2, 3.8), lag=0, rate=SR, max_rms_diff_db=20.0, max_lsd_db=1e3)
+        check("onsets in only one file fail the onset check", not silent["onset_pass"], str(silent))
+        thin = a.copy()
+        burst_at, burst_len = int(round(2.0 * SR)), int(0.06 * SR)
+        tb = np.arange(burst_len, dtype=np.float64) / SR
+        thin[burst_at : burst_at + burst_len] -= (0.45 * np.sin(2.0 * np.pi * 880.0 * tb) * np.exp(-tb * 40.0))[:, None]
+        gone = compare.stretched_match(thin, a, (0.2, 3.8), lag=0, rate=SR, max_rms_diff_db=20.0, max_lsd_db=1e3)
+        check("a dropped onset fails the onset check", not gone["onset_pass"] and gone["onsets_missing"] >= 1, str(gone))
+
         # 6. CLI smoke test (--json)
         cli_cmd = [
             sys.executable,

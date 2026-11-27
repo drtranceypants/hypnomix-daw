@@ -96,22 +96,31 @@ def exact_spans(
 ) -> list[dict]:
     """Compare each (t0, t1) span in seconds for exactness.
 
-    Returns a list of dicts with span, max_abs_diff, and bit_identical.
+    Returns a list of dicts with span, max_abs_diff, bit_identical, samples_compared,
+    samples_expected and complete. A span that runs past the end of either file (beyond
+    the |lag| samples a shift can cost) is not complete and so never bit-identical, and
+    files with different channel counts are never bit-identical.
     """
     results = []
+    same_ch = _to_2d(a).shape[1] == _to_2d(b).shape[1]
     for t0, t1 in spans:
         sa, sb = _slice_pair(a, b, float(t0), float(t1), lag, rate)
-        if len(sa) == 0:
-            max_diff = 0.0
-            ident = True
+        expected = max(0, int(round(float(t1) * rate)) - int(round(float(t0) * rate)))
+        complete = expected > 0 and len(sa) >= expected - abs(int(lag))
+        if len(sa) == 0 or not same_ch:
+            max_diff = float(np.max(np.abs(sa - sb))) if len(sa) and same_ch else 0.0
+            ident = False
         else:
             max_diff = float(np.max(np.abs(sa - sb)))
-            ident = bool(np.array_equal(sa, sb))
+            ident = bool(complete and np.array_equal(sa, sb))
         results.append(
             {
                 "span": [float(t0), float(t1)],
                 "max_abs_diff": max_diff,
                 "bit_identical": ident,
+                "samples_compared": int(len(sa)),
+                "samples_expected": int(expected),
+                "complete": bool(complete),
             }
         )
     return results
@@ -181,27 +190,32 @@ def stretched_match(
     max_rms_diff_db: float = -6.0,
     max_lsd_db: float = 6.0,
     max_onset_err_ms: float = 10.0,
+    max_missing_onsets: int = 0,
 ) -> dict:
     """Compare a stretched span between a and b.
 
     Reports:
       - rms_diff_db: RMS difference in dB relative to b
       - lsd_db: log-spectral distance in dB over 40 bands (50 Hz - 16 kHz)
-      - onset_err_ms: median onset timing error in ms (energy-flux onsets)
-    Each metric includes a pass/fail against the given thresholds.
+      - onset_err_ms: median onset timing error in ms (energy-flux onsets, each onset
+        matched to the nearest one in the other file, both ways), with onset_max_ms,
+        the onset counts and onsets_missing (onsets with no partner within 50 ms)
+    Each metric includes a pass/fail against the given thresholds. Onsets in only one
+    file, more than max_missing_onsets unpartnered onsets, or an empty span all fail.
     """
     t0, t1 = float(span[0]), float(span[1])
     sa, sb = _slice_pair(a, b, t0, t1, lag, rate)
     if len(sa) == 0:
         return {
             "span": [t0, t1],
-            "rms_diff_db": -240.0,
-            "rms_pass": True,
-            "lsd_db": 0.0,
-            "lsd_pass": True,
-            "onset_err_ms": 0.0,
-            "onset_pass": True,
-            "passed": True,
+            "rms_diff_db": None,
+            "rms_pass": False,
+            "lsd_db": None,
+            "lsd_pass": False,
+            "onset_err_ms": None,
+            "onset_pass": False,
+            "passed": False,
+            "error": "span is outside one of the files",
         }
 
     eps = 1e-12
@@ -217,15 +231,23 @@ def stretched_match(
 
     oa = _energy_flux_onsets(ma, rate)
     ob = _energy_flux_onsets(mb, rate)
+    onset_max_ms: float | None
     if len(oa) > 0 and len(ob) > 0:
         errs = [float(np.min(np.abs(oa - t))) * 1000.0 for t in ob]
-        onset_err_ms = float(np.median(errs))
+        errs += [float(np.min(np.abs(ob - t))) * 1000.0 for t in oa]
+        onset_err_ms: float | None = float(np.median(errs))
+        onset_max_ms = float(np.max(errs))
+        missing = int(sum(e > 50.0 for e in errs))
+        onset_pass = bool(onset_err_ms <= max_onset_err_ms and missing <= max_missing_onsets)
+    elif len(oa) == 0 and len(ob) == 0:
+        onset_err_ms, onset_max_ms, missing, onset_pass = 0.0, 0.0, 0, True
     else:
-        onset_err_ms = 0.0
+        onset_err_ms, onset_max_ms = None, None
+        missing = int(len(oa) + len(ob))
+        onset_pass = False
 
     rms_pass = bool(rms_diff_db <= max_rms_diff_db)
     lsd_pass = bool(lsd_db <= max_lsd_db)
-    onset_pass = bool(onset_err_ms <= max_onset_err_ms)
 
     return {
         "span": [t0, t1],
@@ -237,6 +259,10 @@ def stretched_match(
         "lsd_pass": lsd_pass,
         "onset_err_ms": onset_err_ms,
         "onset_threshold_ms": float(max_onset_err_ms),
+        "onset_max_ms": onset_max_ms,
+        "onsets_a": int(len(oa)),
+        "onsets_b": int(len(ob)),
+        "onsets_missing": missing,
         "onset_pass": onset_pass,
         "passed": bool(rms_pass and lsd_pass and onset_pass),
     }
@@ -303,6 +329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--rms-db", type=float, default=-6.0, help="Max RMS diff in dB for stretched spans")
     ap.add_argument("--lsd-db", type=float, default=6.0, help="Max log-spectral distance in dB for stretched spans")
     ap.add_argument("--onset-ms", type=float, default=10.0, help="Max onset timing error in ms for stretched spans")
+    ap.add_argument("--onset-missing", type=int, default=0, help="Max onsets without a partner within 50 ms")
     ap.add_argument("--click-db", type=float, default=18.0, help="Click detection threshold in dB")
     ap.add_argument("--json", action="store_true", dest="as_json", help="Print machine-readable JSON")
     args = ap.parse_args(argv)
@@ -311,6 +338,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     b, rate_b = load(args.b)
     if rate_a != rate_b:
         print(f"error: sample rate mismatch ({rate_a} vs {rate_b})", file=sys.stderr)
+        return 2
+    if a.shape[1] != b.shape[1]:
+        print(f"error: channel count mismatch ({a.shape[1]} vs {b.shape[1]})", file=sys.stderr)
         return 2
 
     lag = align(a, b, max_lag_s=args.max_lag, rate=rate_a)
@@ -325,6 +355,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_rms_diff_db=args.rms_db,
             max_lsd_db=args.lsd_db,
             max_onset_err_ms=args.onset_ms,
+            max_missing_onsets=args.onset_missing,
         )
         for sp in args.stretched
     ]
@@ -349,12 +380,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"rate: {rate_a} Hz, lag: {lag} samples ({report['lag_ms']:.3f} ms)")
         for r in ex:
             status = "PASS" if r["bit_identical"] else "FAIL"
-            print(f"exact {r['span'][0]}:{r['span'][1]} s -> {status} (max_abs_diff={r['max_abs_diff']:.3e})")
+            short = "" if r["complete"] else f", only {r['samples_compared']} of {r['samples_expected']} samples"
+            print(f"exact {r['span'][0]}:{r['span'][1]} s -> {status} (max_abs_diff={r['max_abs_diff']:.3e}{short})")
         for r in st:
             status = "PASS" if r["passed"] else "FAIL"
+            if "error" in r:
+                print(f"stretched {r['span'][0]}:{r['span'][1]} s -> {status} ({r['error']})")
+                continue
+            onset = "n/a" if r["onset_err_ms"] is None else f"{r['onset_err_ms']:.2f} ms"
             print(
                 f"stretched {r['span'][0]}:{r['span'][1]} s -> {status} "
-                f"(rms_diff={r['rms_diff_db']:.2f} dB, lsd={r['lsd_db']:.2f} dB, onset_err={r['onset_err_ms']:.2f} ms)"
+                f"(rms_diff={r['rms_diff_db']:.2f} dB, lsd={r['lsd_db']:.2f} dB, onset_err={onset}, "
+                f"onsets {r['onsets_a']}/{r['onsets_b']}, missing {r['onsets_missing']})"
             )
         print(f"clicks: A={len(cl_a)} {cl_a[:10]}, B={len(cl_b)} {cl_b[:10]}")
 
