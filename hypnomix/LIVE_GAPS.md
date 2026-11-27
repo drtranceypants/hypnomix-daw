@@ -105,6 +105,20 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   Review view. Loudness matching uses hypnomix's own rough-mix render, not the meter surface (step 8 was built in
   parallel on branch `meters`; the two are not wired together yet).
 
+- #13 automation (branch `automation`): built. MCP `automation_list` (every automatable control: fader, trim, pan,
+  width, mute, each send, each plug-in parameter, with state and point count; plus whether the route is a bus, its
+  group's members and its feeders, so the app enforces "no automation on a mixed bus"), `automation_get`,
+  `automation_write` (replace-range with guard points or replace-all; `s_curve` cosine moves; one undo step via the
+  AutomationList memento; gain-like moves over 7 dB/s refused unless `force`, steepest move in every reply),
+  `automation_clear` (one undo step), `automation_set_state` (not an undo step; returns the previous state). Test
+  `hypnomix/tests/automation_test.py` (playback followed: meters while rolling and a bounce within 0.5 dB; an ACE
+  Amplifier parameter; save/reopen). Clip (region) automation beyond the gain envelope is not covered.
+- #15 tempo map (branch `automation`): built (MCP side). `tempo_get_map` (tempo points with BBT, bpm and bpmEnd,
+  ramps, note type; meters; BBT markers), `tempo_set_points` (by bar/beat or seconds, ramps, replace-range or
+  replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),
+  `tempo_set_meter`. Test `hypnomix/tests/tempo_test.py`. Still open: hypnomix reading ramps exactly and
+  `tempomap`/`breathe` writing Ardour tempo maps (app side), and audio following the map (#2).
+
 ## Status after round 2 (branch `round2`, 2026-11-26)
 
 The fork side of steps 3, 7, 8 and 10 is merged on branch `round2` (with the `audio` engine fixes) and passes

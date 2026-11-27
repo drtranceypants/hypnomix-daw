@@ -51,6 +51,13 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   name. Each branch's tools stay in their own block of `mcp_http_server.cc` with their own dispatcher.
   `run_all.sh` on round2: every suite passes (engine_kit skipped, the kit is not built).
 
+- **Automation and the tempo map over MCP** (branch `automation`, LIVE_GAPS #13 and #15): `automation_list`,
+  `automation_get`, `automation_write` (replace a range with guards or everything; linear or cosine S-curves; one undo
+  step; gain, trim and send moves steeper than 7 dB/s refused unless `force`), `automation_clear`,
+  `automation_set_state` for the fader, trim, pan, width, mute, sends and plug-in parameters (with bus, group and
+  feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
+  step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
