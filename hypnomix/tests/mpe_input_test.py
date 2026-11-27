@@ -452,6 +452,10 @@ def dummy_play(eng, d, snap, spec, written, label):
               "some after it in %d %s; monitor flags %s" % (label, n, ok_before, late, ex, json.dumps(fl)))
         check("%s: the flag expressionAfterNoteOn agrees with the ring" % label,
               (fl["expressionAfterNoteOn"] > 0) == (late > 0), json.dumps(fl))
+        # B4(c): the backends' same-timestamp sort puts a channel's bend and pressure ahead of its note-on
+        check("%s: every note-on arrives after its own initial bend, pressure and CC 74 (B4(c))" % label,
+              n > 0 and late == 0 and fl["expressionAfterNoteOn"] == 0,
+              "%d of %d note-ons with values after; e.g. %s" % (late, n, ex[:2]))
         check("%s: no channel reuse, no stale bend (the file has neither)" % label,
               fl["channelReuse"] == 0 and fl["staleBendAtNoteOn"] == 0, json.dumps(fl))
         check("%s: the stop's reset reached the monitor after the readback" % label,
@@ -643,6 +647,9 @@ def coremidi_part(a, scratch):
                              "written": len(ev), "recording": rec_order}
                 print("  info: %s (CoreMIDI live input): %d note-ons; initial values all before the note-on in %d, "
                       "some after it in %d; e.g. %s" % (mode, n, ok_before, late, ex[:2]))
+                check("%s: every note-on arrives after its own initial bend, pressure and CC 74 on live CoreMIDI "
+                      "input (B4(c))" % mode, n > 0 and late == 0 and mon["flags"]["expressionAfterNoteOn"] == 0,
+                      "%d of %d note-ons with values after; e.g. %s" % (late, n, ex[:2]))
             finally:
                 eng.stop()
         finally:

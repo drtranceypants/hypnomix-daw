@@ -208,82 +208,63 @@ BackendPort::update_connected_latency (bool for_playback)
 	set_latency_range (lr, for_playback);
 }
 
+/* Rank of a short channel message among events with the same timestamp.
+ *
+ * - CC first (may include bank/patch)
+ * - Program Change
+ * - Note Off
+ * - Channel Pressure  (Hypnomix: before the note-on, see below)
+ * - Pitch Bend        (Hypnomix: before the note-on, see below)
+ * - Note On
+ * - Note Pressure
+ * - SysEx/RT, etc
+ *
+ * A note's initial pitch bend and channel pressure must reach the instrument
+ * before its note-on: MPE (MMA/AMEI RP-053) sends them first, on the note's own
+ * member channel, often with the same timestamp, and an instrument that gets the
+ * note-on first starts the note with the channel's previous bend and pressure.
+ * Upstream ranked them after the note-on, so live input arrived as
+ * "CC 74, note-on, pressure, bend". A note-off still comes first, so a reused
+ * channel's old note is released before the new note's bend is applied.
+ * Note (poly) pressure stays after the note-on: it addresses a sounding key.
+ *
+ * Keep this in step with MidiBuffer::second_simultaneous_midi_byte_is_first and
+ * Evoral::Sequence<Time>::const_iterator::choose_next (which plays a model's
+ * controllers, bend and pressure included, before a same-time note-on).
+ */
+static uint8_t
+backend_midi_same_time_rank (const uint8_t* data, size_t size)
+{
+	if (size == 0 || size >= 4) {
+		return 9;
+	}
+	switch (data[0] & 0xf0) {
+		case 0xB0: /* Control Change */
+			return 1;
+		case 0xC0: /* Program Change */
+			return 2;
+		case 0x80: /* Note Off */
+			return 3;
+		case 0xD0: /* Channel Pressure */
+			return 4;
+		case 0xE0: /* Pitch Bend */
+			return 5;
+		case 0x90: /* Note On */
+			return 6;
+		case 0xA0: /* Key Pressure */
+			return 7;
+		default:
+			return 8;
+	}
+}
+
 bool
 BackendMIDIEvent::operator< (const BackendMIDIEvent &other) const {
 	if (timestamp() == other.timestamp ()) {
-		/* concurrent MIDI events, sort
-		 * - CC first (may include bank/patch)
-		 * - Program Change
-		 * - Note Off
-		 * - Note On
-		 * - Note Pressure
-		 * - Channel Pressure
-		 * - Pitch Bend
-		 * - SysEx/RT, etc
-		 *
-		 * see Evoral::Sequence<Time>::const_iterator::choose_next
-		 * and MidiBuffer::second_simultaneous_midi_byte_is_first
+		/* concurrent MIDI events: sorted by type (backend_midi_same_time_rank).
+		 * Backends use std::stable_sort, so events of one type keep their arrival order.
 		 */
-		uint8_t ta = 9;
-		uint8_t tb = 9;
-		if (size () > 0 && size () < 4) {
-			switch (data ()[0] & 0xf0) {
-				case 0xB0: /* Control Change */
-					ta = 1;
-					break;
-				case 0xC0: /* Program Change */
-					ta = 2;
-					break;
-				case 0x80: /* Note Off */
-					ta = 3;
-					break;
-				case 0x90: /* Note On */
-					ta = 4;
-					break;
-				case 0xA0: /* Key Pressure */
-					ta = 5;
-					break;
-				case 0xD0: /* Channel Pressure */
-					ta = 6;
-					break;
-				case 0xE0: /* Pitch Bend */
-					ta = 7;
-					break;
-				default:
-					ta = 8;
-					break;
-			}
-		}
-
-		if (other.size () > 0 && other.size () < 4) {
-			switch (other.data ()[0] & 0xf0) {
-				case 0xB0: /* Control Change */
-					tb = 1;
-					break;
-				case 0xC0: /* Program Change */
-					tb = 2;
-					break;
-				case 0x80: /* Note Off */
-					tb = 3;
-					break;
-				case 0x90: /* Note On */
-					tb = 4;
-					break;
-				case 0xA0: /* Key Pressure */
-					tb = 5;
-					break;
-				case 0xD0: /* Channel Pressure */
-					tb = 6;
-					break;
-				case 0xE0: /* Pitch Bend */
-					tb = 7;
-					break;
-				default:
-					tb = 8;
-					break;
-			}
-		}
-		return ta < tb;
+		return backend_midi_same_time_rank (data (), size ()) < backend_midi_same_time_rank (other.data (), other.size ());
 	}
 	return timestamp () < other.timestamp ();
 };

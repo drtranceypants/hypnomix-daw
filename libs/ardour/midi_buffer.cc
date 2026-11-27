@@ -230,7 +230,11 @@ MidiBuffer::insert_event (const Evoral::Event<TimeType>& ev)
 		}
 		if ((*m).time() == t) {
 			const uint8_t our_midi_status_byte = *(_data + m.offset + stamp_size + etype_size);
-			if (second_simultaneous_midi_byte_is_first (ev.type(), our_midi_status_byte)) {
+			/* Hypnomix: pass the whole status byte. Upstream passed ev.type (), the status with its
+			 * channel stripped (0x90 for a note-on on any channel), so the rule below saw a different
+			 * channel and appended the event after every same-time event, unless the existing one was
+			 * on channel 1 (MPE plan B4(c)) */
+			if (second_simultaneous_midi_byte_is_first (ev.size () ? ev.buffer ()[0] : 0xf0, our_midi_status_byte)) {
 				continue;
 			}
 		}
@@ -328,11 +332,37 @@ MidiBuffer::silence (samplecnt_t nframes, samplecnt_t offset)
 	}
 }
 
+/* Rank of a channel message type among same-time events on one channel.
+ * Hypnomix: channel pressure and pitch bend before the note-on (a note's
+ * initial values, as MPE sends them); see backend_midi_same_time_rank in
+ * port_engine_shared.cc, which must agree.
+ */
+static int
+same_time_rank (uint8_t status)
+{
+	switch (status & 0xf0) {
+	case MIDI_CMD_CONTROL:
+		return 1;
+	case MIDI_CMD_PGM_CHANGE:
+		return 2;
+	case MIDI_CMD_NOTE_OFF:
+		return 3;
+	case MIDI_CMD_CHANNEL_PRESSURE:
+		return 4;
+	case MIDI_CMD_BENDER:
+		return 5;
+	case MIDI_CMD_NOTE_ON:
+		return 6;
+	case MIDI_CMD_NOTE_PRESSURE:
+		return 7;
+	default:
+		return 8;
+	}
+}
+
 bool
 MidiBuffer::second_simultaneous_midi_byte_is_first (uint8_t a, uint8_t b)
 {
-	bool b_first = false;
-
 	/* two events at identical times. we need to determine
 	   the order in which they should occur.
 
@@ -341,10 +371,12 @@ MidiBuffer::second_simultaneous_midi_byte_is_first (uint8_t a, uint8_t b)
 	   Controller messages
 	   Program Change
 	   Note Off
+	   Channel Pressure  (Hypnomix: before the note-on, a note's initial value)
+	   Pitch Bend        (Hypnomix: before the note-on, a note's initial value)
 	   Note On
 	   Note Pressure
-	   Channel Pressure
-	   Pitch Bend
+
+	   and of two messages of the same type, b (the one already there) first.
 	*/
 
 	if ((a) >= 0xf0 || (b) >= 0xf0 || ((a & 0xf) != (b & 0xf))) {
@@ -353,100 +385,10 @@ MidiBuffer::second_simultaneous_midi_byte_is_first (uint8_t a, uint8_t b)
 		 * different, we don't care about the type.
 		 */
 
-		b_first = true;
-
-	} else {
-
-		switch (b & 0xf0) {
-		case MIDI_CMD_CONTROL:
-			b_first = true;
-			break;
-
-		case MIDI_CMD_PGM_CHANGE:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-				break;
-			case MIDI_CMD_PGM_CHANGE:
-			case MIDI_CMD_NOTE_OFF:
-			case MIDI_CMD_NOTE_ON:
-			case MIDI_CMD_NOTE_PRESSURE:
-			case MIDI_CMD_CHANNEL_PRESSURE:
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-
-		case MIDI_CMD_NOTE_OFF:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-			case MIDI_CMD_PGM_CHANGE:
-				break;
-			case MIDI_CMD_NOTE_OFF:
-			case MIDI_CMD_NOTE_ON:
-			case MIDI_CMD_NOTE_PRESSURE:
-			case MIDI_CMD_CHANNEL_PRESSURE:
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-
-		case MIDI_CMD_NOTE_ON:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-			case MIDI_CMD_PGM_CHANGE:
-			case MIDI_CMD_NOTE_OFF:
-				break;
-			case MIDI_CMD_NOTE_ON:
-			case MIDI_CMD_NOTE_PRESSURE:
-			case MIDI_CMD_CHANNEL_PRESSURE:
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-		case MIDI_CMD_NOTE_PRESSURE:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-			case MIDI_CMD_PGM_CHANGE:
-			case MIDI_CMD_NOTE_OFF:
-			case MIDI_CMD_NOTE_ON:
-				break;
-			case MIDI_CMD_NOTE_PRESSURE:
-			case MIDI_CMD_CHANNEL_PRESSURE:
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-
-		case MIDI_CMD_CHANNEL_PRESSURE:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-			case MIDI_CMD_PGM_CHANGE:
-			case MIDI_CMD_NOTE_OFF:
-			case MIDI_CMD_NOTE_ON:
-			case MIDI_CMD_NOTE_PRESSURE:
-				break;
-			case MIDI_CMD_CHANNEL_PRESSURE:
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-		case MIDI_CMD_BENDER:
-			switch (a & 0xf0) {
-			case MIDI_CMD_CONTROL:
-			case MIDI_CMD_PGM_CHANGE:
-			case MIDI_CMD_NOTE_OFF:
-			case MIDI_CMD_NOTE_ON:
-			case MIDI_CMD_NOTE_PRESSURE:
-			case MIDI_CMD_CHANNEL_PRESSURE:
-				break;
-			case MIDI_CMD_BENDER:
-				b_first = true;
-			}
-			break;
-		}
+		return true;
 	}
 
-	return b_first;
+	return same_time_rank (b) <= same_time_rank (a);
 }
 
 /** Merge \a other into this buffer.  Realtime safe. */

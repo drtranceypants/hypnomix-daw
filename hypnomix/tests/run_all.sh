@@ -44,6 +44,8 @@ run mpe_loopback "$PY" hypnomix/tests/mpe_loopback.py --engine hypnomix/engine/e
 # part, --coremidi, is not run here: it makes a system-wide virtual MIDI source and uses the audio device)
 run mpe_input "$PY" hypnomix/tests/mpe_input_test.py --engine hypnomix/engine/engine-dev --port 4947 --scratch "$SCR/mpe-input"
 run mpe_state_tracker bash hypnomix/tests/mpe/state_tracker_check.sh "$SCR/mpe-state"
+# Same-timestamp order (B4(c)): a channel's bend, pressure and CC 74 before its note-on (backend sort, MidiBuffer)
+run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/mpe-same-time"
 # Track MPE mode (plan step B3): track_get_mpe / track_set_mpe, setup burst, Discrete takes, refusals
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
 
