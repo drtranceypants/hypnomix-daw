@@ -265,6 +265,19 @@ def add_tap(eng, tid):
     eng.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": p[0]["pluginId"]})
 
 
+def wait_rolled_to(eng, sample, timeout=15.0):
+    """Wait until the transport has played past SAMPLE (by its own position, not the wall clock: the Dummy
+    backend can run slower than real time on a loaded machine, about 0.75x was seen). Returns the position."""
+    t0, pos = time.time(), 0
+    while time.time() - t0 < timeout:
+        pos = int(eng.call("transport_get_state").get("sample", 0))
+        if pos >= sample:
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)                                       # the tap's prints reach the log
+    return pos
+
+
 def log_mark(eng):
     return os.path.getsize(eng.log)
 
@@ -335,7 +348,7 @@ def t_tap(eng, base, scratch, C):
         # transport start
         m1 = log_mark(eng)
         eng.call("transport_play")
-        time.sleep(3.1)                                   # past the clip's own setup (2.06 s) and the note-on (2.5 s)
+        pos1 = wait_rolled_to(eng, int(3.1 * SR))         # past the clip's own setup (2.06 s) and the note-on (2.5 s)
         t1 = tap_events(eng, m1)
         ms1 = [m for _, _, m in t1]
         st = find_runs(ms1, burst)
@@ -344,7 +357,8 @@ def t_tap(eng, base, scratch, C):
         stray = [m.hex() for m in rest if setup_cc(m)]
         C.ok(not stray, "tap: the clip's own setup (reversed and collapsed by the engine) is kept out of playback",
              "stray %s" % stray[:6])
-        C.ok(bytes.fromhex("913c5c") in rest, "tap: the clip's note still plays (channel 2, key 60)")
+        C.ok(bytes.fromhex("913c5c") in rest, "tap: the clip's note still plays (channel 2, key 60)",
+             "transport at sample %d when read" % pos1)
         # locate while rolling, then while stopped, both inside the held note
         for label, stop_first, to in (("rolling", False, 168000), ("stopped", True, 156000)):
             if stop_first:
@@ -432,9 +446,11 @@ def t_capture_and_glide(eng, base, scratch, C):
     C.ok(allev and not [m for _, m in allev if setup_cc(m)], "capture: the setup the engine sent is not in Mid's "
          "recorded clip", "%d events, %d setup messages" % (len(allev), len([m for _, m in allev if setup_cc(m)])))
     # glide_take: what Mid's instrument got from its new take, against the written file (the setup bursts out)
-    # (and the engine's own stop messages: sustain off and all notes off on every channel)
-    ev2 = [(t, m) for t, m in strip_bursts(as_ev(t2), burst)
-           if not ((m[0] & 0xF0) == 0xB0 and (m[1], m[2]) in ((64, 0), (123, 0)))]
+    # (and the engine's own stop messages: sustain off and all notes off on every channel). The stop messages are
+    # taken out first: a burst the engine sends at a stop shares one buffer with them and arrives interleaved,
+    # channel by channel, so it is found whole only without them (otherwise 68 "extra" setup events, now and then)
+    ev2 = strip_bursts([(t, m) for t, m in as_ev(t2)
+                        if not ((m[0] & 0xF0) == 0xB0 and (m[1], m[2]) in ((64, 0), (123, 0)))], burst)
     res = mpe_diff.compare(written, BAR, PPQ, ev2, global_ch=1)
     C.ok(res["ok"], "glide_take: the loopback harness's glide scenario as a new take on an MPE track plays back "
          "1:1, no ramp", "written %s, played %s, glide events %s, tags %s %s"

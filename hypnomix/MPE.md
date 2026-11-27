@@ -186,6 +186,13 @@ Tested by `hypnomix/tests/mpe_track_test.py` (port 4946, in `run_all.sh`, about 
 plug-in in the place of the instrument that prints every MIDI event it receives (the engine runs with `--verbose`):
 recording another track cannot show the order of a one-cycle burst, because a recorded clip keeps one value per
 controller per tick and sorts same-tick controllers (B4), and the engine refuses a locate while recording.
+Two of its checks used to fail now and then; both were the test, not the engine (fixed 2026-11-27). "tap: the
+clip's note still plays" waited 3.1 s of wall clock for a note at 2.5 s, and the Dummy backend was measured running
+at about 0.75x real time on a loaded machine (about 36 000 samples a second in a 48 kHz session), so the note had not
+played yet; the check now waits for the transport position. "glide_take" took the setup bursts out before the stop
+messages, but a burst the engine sends at a stop shares one buffer with the stop's CC 64 / CC 123 and arrives
+interleaved with them channel by channel, so it was not found whole and counted as 68 extra events; the stop
+messages now go first.
 
 ## The loopback harness
 
