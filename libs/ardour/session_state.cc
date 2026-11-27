@@ -116,6 +116,7 @@
 #include "ardour/midi_scene_changer.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
+#include "ardour/mpe.h"
 #include "ardour/mixer_scene.h"
 #include "ardour/operations.h"
 #include "ardour/playlist_factory.h"
@@ -4966,6 +4967,16 @@ Session::restore_history (string snapshot_name)
 				} else if (n->name() == "StatefulDiffCommand") {
 					if ((c = stateful_diff_command_factory (n))) {
 						ut->add_command (c);
+					}
+				} else if (n->name() == "MidiTrackMpeCommand") {
+					/* HypnoMix: a track's MPE setting */
+					std::string rid;
+					std::shared_ptr<MidiTrack> mt;
+					if (n->get_property ("route", rid)) {
+						mt = std::dynamic_pointer_cast<MidiTrack> (route_by_id (PBD::ID (rid)));
+					}
+					if (mt) {
+						ut->add_command (new MidiTrackMpeCommand (mt, *n));
 					}
 				} else {
 					error << string_compose(_("Couldn't figure out how to make a Command out of a %1 XMLNode."), n->name()) << endmsg;

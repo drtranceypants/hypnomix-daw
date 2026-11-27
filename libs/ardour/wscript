@@ -143,6 +143,7 @@ libardour_sources = [
         'midi_state_tracker.cc',
         'midi_stretch.cc',
         'midi_track.cc',
+        'mpe.cc',
         'midi_ui.cc',
         'mididm.cc',
         'midiport_manager.cc',

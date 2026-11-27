@@ -5592,6 +5592,357 @@ R"mcp(
         "type": "object",
         "additionalProperties": true
       }
+    },
+    {
+      "name": "track_get_mpe",
+      "title": "Get Track MPE Mode",
+      "description": "Read only. A MIDI track's MPE (MIDI Polyphonic Expression) mode: off, or the zone (lower: global channel 1, members 2 up; upper: global 16, members 15 down), the member count and the member and global pitch-bend ranges in semitones; the channel modes; whether recorded setup messages are kept out of playback; how many setup bursts were sent; and the first instrument plug-in with, for an Audio Unit, its own answer to whether it supports MPE (a hint only).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track route id (decimal string from tracks_list)"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "name",
+          "on",
+          "zone",
+          "members",
+          "memberBendRange",
+          "globalBendRange",
+          "globalChannel",
+          "memberChannels",
+          "playbackChannelMode",
+          "captureChannelMode",
+          "recordedSetupFiltered",
+          "setupsSent",
+          "instrument"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memberBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalChannel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1..16"
+          },
+          "memberChannels": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1..16, in allocation order"
+          },
+          "playbackChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "captureChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "recordedSetupFiltered": {
+            "type": "boolean",
+            "description": "true while MPE is on: recorded RPN/NRPN, data entry and reset-all-controllers messages are kept out of playback (nothing is deleted)"
+          },
+          "setupsSent": {
+            "type": "integer",
+            "description": "setup bursts the engine has sent to this track's instrument since the session was opened"
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AU",
+                  "LV2",
+                  "VST3",
+                  "VST",
+                  "LADSPA",
+                  "Lua",
+                  "other"
+                ]
+              },
+              "supportsMpe": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "an Audio Unit's own answer (kAudioUnitProperty_SupportsMPE); null when it cannot be asked"
+              },
+              "hint": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "track_set_mpe",
+      "title": "Set Track MPE Mode",
+      "description": "Changes the track (one undo step). Turn a MIDI track's MPE mode on (zone lower or upper) or off. While on: the channel filter and force modes are refused; new recordings and new MIDI regions on the track play bend, channel pressure and CC 74 back exactly as recorded (Discrete); the engine sends the instrument the MPE setup (reset all controllers, the MPE Configuration Message RPN 6, then RPN 0 bend range on the global and every member channel, in that order) now, at session load, after a plug-in is added or replaced, on transport start and after every locate; recorded setup messages (RPN/NRPN, data entry, reset all controllers) are kept out of playback, nothing is deleted. Fields not given keep the track's current values (or the defaults 15 members, 48 and 2 semitones). Turning MPE off sends the instrument a Configuration Message with 0 members.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track route id (decimal string from tracks_list)"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15,
+            "description": "member channels (default 15)"
+          },
+          "member_bend_range": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 96,
+            "description": "member pitch-bend range in semitones (default 48)"
+          },
+          "global_bend_range": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 96,
+            "description": "global channel pitch-bend range in semitones (default 2)"
+          },
+          "clear_channel_filter": {
+            "type": "boolean",
+            "description": "when the track uses a channel filter or force mode, set both back to all channels (undo puts them back); without it turning MPE on is refused"
+          },
+          "resend": {
+            "type": "boolean",
+            "description": "when nothing changes, send the setup to the instrument again"
+          }
+        },
+        "required": [
+          "track_id",
+          "zone"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "name",
+          "on",
+          "zone",
+          "members",
+          "memberBendRange",
+          "globalBendRange",
+          "globalChannel",
+          "memberChannels",
+          "playbackChannelMode",
+          "captureChannelMode",
+          "recordedSetupFiltered",
+          "setupsSent",
+          "instrument",
+          "changed",
+          "channelModesCleared",
+          "setupQueued",
+          "undoable"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "zone": {
+            "type": "string",
+            "enum": [
+              "off",
+              "lower",
+              "upper"
+            ]
+          },
+          "members": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memberBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalBendRange": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "globalChannel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1..16"
+          },
+          "memberChannels": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1..16, in allocation order"
+          },
+          "playbackChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "captureChannelMode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "filter",
+              "force"
+            ]
+          },
+          "recordedSetupFiltered": {
+            "type": "boolean",
+            "description": "true while MPE is on: recorded RPN/NRPN, data entry and reset-all-controllers messages are kept out of playback (nothing is deleted)"
+          },
+          "setupsSent": {
+            "type": "integer",
+            "description": "setup bursts the engine has sent to this track's instrument since the session was opened"
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "AU",
+                  "LV2",
+                  "VST3",
+                  "VST",
+                  "LADSPA",
+                  "Lua",
+                  "other"
+                ]
+              },
+              "supportsMpe": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "an Audio Unit's own answer (kAudioUnitProperty_SupportsMPE); null when it cannot be asked"
+              },
+              "hint": {
+                "type": "string"
+              }
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "channelModesCleared": {
+            "type": "boolean"
+          },
+          "setupQueued": {
+            "type": "boolean",
+            "description": "the setup goes to the instrument on the next process cycle"
+          },
+          "undoable": {
+            "type": "boolean",
+            "description": "true when the change made one undo step (session_undo reverts it)"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

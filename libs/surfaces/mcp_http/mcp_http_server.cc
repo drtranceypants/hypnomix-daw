@@ -90,6 +90,7 @@
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
+#include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
@@ -1904,6 +1905,8 @@ create_midi_region_on_track (
 		error = "Failed to create MIDI source";
 		return false;
 	}
+
+	midi_track->mpe_prepare_source (midi_src); /* Hypnomix MPE: Discrete bend, pressure, CC 74 on an MPE track */
 
 	ARDOUR::SourceList srcs;
 	srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
@@ -7504,6 +7507,229 @@ dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop,
 
 /* ---- end of Hypnomix cues and A/B ---- */
 
+/* ==== Hypnomix MPE: track_get_mpe (read only), track_set_mpe (changes the track; undoable) ====
+ * (ardour/mpe.h, MidiTrack::set_mpe; kept in one block so merges with other Hypnomix tool blocks stay easy) */
+
+static std::string
+hx_mpe_channel_mode_name (ARDOUR::ChannelMode m)
+{
+	switch (m) {
+	case ARDOUR::FilterChannels:
+		return "filter";
+	case ARDOUR::ForceChannel:
+		return "force";
+	default:
+		return "all";
+	}
+}
+
+static std::string
+hx_mpe_json (const std::shared_ptr<ARDOUR::MidiTrack>& mt)
+{
+	const ARDOUR::MPEConfig c = mt->mpe ();
+	std::ostringstream      ss;
+	ss << "{\"trackId\":\"" << json_escape (mt->id ().to_s ()) << "\",\"name\":\"" << json_escape (mt->name ()) << "\""
+	   << ",\"on\":" << (c.on () ? "true" : "false")
+	   << ",\"zone\":\"" << ARDOUR::MPEConfig::zone_name (c.zone) << "\"";
+	if (c.on ()) {
+		ss << ",\"members\":" << (int)c.members << ",\"memberBendRange\":" << (int)c.member_range
+		   << ",\"globalBendRange\":" << (int)c.global_range << ",\"globalChannel\":" << (int)c.global_channel () + 1
+		   << ",\"memberChannels\":[";
+		for (int i = 0; i < c.members; ++i) {
+			ss << (i ? "," : "") << (int)c.member_channel (i) + 1;
+		}
+		ss << "]";
+	} else {
+		ss << ",\"members\":null,\"memberBendRange\":null,\"globalBendRange\":null,\"globalChannel\":null,\"memberChannels\":[]";
+	}
+	ss << ",\"playbackChannelMode\":\"" << hx_mpe_channel_mode_name (mt->get_playback_channel_mode ()) << "\""
+	   << ",\"captureChannelMode\":\"" << hx_mpe_channel_mode_name (mt->get_capture_channel_mode ()) << "\""
+	   << ",\"recordedSetupFiltered\":" << (mt->playback_filter ().drop_mpe_setup () ? "true" : "false")
+	   << ",\"setupsSent\":" << mt->mpe_setups_sent ();
+
+	std::string  pname, ptype;
+	const int    sup = mt->mpe_instrument_support (pname, ptype);
+	if (pname.empty ()) {
+		ss << ",\"instrument\":null";
+	} else {
+		std::string hint;
+		if (sup == 1) {
+			hint = "The Audio Unit says it supports MPE. It may still need its own MPE switch turned on.";
+		} else if (sup == 0) {
+			hint = "The Audio Unit says it does not support MPE: per-note bend, pressure and slide may be ignored or applied to every note.";
+		} else if (ptype == "AU") {
+			hint = "The Audio Unit did not answer whether it supports MPE.";
+		} else {
+			hint = "Only an Audio Unit can be asked whether it supports MPE; check the instrument's own MPE setting.";
+		}
+		ss << ",\"instrument\":{\"name\":\"" << json_escape (pname) << "\",\"type\":\"" << json_escape (ptype) << "\""
+		   << ",\"supportsMpe\":" << (sup == 1 ? "true" : (sup == 0 ? "false" : "null"))
+		   << ",\"hint\":\"" << json_escape (hint) << "\"}";
+	}
+	ss << "}";
+	return ss.str ();
+}
+
+static std::shared_ptr<ARDOUR::MidiTrack>
+hx_mpe_track (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_arg_string (root, { "track_id" }).value_or ("");
+	if (rid.empty ()) {
+		err = "Missing track_id";
+		return std::shared_ptr<ARDOUR::MidiTrack> ();
+	}
+	std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (session, rid);
+	if (!r) {
+		err = "Track not found (track_id must be a route id from tracks_list)";
+		return std::shared_ptr<ARDOUR::MidiTrack> ();
+	}
+	std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+	if (!mt) {
+		err = "MPE is a MIDI track setting: this route is not a MIDI track";
+	}
+	return mt;
+}
+
+/* an optional whole number in [lo, hi]; false (and err) if present but not one */
+static bool
+hx_mpe_int_arg (const pt::ptree& root, const char* key, int lo, int hi, std::optional<int>& out, std::string& err)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { key }, v)) {
+		err = std::string (key) + " must be a number";
+		return false;
+	}
+	out = std::nullopt;
+	if (!v) {
+		return true;
+	}
+	if (*v != std::floor (*v) || *v < lo || *v > hi) {
+		err = string_compose ("%1 must be a whole number from %2 to %3", key, lo, hi);
+		return false;
+	}
+	out = (int)*v;
+	return true;
+}
+
+static bool
+hx_mpe_bool_arg (const pt::ptree& root, const char* key, bool dflt, bool& out, std::string& err)
+{
+	const pt::ptree* n = hx_arg_node (root, { key });
+	out                = dflt;
+	if (!n) {
+		return true;
+	}
+	if (!n->empty () || (n->data () != "true" && n->data () != "false")) {
+		err = std::string (key) + " must be true or false";
+		return false;
+	}
+	out = n->data () == "true";
+	return true;
+}
+
+static std::string
+hx_mpe_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiTrack> mt = hx_mpe_track (*sess, root, err);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const ARDOUR::MPEConfig c = mt->mpe ();
+		return hx_result (id, c.on () ? string_compose ("MPE is on (%1 zone, %2 members)", ARDOUR::MPEConfig::zone_name (c.zone), (int)c.members) : std::string ("MPE is off"), hx_mpe_json (mt));
+	});
+}
+
+static std::string
+hx_mpe_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "zone", "members", "member_bend_range", "global_bend_range", "clear_channel_filter", "resend" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::optional<std::string> zs = hx_arg_string (root, { "zone" });
+	ARDOUR::MPEConfig::Zone          zone;
+	if (!zs || !ARDOUR::MPEConfig::zone_from_name (*zs, zone)) {
+		return jsonrpc_error (id, -32602, "zone must be \"off\", \"lower\" or \"upper\"");
+	}
+	std::string        err;
+	std::optional<int> members, mrange, grange;
+	bool               clear = false, resend = false;
+	if (!hx_mpe_int_arg (root, "members", 1, 15, members, err) || !hx_mpe_int_arg (root, "member_bend_range", 0, 96, mrange, err) ||
+	    !hx_mpe_int_arg (root, "global_bend_range", 0, 96, grange, err) || !hx_mpe_bool_arg (root, "clear_channel_filter", false, clear, err) ||
+	    !hx_mpe_bool_arg (root, "resend", false, resend, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (zone == ARDOUR::MPEConfig::Off && (members || mrange || grange)) {
+		return jsonrpc_error (id, -32602, "members and the bend ranges go with zone lower or upper, not off");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, zone, members, mrange, grange, clear, resend] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiTrack> mt = hx_mpe_track (*sess, root, err);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const ARDOUR::MPEConfig before = mt->mpe ();
+		ARDOUR::MPEConfig       after  = before.on () ? before : ARDOUR::MPEConfig ();
+		after.zone                     = zone;
+		if (members) { after.members = (uint8_t)*members; }
+		if (mrange) { after.member_range = (uint8_t)*mrange; }
+		if (grange) { after.global_range = (uint8_t)*grange; }
+		if (!after.on ()) {
+			after = ARDOUR::MPEConfig ();
+		}
+
+		ARDOUR::MidiTrackMpeCommand::Modes modes;
+		modes.playback_mode      = mt->get_playback_channel_mode ();
+		modes.playback_mask      = mt->get_playback_channel_mask ();
+		modes.capture_mode       = mt->get_capture_channel_mode ();
+		modes.capture_mask       = mt->get_capture_channel_mask ();
+		const bool modes_cleared = after.on () && (modes.playback_mode != ARDOUR::AllChannels || modes.capture_mode != ARDOUR::AllChannels);
+
+		bool changed = false;
+		if (after != before) {
+			const std::string why = mt->set_mpe (after, clear);
+			if (!why.empty ()) {
+				return jsonrpc_error (id, -32602, "MPE not changed: " + why);
+			}
+			changed = true;
+			sess->begin_reversible_command ("set MPE");
+			sess->add_command (new ARDOUR::MidiTrackMpeCommand (mt, before, after, modes, modes_cleared));
+			sess->commit_reversible_command ();
+		} else if (resend) {
+			mt->mpe_send_setup ();
+		}
+
+		std::string st = hx_mpe_json (mt);
+		st.insert (st.size () - 1, std::string (",\"changed\":") + (changed ? "true" : "false") + ",\"channelModesCleared\":" + (changed && modes_cleared ? "true" : "false") +
+		                               ",\"setupQueued\":" + ((after.on () && (changed || resend)) ? "true" : "false") + ",\"undoable\":" + (changed ? "true" : "false"));
+		return hx_result (id, changed ? (after.on () ? "MPE set; the setup is sent to the instrument" : "MPE off") : (resend && after.on () ? "MPE unchanged; the setup is sent again" : "MPE unchanged"), st);
+	});
+}
+
+static bool
+dispatch_hx_mpe_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "track/get_mpe") {
+		response = hx_guarded (id, [&] () { return hx_mpe_get (session, loop, root, id); });
+	} else if (tool_name == "track/set_mpe") {
+		response = hx_guarded (id, [&] () { return hx_mpe_set (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MPE ---- */
+
 } // namespace
 
 MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug_level, PBD::EventLoop* event_loop)
@@ -10570,6 +10796,8 @@ handle_midi_region_add_tool (ARDOUR::Session& session, pt::ptree& root, const st
 		return jsonrpc_error (id, -32000, "Failed to create MIDI source");
 	}
 
+	midi_track->mpe_prepare_source (midi_src); /* Hypnomix MPE: Discrete bend, pressure, CC 74 on an MPE track */
+
 	ARDOUR::SourceList srcs;
 	srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
 	if (srcs.empty () || !srcs.front ()) {
@@ -12711,6 +12939,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hypnomix_cue_tool_response;
 		if (dispatch_hypnomix_cue_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_cue_tool_response)) {
 			return hypnomix_cue_tool_response;
+		}
+
+		std::string hx_mpe_tool_response; /* Hypnomix: track MPE mode */
+		if (dispatch_hx_mpe_tool_call (_session, _event_loop, tool_name, root, id, hx_mpe_tool_response)) {
+			return hx_mpe_tool_response;
 		}
 
 		std::string midi_region_tool_response;

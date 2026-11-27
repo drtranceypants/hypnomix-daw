@@ -1250,6 +1250,11 @@ DiskWriter::use_new_write_source (DataType dt, uint32_t n)
 			if (!_midi_write_source) {
 				throw failed_constructor();
 			}
+
+			/* HypnoMix MPE: an MPE track's takes play bend, pressure and CC 74 back as recorded */
+			if (MidiTrack* mt = dynamic_cast<MidiTrack*> (&_track)) {
+				mt->mpe_prepare_source (_midi_write_source);
+			}
 		}
 
 		catch (failed_constructor &err) {
