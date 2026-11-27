@@ -48,6 +48,10 @@ run mpe_state_tracker bash hypnomix/tests/mpe/state_tracker_check.sh "$SCR/mpe-s
 run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/mpe-same-time"
 # Track MPE mode (plan step B3): track_get_mpe / track_set_mpe, setup burst, Discrete takes, refusals
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
+# Automation over MCP (LIVE_GAPS #13): list/get/write/clear/set_state, S-curves, the 7 dB/s check, undo, playback, reopen
+run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
+# The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
+run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
