@@ -8909,16 +8909,37 @@ hx_auto_route_json (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::Route>& r)
 		ss << ",\"busOfGroup\":null";
 	}
 
-	/* every route that feeds this one directly (its output wired to our input, or an internal send to us) */
+	/* every route that feeds this one directly: its output wired to our input, an internal (aux) send to us, or an
+	 * external send (any processor with its own output ports) wired to our input. Every send counts, switched off
+	 * too: a switched-off send keeps its port connections, and switching it on would carry that track here. Only
+	 * our own input counts: a send wired to a plug-in's sidechain input feeds a key, not what this route carries
+	 * (so not Route::direct_feeds_according_to_reality, which counts sidechain inputs as inputs) */
 	ss << ",\"feeders\":[";
 	bool                                 first  = true;
 	std::shared_ptr<ARDOUR::RouteList const> routes = s.get_routes ();
+	std::shared_ptr<const ARDOUR::IO>    in     = r->input ();
 	for (auto const& o : *routes) {
 		if (o == r || o->is_monitor ()) {
 			continue;
 		}
-		const bool wired = o->output ()->connected_to (std::shared_ptr<const ARDOUR::IO> (r->input ()));
-		const bool send  = (bool)o->internal_send_for (r);
+		const bool wired = o->output ()->connected_to (in);
+		bool       send  = (bool)o->internal_send_for (r);
+		if (!wired && !send) {
+			std::shared_ptr<ARDOUR::IO> main_out = o->output ();
+			o->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+				if (send) {
+					return;
+				}
+				std::shared_ptr<ARDOUR::IOProcessor> iop = std::dynamic_pointer_cast<ARDOUR::IOProcessor> (wp.lock ());
+				if (!iop || std::dynamic_pointer_cast<ARDOUR::InternalSend> (iop)) {
+					return;
+				}
+				std::shared_ptr<ARDOUR::IO> out = iop->output ();
+				if (out && out != main_out && out->connected_to (in)) {
+					send = true;
+				}
+			});
+		}
 		if (!wired && !send) {
 			continue;
 		}

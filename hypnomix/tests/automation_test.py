@@ -19,6 +19,10 @@ bus fed by a send. Checks, each printed:
              of the track matches the written gain curve within 0.5 dB
   plugin     automation of the ACE Amplifier's gain parameter plays back (bounce), the fader left alone
   persist    save, stop, reopen: the points, states and the plug-in automation are still there
+  feeders    external sends: three tracks each key an ACE Compressor's sidechain on a bus that nothing else feeds
+             (not feeders); then, in the saved session, two of those sends are wired to the bus's own input (one
+             switched off): after reopening, those two tracks are feeders (via send), the one still keying the
+             sidechain is not
 Exit status: number of failed checks.
 """
 import argparse, json, math, os, shutil, signal, subprocess, sys, time, urllib.request
@@ -373,6 +377,68 @@ def main():
               and pts(m.call("automation_get", {"track_id": tid, "control": pc})) == snap_p, L2["controls"])
         kinds2 = {c["kind"] for c in L2["controls"]}
         check("persist: pan, mute and send automation kept", {"gain", "pan_azimuth", "mute", "send", "plugin"} <= kinds2, sorted(kinds2))
+
+        # ---------------------------------------------------------------- feeders: external sends
+        for n in ("Gtr", "Pad", "Keys"):
+            m.call("tracks_add", {"type": "audio", "name": n, "count": 1})
+        m.call("buses_add", {"type": "audio", "name": "SendBus", "count": 1})
+        tl = m.call("tracks_list", {"includeHidden": True}).get("tracks", [])
+        ids = {t["name"]: str(t["id"]) for t in tl}
+        sbus = ids["SendBus"]
+        avc = json.dumps(m.call("plugin_list_available"))
+        curi = "lv2:urn:ardour:a-comp#stereo" if "urn:ardour:a-comp#stereo" in avc else "lv2:urn:ardour:a-comp"
+        for n in ("Gtr", "Pad", "Keys"):
+            m.call("plugin_add_by_plugin_id", {"id": sbus, "pluginId": curi})
+            pix = max(p_["index"] for p_ in m.call("track_get_info", {"id": sbus}).get("plugins", []))
+            m.call("plugin_set_sidechain", {"track_id": sbus, "plugin_index": pix, "source_track_id": ids[n]})
+            if n == "Keys":
+                keys_pix = pix
+        LS = m.call("automation_list", {"track_id": sbus})
+        check("feeders: sends wired only to the bus's plug-in sidechain inputs are not feeders",
+              LS["isBus"] and LS["feeders"] == [], LS.get("feeders"))
+        m.call("session_save")
+        stop(eng)
+
+        # in the saved session: Gtr's and Pad's sends wired to the bus's input instead, Pad's switched off
+        import xml.etree.ElementTree as ET
+        sfile = sess / "Demo.ardour"
+        tree = ET.parse(sfile)
+        routes = {x.get("name"): x for x in tree.iter("Route")}
+        bus_in = [pt_.get("name") for io in routes["SendBus"].findall("IO") if io.get("direction") == "Input"
+                  for pt_ in io.findall("Port")]
+        rewired = []
+        for n, on in (("Gtr", "1"), ("Pad", "0")):
+            for pr in routes[n].findall("Processor"):
+                if pr.get("type") != "send":
+                    continue
+                pr.set("active", on)
+                pr.set("selfdestruct", "0")
+                for io in pr.findall("IO"):
+                    if io.get("direction") != "Output":
+                        continue
+                    for k, port in enumerate(io.findall("Port")):
+                        for c in list(port.findall("Connection")):
+                            port.remove(c)
+                        ET.SubElement(port, "Connection", {"other": bus_in[k % len(bus_in)]})
+                        rewired.append(n)
+        tree.write(sfile, encoding="UTF-8", xml_declaration=True)
+        check("feeders: Gtr's and Pad's sends rewired to the bus's input in the session file",
+              bool(bus_in) and {"Gtr", "Pad"} <= set(rewired), (bus_in, rewired))
+
+        eng = start(a.engine, [str(sess), "Demo"], a.port, log)
+        if not check("feeders: reopen READY", eng is not None):
+            return fail
+        sends = {n: m.call("track_get_info", {"id": ids[n]}).get("sends", []) for n in ("Gtr", "Pad")}
+        check("feeders: Gtr's send is on, Pad's is switched off",
+              [x["active"] for x in sends["Gtr"]] == [True] and [x["active"] for x in sends["Pad"]] == [False], sends)
+        LS = m.call("automation_list", {"track_id": sbus})
+        via = {f["name"]: f["via"] for f in LS["feeders"]}
+        check("feeders: external sends wired to the bus's input count (via send), a switched-off one too",
+              via.get("Gtr") == "send" and via.get("Pad") == "send", LS.get("feeders"))
+        ksc = m.call("plugin_get_sidechain", {"track_id": sbus, "plugin_index": keys_pix})["sidechains"][0]
+        check("feeders: Keys still keys the sidechain and is not a feeder",
+              [x_["trackId"] for x_ in ksc["sources"]] == [ids["Keys"]] and "Keys" not in via, (ksc.get("sources"), via))
+        check("feeders: nothing else feeds the bus", set(via) == {"Gtr", "Pad"}, via)
     except Exception as e:  # noqa: BLE001
         check("no exception", False, repr(e))
     finally:
