@@ -67,6 +67,14 @@ The server applies port changes immediately after committing the setting.
 - `transport/play`
 - `transport/stop`
 
+`transport/stop` answers once the transport has really stopped (the declick is done and the engine's
+non-realtime stop work has finished; up to 2 s, longer with stop-on-grid), with the real state; if it has not
+stopped by then it answers with an error (`-32000`). `transport/locate` answers once the playhead is at the
+target (up to 2 s; `landed: false` and the requested position if not). A locate sent while a stop is still
+declicking (from the editor, say) is no longer dropped: the engine defers it until the stop is done. `cue_launch`
+waits (up to 2 s) for a stop under way to finish before it launches, and if a stop that landed just after the
+launch shut the slot down again, it launches once more (proof: `hypnomix/tests/transport_stop_test.py`).
+
 ## Tracks and Buses
 - `tracks/list`
 - `tracks/add`
@@ -293,15 +301,16 @@ block in `mcp_http_server.cc` (`dispatch_hypnomix_cue_tool_call`). Test: `hypnom
 
 Notes: a track with a clip in any slot stops playing its Arrangement playlist, launched or not (Ardour's session
 option `triggerbox-overrides-disk-monitoring`, on by default), so loops go on their own track. Clearing the slot
-(`clear:true`) does not bring the Arrangement back until the session is reopened: Ardour does not recount the filled
-slots when a stopped clip is cleared. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
+(`clear:true`) brings the Arrangement back at once (the engine recounts the box's filled slots at its next cycle; before
+round 2's fix it came back only when the session was reopened). Like dragging a clip in or out, it is not an undo step. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
 runs. A launch while stopped starts the transport from where it is: bars are counted from the session's start, so the
 first clip starts at once only on a bar line. Slot settings reach the engine at its next cycle (the reply waits 60 ms).
 An empty plain playlist that no track plays is not saved (as in Ardour; an empty take is): switch to it before saving, or give it a region.
 `cue_set_clip` answers only when the clip is in the slot, and the MCP server handles one request at a time, so other
 calls wait meanwhile; a file no audio (or MIDI) reader opens is refused at once (`-32602`) instead of after the 60 s wait.
-`transport_stop` is a request: `cue_list` (and `transport_get_state`) can read `rolling` for about 0.1 s after it
-returns; a stopped transport is not restarted by `cue_stop` or a launch that was queued before the stop.
+`transport_stop` answers only once the transport has stopped, so a `cue_list` or `transport_get_state` right after
+reads it stopped, and a `cue_launch` right after starts the clip; a stopped transport is not restarted by `cue_stop` or
+a launch that was queued before the stop.
 
 ## Bulk MIDI JSON Notes
 

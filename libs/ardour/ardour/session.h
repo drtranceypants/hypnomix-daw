@@ -907,6 +907,11 @@ public:
 	bool transport_rolling() const;
 	bool transport_will_roll_forwards() const;
 	bool transport_locating() const;
+	/** Hypnomix: true while the butler still has transport work queued
+	 *  (the non-realtime half of a stop or locate). A control surface waits
+	 *  for this to clear before it reports a stop as done.
+	 */
+	bool transport_work_pending() const { return static_cast<bool>(_post_transport_work.load()); }
 
 	bool silent () { return _silent; }
 

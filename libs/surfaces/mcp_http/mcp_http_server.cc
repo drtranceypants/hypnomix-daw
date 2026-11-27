@@ -3156,6 +3156,42 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 	return call->result;
 }
 
+/* Hypnomix: the transport tools are requests to the process thread. A stop is
+ * done only when the state machine is Stopped and the butler has finished its
+ * non-realtime half (non_realtime_stop shuts every cue slot down, so a launch
+ * sent before that is lost). These waits poll from the MCP service thread; the
+ * stop itself runs in the process and butler threads, which never wait on this
+ * thread or on the UI event loop.
+ */
+static bool
+hx_transport_stop_settled (ARDOUR::Session& session)
+{
+	return session.transport_stopped () && !session.transport_locating () && !session.transport_work_pending ();
+}
+
+static bool
+hx_wait_transport (std::function<bool ()> done, int timeout_ms)
+{
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+	while (!done ()) {
+		if (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline) {
+			return done ();
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (5));
+	}
+	return true;
+}
+
+/* a stop that is still under way (declicking, or its butler work queued) */
+static bool
+hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
+{
+	if (!session.transport_stopped_or_stopping () || hx_transport_stop_settled (session)) {
+		return true;
+	}
+	return hx_wait_transport ([&session] () { return !session.transport_stopped_or_stopping () || hx_transport_stop_settled (session); }, timeout_ms);
+}
+
 static std::string
 hx_result (const std::string& id, const std::string& text, const std::string& structured)
 {
@@ -7228,6 +7264,12 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 	const float       v    = vel ? (float) *vel : 1.0f;
 	ARDOUR::Session*  sess = &session;
 	const std::string tid  = tr->id ().to_s ();
+	/* Hypnomix: a launch during a stop that is still under way (e.g. the editor's) is shut down again by the stop's
+	 * butler half (TriggerBox::non_realtime_transport_stop); launch once the stop is done. */
+	if (!hx_wait_pending_stop (session, 2000)) {
+		return jsonrpc_error (id, -32000, "The transport is still stopping after 2 s; launch again once it has stopped");
+	}
+	const bool        was_rolling = session.transport_state_rolling ();
 	std::string       done = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v, id] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
 		if (!t || !t->triggerbox ()) {
@@ -7245,6 +7287,25 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 		return done;
 	}
 	std::this_thread::sleep_for (std::chrono::milliseconds (60));
+	/* Hypnomix: a stop requested just before the launch (one the guard above could not see yet: still in the
+	 * session's event queue) shuts the slot down again when it lands. If the transport was rolling at the launch
+	 * and has stopped since, let the stop finish; if it took the clip with it (slot stopped, transport stopped),
+	 * launch once more. */
+	if (was_rolling && session.transport_stopped_or_stopping ()) {
+		hx_wait_pending_stop (session, 2000);
+		std::string again = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v] () -> std::string {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			ARDOUR::TriggerPtr             tg = (t && t->triggerbox ()) ? t->triggerbox ()->trigger (slot) : ARDOUR::TriggerPtr ();
+			if (tg && tg->playable () && tg->state () == ARDOUR::Trigger::Stopped && !sess->transport_state_rolling ()) {
+				tg->bang (v);
+				return "again";
+			}
+			return "ok";
+		});
+		if (again == "again") {
+			std::this_thread::sleep_for (std::chrono::milliseconds (60));
+		}
+	}
 	return hx_cue_slot_reply (session, loop, id, tid, slot, "Launched: it starts on the slot's quantization");
 }
 
@@ -8741,10 +8802,23 @@ handle_transport_locate_tool (ARDOUR::Session& session, const pt::ptree& root, c
 
 	session.request_locate (target_sample, false, ARDOUR::RollIfAppropriate);
 
+	/* Hypnomix: answer once the locate has landed (bounded), so a transport_get_state right after reads the new
+	 * position. A locate sent while a stop is still declicking is deferred by the engine and lands after it. */
+	bool landed = false;
+	if (!session.actively_recording ()) {
+		const samplecnt_t slack = std::max<samplecnt_t> (1, session.sample_rate () / 2);
+		landed = hx_wait_transport ([&session, target_sample, slack] () {
+			const samplepos_t now      = session.transport_sample ();
+			const bool        stopping = session.transport_stopped_or_stopping () && !session.transport_stopped ();
+			return !stopping && !session.transport_locating () && !session.transport_work_pending () && now >= target_sample && now - target_sample < slack;
+		}, 2000);
+	}
+
 	std::ostringstream structured;
 	structured << "{\"requestedSample\":" << target_sample
 	           << ",\"requestedBbt\":" << bbt_json_at_sample (target_sample)
-	           << ",\"transport\":" << transport_state_json_at_sample (session, target_sample)
+	           << ",\"landed\":" << (landed ? "true" : "false")
+	           << ",\"transport\":" << (landed ? transport_state_json (session) : transport_state_json_at_sample (session, target_sample))
 	           << "}";
 
 	return jsonrpc_result (
@@ -8973,10 +9047,17 @@ static std::string
 handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 {
 	session.request_stop ();
-	std::string structured = transport_state_json_override (session, session.transport_sample (), false, 0.0, "stopped");
+	/* Hypnomix: reply only once the transport has really stopped (declick done, butler work finished), so the
+	 * next call (a locate, a cue launch, a get_state) sees a stopped transport. Stop-on-grid waits for the bar. */
+	const int timeout_ms = ARDOUR::Config->get_stop_on_grid () ? 12000 : 2000;
+	if (!hx_wait_transport ([&session] () { return hx_transport_stop_settled (session); }, timeout_ms)) {
+		return jsonrpc_error (id, -32000, string_compose ("The transport did not stop within %1 s (now %2 at sample %3)", timeout_ms / 1000,
+		                                                  transport_state_string (session), session.transport_sample ()));
+	}
+	std::string structured = transport_state_json (session);
 	return jsonrpc_result (
 	    id,
-	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stop requested\"}],\"structuredContent\":") + structured + "}");
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stopped\"}],\"structuredContent\":") + structured + "}");
 }
 
 static bool

@@ -22,7 +22,10 @@ abset writes B versions). Then, on the Dummy backend at the session's 120 BPM in
    again; cue_stop now:true stops it at once. While an export runs, cue_launch is refused with -32003.
 5. ab_list shows the Vocals track's two playlists; ab_use_playlist switches to the B one (the Vocals meter goes
    quiet while playing) and back (signal again); another track's playlist is refused.
-6. session_save, stop the engine, reopen: cue_list gives the same two clips with their settings.
+6. A clip in the Drums track's slot 0 (not launched) silences the track's Arrangement: track_bounce of bars
+   21-22 is silent (Ardour's triggerbox-overrides-disk-monitoring); cue_set_clip clear:true brings the
+   Arrangement back at once, without reopening: the bounce matches the one before the clip sample for sample.
+7. session_save, stop the engine, reopen: cue_list gives the same two clips with their settings.
 Exit status = number of failed checks.
 """
 import argparse, json, os, re, shutil, signal, socket, subprocess, sys, time, urllib.request
@@ -372,7 +375,36 @@ try:
     other = must("ab_list", {"track_id": by["Drums"]})["tracks"][0]["activePlaylist"]["id"]
     refused("another track's playlist is refused", "ab_use_playlist", {"track_id": v, "playlist_id": other})
     refused("no playlist given is refused", "ab_use_playlist", {"track_id": v})
-    # 6. save, reopen
+
+    # 6. a clip on a track with regions silences its Arrangement; clearing the slot brings it back at once
+    d = by["Drums"]
+    os.makedirs(os.path.join(sess, "export"), exist_ok=True)
+
+    def bounce(tag):
+        out = os.path.join(sess, "export", f"drums-{tag}.wav")
+        b = must("track_bounce", {"track_id": d, "path": out, "start_samples": 20 * BAR, "end_samples": 22 * BAR,
+                                  "wait_ms": 120000}, 180)
+        if b.get("state") != "done" or not os.path.exists(out):
+            check(f"bounce {tag} finished", False, json.dumps(b)[:300])
+            return -200.0, None
+        y, _ = sf.read(out, dtype="float32")
+        pk = float(np.abs(y).max()) if y.size else 0.0
+        return (20 * np.log10(pk) if pk > 0 else -200.0), y
+
+    base_db, base = bounce("before")
+    check("Drums bounce (bars 21-22) has its Arrangement audio", base_db > -30, f"{base_db:.1f} dB")
+    must("cue_set_clip", {"track_id": d, "slot": 0, "file": paths[0], "show": False})
+    clip_db, _ = bounce("with-clip")
+    check("with a clip in slot 0 (not launched), the Drums bounce is silent (triggerbox-overrides-disk-monitoring)",
+          clip_db < -90, f"{clip_db:.1f} dB")
+    r = must("cue_set_clip", {"track_id": d, "slot": 0, "clear": True})
+    check("cue_set_clip clear: Drums slot 0 is empty", r["empty"])
+    back_db, back = bounce("cleared")
+    same = base is not None and back is not None and base.shape == back.shape and float(np.abs(base - back).max()) < 1e-4
+    check("after the clear, without reopening: the Drums bounce has the Arrangement audio again (sample for sample)",
+          back_db > -30 and same, f"{back_db:.1f} dB, same as before: {same}")
+
+    # 7. save, reopen
     must("session_save")
     stop()
     start()

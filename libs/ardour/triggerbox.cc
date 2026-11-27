@@ -733,6 +733,11 @@ Trigger::set_region (std::shared_ptr<Region> r, bool use_thread)
 		TriggerPtr cp (_box.currently_playing());
 		if (!cp || cp.get() != this) {
 			set_region_in_worker_thread (r);
+			/* Hypnomix: this clear bypasses maybe_swap_pending(), so
+			 * _active_slots would keep counting the slot and the track
+			 * would stay silent in the Arrangement until reload.
+			 */
+			_box.request_slot_recount ();
 		} else {
 			/* clear operation, no need to talk to the worker thread */
 			set_pending (Trigger::MagicClearPointerValue);
@@ -3729,6 +3734,7 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, _stop_all (false)
 	, _active_scene (-1)
 	, _active_slots (0)
+	, _recount_slots (false)
 	, _locate_armed (false)
 	, _cancel_locate_armed (false)
 	, _fast_forwarding (false)
@@ -5119,6 +5125,23 @@ TriggerBox::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 	/* XXX a test to check if we have no usable slots would be good
 	   here. if so, we can just return.
 	*/
+
+	/* Hypnomix: a stopped slot was cleared from the UI; bring the count
+	 * of playable slots (and so empty()) up to date. Idempotent.
+	 */
+	if (_recount_slots.exchange (false)) {
+		int32_t n = 0;
+		for (auto const & t : all_triggers) {
+			if (t->playable ()) {
+				++n;
+			}
+		}
+		const bool was_empty = (_active_slots == 0);
+		_active_slots = n;
+		if (was_empty != (n == 0)) {
+			EmptyStatusChanged (); /* EMIT SIGNAL */
+		}
+	}
 
 	/* STEP ONE: are we actually active? */
 

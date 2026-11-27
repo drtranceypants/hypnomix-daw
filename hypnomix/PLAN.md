@@ -158,14 +158,26 @@ the same updater and the same virus-scanned release process. The full download c
   Changed" (or refuses the session: "sample rate does not match"), as Ardour does. Seen in about 1 run in 3 when
   a 48 kHz client had just used the device.
 - Round 2 (branch `round2`), known issues:
-  - Not fixed: `transport_stop` only requests the stop; `transport_get_state` / `cue_list` can still read
-    `rolling` for about 0.1 s after it returns (documented in the mcp_http README; no restart happens).
+  - Fixed (2026-11-26): `transport_stop` only requested the stop, and a locate or `cue_launch` sent right after
+    it was lost. The locate: Ardour's TransportFSM treated a Locate in `DeclickToStop` as a bad transition and
+    dropped it; it is now deferred and runs once the stop is done (the editor benefits too). The launch: the
+    stop's butler half (`TriggerBox::non_realtime_transport_stop`) shut the queued slot down again.
+    `transport_stop` now answers once the transport has stopped and the butler work is done (up to 2 s, else an
+    error), `transport_locate_*` once the playhead is there (up to 2 s), and `cue_launch` waits for a stop under
+    way and launches once more if a stop landing just after it took the clip. Checked also with the stop wait
+    switched off (as a stop from the editor would be): 50/50 locates and launches kept; with the old FSM rule
+    50/50 locates were lost. `hypnomix/tests/transport_stop_test.py`: 50x play, stop, locate and 50x play, stop, launch.
+  - Fixed (2026-11-26): `cue_set_clip {clear:true}` on a stopped clip left the track's Arrangement silent until
+    the session was reopened (the clear went round `TriggerBox::maybe_swap_pending`, so `_active_slots` kept
+    counting the slot). The box now recounts its playable slots at its next cycle and emits
+    `EmptyStatusChanged`; `cues_test.py` proves it with Drums bounces (sound, silent with a clip, sound again
+    after the clear, sample for sample). Slot changes are not undo steps (as in Ardour).
   - By design for now: the MCP server answers one request at a time, so `cue_set_clip` (which waits until the clip
     is in the slot, up to 60 s) holds other calls meanwhile; files no reader opens are refused at once.
   - Takes: an empty take is saved only while its track still plays one of its own playlists; a track playing
     another track's playlist loses its empty takes on save.
   - Groups and sidechains are not in Ardour's undo history (routing never is): the opposite call undoes them.
-  - The test ports are fixed (4921-4941 in `run_all.sh`; meters moved to 4935 in the merge, it shared 4931 with
+  - The test ports are fixed (4921-4943 in `run_all.sh`; meters moved to 4935 in the merge, it shared 4931 with
     takes), so two `run_all.sh` runs at once on one machine clash (EADDRINUSE). Run one at a time.
   - Not checked on round2: CoreAudio (`test-sessions/audio/ca_test.py`), the packaged engine kit
     (`engine_kit` skipped), `lua_meters` (skipped without an Ardour Lua interpreter), and the GUI.

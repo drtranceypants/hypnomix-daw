@@ -176,7 +176,7 @@ R"mcp(
     {
       "name": "transport_locate_sample",
       "title": "Transport Locate By Sample",
-      "description": "Move playhead to an absolute sample position.",
+      "description": "Move playhead to an absolute sample position. Answers once the playhead is there (up to 2 s; landed:false if not).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -214,7 +214,7 @@ R"mcp(
     {
       "name": "transport_locate_bbt",
       "title": "Transport Locate By Bar Beat",
-      "description": "Move playhead to an absolute musical location using {bar, beat}. beat may be fractional.",
+      "description": "Move playhead to an absolute musical location using {bar, beat}. beat may be fractional. Answers once the playhead is there (up to 2 s; landed:false if not).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -481,7 +481,7 @@ R"mcp(
     {
       "name": "transport_stop",
       "title": "Transport Stop",
-      "description": "Stop transport playback.",
+      "description": "Stop transport playback. Answers once the transport has really stopped (up to 2 s; an error if it has not), with the stopped state, so the next call (locate, cue_launch, get_state) sees it stopped.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -5152,7 +5152,7 @@ R"mcp(
     {
       "name": "cue_set_clip",
       "title": "Set Cue Slot Clip",
-      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot). A track with a clip in any slot stops playing its Arrangement regions (Ardour's triggerbox-overrides-disk-monitoring), and clearing the slot brings them back only after the session is reopened: put clips on a track of their own.",
+      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot). A track with a clip in any slot stops playing its Arrangement regions (Ardour's triggerbox-overrides-disk-monitoring), and clearing the slot (clear:true) brings them back at once: put clips on a track of their own.",
       "inputSchema": {
         "type": "object",
         "properties": {
