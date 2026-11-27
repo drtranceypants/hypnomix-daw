@@ -90,7 +90,16 @@ typedef enum {
 	AEQ_ENABLE,
 	AEQ_INPUT,
 	AEQ_OUTPUT,
+	/* Hypnomix: high-pass and low-pass bands, appended so older sessions keep their port indices */
+	AEQ_HPON,
+	AEQ_HPFREQ,
+	AEQ_HPSLOPE,
+	AEQ_LPON,
+	AEQ_LPFREQ,
+	AEQ_LPSLOPE,
 } PortIndex;
+
+#define CUT_SECTIONS 4   /* 48 dB/oct = 8th order = four 2nd-order sections */
 
 static inline double
 to_dB(double g) {
@@ -126,6 +135,21 @@ static void linear_svf_protect(struct linear_svf *self)
 	}
 }
 
+/* A high-pass or low-pass band: a Butterworth cascade of 2nd-order SVF sections (12, 24 or 48 dB/oct),
+ * -3 dB at the set frequency for every slope. Switching it on or off, or changing its slope, crossfades
+ * with its own input (a slope change fades the band out, switches, and fades it back in), so nothing clicks.
+ * While it is off and faded out it is not run at all: the output is then what ACE EQ made before. */
+struct cut_band {
+	float* on;
+	float* freq;
+	float* slope;
+	bool   highpass;
+	int    order;          /* 2, 4 or 8 in use */
+	float  v_f0;           /* smoothed frequency */
+	float  v_mix;          /* 0 = bypassed (dry), 1 = filtered */
+	struct linear_svf sec[CUT_SECTIONS];
+};
+
 typedef struct {
 	float* f0[BANDS];
 	float* g[BANDS];
@@ -147,6 +171,9 @@ typedef struct {
 	float v_master;
 
 	bool need_expose;
+
+	struct cut_band cut[2];   /* 0: high-pass, 1: low-pass */
+	bool cut_initialized;
 
 #ifdef LV2_EXTENDED
 	LV2_Inline_Display_Image_Surface surf;
@@ -176,6 +203,14 @@ instantiate(const LV2_Descriptor* descriptor,
 
 	for (int i = 0; i < BANDS; i++)
 		linear_svf_reset(&aeq->v_filter[i]);
+
+	aeq->cut[0].highpass = true;
+	aeq->cut[1].highpass = false;
+	for (int c = 0; c < 2; ++c) {
+		aeq->cut[c].order = 2;
+		for (int j = 0; j < CUT_SECTIONS; ++j)
+			linear_svf_reset (&aeq->cut[c].sec[j]);
+	}
 
 	aeq->need_expose = true;
 #ifdef LV2_EXTENDED
@@ -271,6 +306,24 @@ connect_port(LV2_Handle instance,
 	case AEQ_OUTPUT:
 		aeq->output = (float*)data;
 		break;
+	case AEQ_HPON:
+		aeq->cut[0].on = (float*)data;
+		break;
+	case AEQ_HPFREQ:
+		aeq->cut[0].freq = (float*)data;
+		break;
+	case AEQ_HPSLOPE:
+		aeq->cut[0].slope = (float*)data;
+		break;
+	case AEQ_LPON:
+		aeq->cut[1].on = (float*)data;
+		break;
+	case AEQ_LPFREQ:
+		aeq->cut[1].freq = (float*)data;
+		break;
+	case AEQ_LPSLOPE:
+		aeq->cut[1].slope = (float*)data;
+		break;
 	}
 }
 
@@ -282,6 +335,11 @@ activate(LV2_Handle instance)
 
 	for (i = 0; i < BANDS; i++)
 		linear_svf_reset(&aeq->v_filter[i]);
+
+	for (int c = 0; c < 2; ++c) {
+		for (int j = 0; j < CUT_SECTIONS; ++j)
+			linear_svf_reset (&aeq->cut[c].sec[j]);
+	}
 }
 
 // SVF filters
@@ -364,6 +422,107 @@ static float run_linear_svf(struct linear_svf *self, float in)
 	return (float)out;
 }
 
+/* Butterworth Q of section j (0-based) of an order-n cascade: 1 / (2 cos((2j + 1) pi / (2n))) */
+static double butterworth_q (int order, int j)
+{
+	return 1.0 / (2.0 * cos ((2.0 * j + 1.0) * M_PI / (2.0 * order)));
+}
+
+static int slope_order (float slope_db)
+{
+	if (slope_db < 18.f) return 2;   /* 12 dB/oct */
+	if (slope_db < 36.f) return 4;   /* 24 dB/oct */
+	return 8;                        /* 48 dB/oct */
+}
+
+static float cut_freq_limit (const Aeq* aeq, float f)
+{
+	const float hi = 0.45f * aeq->srate;
+	if (!(f >= 10.f)) return 10.f;
+	return f > hi ? hi : f;
+}
+
+static void cut_set_params (Aeq* aeq, struct cut_band* cb)
+{
+	const double g = tan (M_PI * ((double)cb->v_f0 / (double)aeq->srate));
+	for (int j = 0; j < cb->order / 2; ++j) {
+		struct linear_svf* f = &cb->sec[j];
+		f->g = g;
+		f->k = 1.0 / butterworth_q (cb->order, j);
+		f->a[0] = 1.0 / (1.0 + f->g * (f->g + f->k));
+		f->a[1] = f->g * f->a[0];
+		f->a[2] = f->g * f->a[1];
+		if (cb->highpass) {
+			f->m[0] = 1.0;
+			f->m[1] = -f->k;
+			f->m[2] = -1.0;
+		} else {
+			f->m[0] = 0.0;
+			f->m[1] = 0.0;
+			f->m[2] = 1.0;
+		}
+	}
+}
+
+static void cut_reset (struct cut_band* cb)
+{
+	for (int j = 0; j < CUT_SECTIONS; ++j)
+		linear_svf_reset (&cb->sec[j]);
+}
+
+/* Per 64-sample step: move frequency and mix toward their targets. Returns true when anything moved. */
+static bool cut_update (Aeq* aeq, struct cut_band* cb, float tau, bool init)
+{
+	if (!cb->on || !cb->freq || !cb->slope) {
+		return false;
+	}
+	const bool  want_on = *cb->on > 0 && *aeq->enable > 0;
+	const int   want_order = slope_order (*cb->slope);
+	const float f_target = cut_freq_limit (aeq, *cb->freq);
+	bool changed = false;
+
+	if (init) {
+		cb->v_f0 = f_target;
+		cb->order = want_order;
+		cb->v_mix = want_on ? 1.f : 0.f;
+		cut_set_params (aeq, cb);
+		return true;
+	}
+
+	/* a slope change fades the band out first, then switches the cascade */
+	const float mix_target = (want_on && want_order == cb->order) ? 1.f : 0.f;
+	if (cb->v_mix != mix_target) {
+		const float nm = cb->v_mix + tau * (mix_target - cb->v_mix);
+		cb->v_mix = fabsf (nm - mix_target) < 0.002f ? mix_target : nm;
+		changed = true;
+	}
+	if (cb->v_mix == 0.f && cb->order != want_order) {
+		cb->order = want_order;
+		cut_reset (cb);
+		cut_set_params (aeq, cb);
+		changed = true;
+	}
+	if (!is_eq (cb->v_f0, f_target, 0.01f * (f_target > 10.f ? f_target / 10.f : 1.f))) {
+		/* glide in the log domain, so a sweep from 20 Hz to 20 kHz moves evenly */
+		cb->v_f0 = expf (logf (cb->v_f0) + tau * (logf (f_target) - logf (cb->v_f0)));
+		cut_set_params (aeq, cb);
+		changed = true;
+	} else if (cb->v_f0 != f_target) {
+		cb->v_f0 = f_target;
+		cut_set_params (aeq, cb);
+	}
+	return changed;
+}
+
+static inline float run_cut (struct cut_band* cb, float in)
+{
+	float out = in;
+	for (int j = 0; j < cb->order / 2; ++j) {
+		out = run_linear_svf (&cb->sec[j], out);
+	}
+	return out;
+}
+
 static void set_params(LV2_Handle instance, int band) {
 	Aeq* aeq = (Aeq*)instance;
 
@@ -395,6 +554,12 @@ run(LV2_Handle instance, uint32_t n_samples)
 	uint32_t offset = 0;
 
 	const float target_gain = *aeq->enable <= 0 ? 0 : *aeq->master; // dB
+
+	if (!aeq->cut_initialized) {
+		cut_update (aeq, &aeq->cut[0], tau, true);
+		cut_update (aeq, &aeq->cut[1], tau, true);
+		aeq->cut_initialized = true;
+	}
 
 	while (n_samples > 0) {
 		uint32_t block = n_samples;
@@ -440,22 +605,68 @@ run(LV2_Handle instance, uint32_t n_samples)
 			}
 		}
 
+		/* high-pass / low-pass: the mix ramps linearly inside each step from where the last one ended */
+		float cut_mix0[2];
+		bool  cut_run[2];
+		for (int c = 0; c < 2; ++c) {
+			cut_mix0[c] = aeq->cut[c].v_mix;
+			if (cut_update (aeq, &aeq->cut[c], tau, false)) {
+				any_changed = true;
+			}
+		}
+
 		if (any_changed) {
 			aeq->need_expose = true;
 			block = MIN (64, n_samples);
 		}
 
-		for (uint32_t i = 0; i < block; ++i) {
-			float in0, out;
-			in0 = input[i + offset];
-			out = in0;
-			for (uint32_t j = 0; j < BANDS; j++) {
-				out = run_linear_svf(&aeq->v_filter[j], out);
+		for (int c = 0; c < 2; ++c) {
+			cut_run[c] = cut_mix0[c] > 0.f || aeq->cut[c].v_mix > 0.f;
+			if (!cut_run[c]) {
+				cut_reset (&aeq->cut[c]);
 			}
-			output[i + offset] = out * from_dB(aeq->v_master);
+		}
+
+		if (!cut_run[0] && !cut_run[1]) {
+			/* both off: exactly the ACE EQ of before */
+			for (uint32_t i = 0; i < block; ++i) {
+				float in0, out;
+				in0 = input[i + offset];
+				out = in0;
+				for (uint32_t j = 0; j < BANDS; j++) {
+					out = run_linear_svf(&aeq->v_filter[j], out);
+				}
+				output[i + offset] = out * from_dB(aeq->v_master);
+			}
+		} else {
+			float dmix[2];
+			for (int c = 0; c < 2; ++c) {
+				dmix[c] = (aeq->cut[c].v_mix - cut_mix0[c]) / (float)block;
+			}
+			for (uint32_t i = 0; i < block; ++i) {
+				float out = input[i + offset];
+				for (uint32_t j = 0; j < BANDS; j++) {
+					out = run_linear_svf(&aeq->v_filter[j], out);
+				}
+				for (int c = 0; c < 2; ++c) {
+					if (!cut_run[c]) {
+						continue;
+					}
+					const float m = cut_mix0[c] + dmix[c] * (float)(i + 1);
+					const float y = run_cut (&aeq->cut[c], out);
+					out = (m >= 1.f) ? y : out + m * (y - out);
+				}
+				output[i + offset] = out * from_dB(aeq->v_master);
+			}
 		}
 		n_samples -= block;
 		offset += block;
+	}
+
+	for (int c = 0; c < 2; ++c) {
+		for (int j = 0; j < CUT_SECTIONS; ++j) {
+			linear_svf_protect (&aeq->cut[c].sec[j]);
+		}
 	}
 
 	for (uint32_t j = 0; j < BANDS; j++) {
@@ -529,6 +740,26 @@ calc_highshelf(Aeq* self, double omega) {
 	return cabs(H);
 }
 
+/* magnitude of a high/low-pass band at omega: the SVF is the bilinear transform of
+ * s^2/(s^2 + k s + 1) (HP) or 1/(s^2 + k s + 1) (LP), so evaluate the analog prototype at the warped frequency */
+static double
+calc_cut (Aeq* self, int c, double omega) {
+	struct cut_band* cb = &self->cut[c];
+	if (cb->v_mix <= 0.f) {
+		return 1.0;
+	}
+	const double w = tan (0.5 * omega) / cb->sec[0].g;
+	double mag = 1.0;
+	for (int j = 0; j < cb->order / 2; ++j) {
+		const double k = cb->sec[j].k;
+		const double re = 1.0 - w * w;
+		const double im = k * w;
+		const double den = sqrt (re * re + im * im);
+		mag *= cb->highpass ? (w * w) / den : 1.0 / den;
+	}
+	return mag;
+}
+
 static float
 eq_curve (Aeq* self, float f) {
 	double response = 1.0;
@@ -546,6 +777,10 @@ eq_curve (Aeq* self, float f) {
 
 	// highshelf:
 	response *= calc_highshelf(self, omega);
+
+	// high-pass and low-pass bands
+	response *= calc_cut(self, 0, omega);
+	response *= calc_cut(self, 1, omega);
 
 	return (float)response;
 }
@@ -606,7 +841,8 @@ render_inline (LV2_Handle instance, uint32_t w, uint32_t max_h)
 	for (uint32_t x = 0; x < w; ++x) {
 		// plot 20..20kHz +-20dB
 		const float x_hz = 20.f * powf (1000.f, (float)x / (float)w);
-		const float y_db = to_dB(eq_curve(self, x_hz)) + self->v_master;
+		float y_db = to_dB(eq_curve(self, x_hz)) + self->v_master;
+		if (!(y_db > -60.f)) y_db = -60.f;
 		const float y = (float)h * (-y_db / 40.0 + 0.5);
 		cairo_line_to (cr, x, y);
 	}
