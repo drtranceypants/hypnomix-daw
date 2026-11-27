@@ -59,7 +59,7 @@ for f in os.listdir(sess):
 af = os.path.join(sess, "interchange", name, "audiofiles")
 L, SR = sf.read(os.path.join(af, "Drums%L.wav"), dtype="float32")
 R, _ = sf.read(os.path.join(af, "Drums%R.wav"), dtype="float32")
-BAR = 4 * 60 * SR // 120                       # Demo: 120 BPM, 4/4
+BAR = 4 * 60 * SR // 120                       # the session: 120 BPM, 4/4
 loop = os.path.join(sess, "loop-in.wav")
 sf.write(loop, np.stack([L[20 * BAR:22 * BAR], R[20 * BAR:22 * BAR]], 1), SR, subtype="PCM_24")
 

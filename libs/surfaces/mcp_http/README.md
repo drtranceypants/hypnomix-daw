@@ -384,6 +384,67 @@ The setup goes to the track's first MIDI buffer before its plug-ins, so with no 
 output. The track's own recording never captures it (the disk writer skips immediate events). Undo does not turn
 Discrete sources back to Linear.
 
+## Hypnomix automation
+
+LIVE_GAPS.md #13. Own block in `mcp_http_server.cc` (`dispatch_hx_auto_tool_call`). Test:
+`hypnomix/tests/automation_test.py`.
+
+A control is named by a string `automation_list` gives: `gain` (the fader; `fader` works too), `trim`, `pan_azimuth`
+(`pan`), `pan_width` (`width`, stereo panners only), `mute`, `send:<processorId>` (each send's level) and
+`plugin:<processorId>:<parameterIndex>` (each plug-in input parameter; the index is the one `plugin_get_description`
+and `plugin_set_parameter` use). Values are in the control's natural unit: dB for the fader, trim and sends (null is
+silence), -1 (left) .. 1 (right) for pan, -1 .. 1 for width (1 = full stereo), 0 or 1 for mute, and the plug-in's own
+value for a plug-in parameter. Times are seconds from the session start.
+
+| tool | what it does | undo |
+|---|---|---|
+| `automation_list {track_id, only_automated?}` | every automatable control with `state` (`manual`, `play`, `write`, `touch`, `latch`), `points`, `interpolation` (`fader` = along the fader's travel, as the engine plays gain and sends; `logarithmic` for trim; `linear`, `discrete`), `min`/`max`/`normal`/`current`; for sends the target, for plug-ins `processorId`, `pluginIndex`, `parameterIndex`, `controlId`, `parameterName`. Also `isBus`, `memberOf` (the route group it is in), `busOfGroup` (when it is a group's bus: the group and its member tracks) and `feeders` (the routes that feed it directly: `via: "output"` when a route's output is wired to its input, `via: "send"` for an aux send to it or an external send wired to its input; every send counts, pre- or post-fader, switched off too; a send wired only to a plug-in's sidechain input is a key, not a feeder) | read only |
+| `automation_get {track_id, control, start?, end?}` | the points (`pointList` of `{time, value}`), state, interpolation, and `steepest` (the steepest move as it plays) | read only |
+| `automation_write {track_id, control, points, mode?, curve?, state?, start?, end?, guard?, force?}` | `mode` `replace-range` (default: the points from `start` to `end`, default the first to the last given point, are replaced; with `guard` (default true) the old line's value is kept as a point at both edges, so what lies outside plays as before) or `replace-all`. `curve` `s_curve` puts points between each pair so every move is a cosine S (one per 50 ms, 8 to 64 a move), `linear` (default) leaves the engine's interpolation between the given points. `state` (default `play`, or `keep`) is set in the same step | yes: one undo step (a `MementoCommand` on the AutomationList, as the editor uses) holding the points and the state |
+| `automation_clear {track_id, control, start?, end?}` | removes all points, or those from `start` to `end`; the state stays | yes: one undo step |
+| `automation_set_state {track_id, control, state}` | sets the state; `previous` in the reply | no (as in the editor): set it back with the same tool |
+
+The slope check: on the fader, trim and sends a write is refused when any segment it touches moves faster than
+7 dB/s as it plays (each segment sampled 32 times along the list's own interpolation; silence counts as -90 dB;
+two values at one time, or a discrete list, is a jump and always too steep). The error names the segment (times and
+values), its rate and the shortest time that move needs. `force: true` writes it anyway and the reply says
+`forced`. Every write reports `steepest`. A cosine S peaks at pi/2 times its average slope, so 20 dB as an S needs at
+least 4.5 s. Plug-in parameters, pan and mute have no limit. The engine does not know what a track holds: rules like
+"no gain automation on a bus that holds non-vocal tracks" belong to the caller, which can read `isBus`,
+`busOfGroup.members` and `feeders` from `automation_list`.
+
+## Hypnomix tempo map
+
+LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_call`). Test:
+`hypnomix/tests/tempo_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `tempo_get_map {}` | `tempos`: every tempo point with `time` (s), `sample`, `bbt {bar, beat, ticks}`, `quarters`, `bpm`, `bpmEnd` (what a ramp reaches at the next point; = `bpm` when constant), `ramped`, `noteType`, `quarterBpm`, `continuing`, `bbtMarker`; `meters` (`divisionsPerBar`, `noteValue`); `bbtMarkers` (`name`, `bpm`) | read only |
+| `tempo_set_points {points, mode?, start?, end?, start_bar?, end_bar?}` | each point `{bar, beat?}` or `{time}` (seconds, read on the map as it was before the call and moved to the nearest beat), `bpm` (20-400, counting `note_type` notes, default 4 = quarters), optional `bpm_end` (a ramp, linear in tempo over the beats up to the next tempo point; the last point cannot ramp). `replace-range` (default) removes the tempo points from `start`..`end` (seconds) or `start_bar`..`end_bar` (default the first to the last given point) and adds the given ones; `replace-all` removes every tempo point and needs one at bar 1. BBT markers stay | yes: one undo step (`TempoMap::write_copy` / `update` or `abort_update`, and a `Temporal::TempoCommand` with the map before and after, as the editor does) |
+| `tempo_set_meter {bar, divisions_per_bar, note_value?}` or `{bar, remove: true}` | a meter from a bar line, or removes a meter change (not the first) | yes: one undo step |
+
+Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
+follow the map is LIVE_GAPS #2.
+
+## Hypnomix devices: EQ cuts, glue controls, saturator
+
+No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,
+`plugin_get_description` and `plugin_set_parameter_by_index_value` (the `index` from the description), and
+`plugin_set_enabled` switches one on or off. See `hypnomix/DEVICES.md`.
+
+- **ACE EQ** (`lv2:urn:ardour:a-eq`): new controls `High Pass`, `High Pass Frequency`, `High Pass Slope`
+  (12, 24 or 48 dB/oct), `Low Pass`, `Low Pass Frequency`, `Low Pass Slope`; both bands start off.
+- **ACE Compressor** (`lv2:urn:ardour:a-comp`, `lv2:urn:ardour:a-comp#stereo`): `Range` (dB; 60 = off),
+  `Auto Release` (0/1), `Mix` (%, 100 = fully compressed). The sidechain controls are unchanged.
+- **Hypnomix Saturator** (`lv2:urn:hypnomix:saturator`): `Drive` (dB), `Curve` (0 Soft Sine, 1 Analog Clip,
+  2 Hard Clip), `Output` (dB), `Mix` (%), `Enable`; the output `Signal Latency` reads 48 (samples).
+
+The new EQ and compressor controls come after the original ones, so the original controls keep their parameter
+indices and sessions saved before load with the new controls at defaults that sound exactly as before.
+`hypnomix/tools/hypnomix_devices_mcp.py build` builds the mastering chain with them (Glue: Range 3 dB, Auto
+Release; Warmth: the saturator, switched off).
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
@@ -430,6 +491,9 @@ Use these with your MCP-capable assistant to get started quickly.
 - "List available EQ plugins and add one to Rose."
 - "Disable the compressor plugin on Rose."
 - "Move EQ to post-fader on Rose."
+- "Add a 24 dB/oct low cut at 30 Hz with ACE EQ on Bass."
+- "Set the glue compressor's Range to 3 dB and switch Auto Release on."
+- "Put Hypnomix Saturator on the master, Soft Sine, 3 dB of drive, 50 % mix."
 - "Set send level from Frank to Vocal verb to -12 dB."
 
 ## Marker and Arrangement Tasks

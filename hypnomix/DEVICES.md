@@ -6,11 +6,14 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 |---|---|---|---|
 | HypnomixProbe (`hypnomix/app/probe.py`) | `jsfx/hypnomix_probe.jsfx` | **Hypnomix Probe**, Lua DSP `share/scripts/hypnomix_probe.lua` | done, tested |
 | HypnomixMain: song card + meter | `jsfx/hypnomix_main.jsfx` | **Hypnomix Main**, Lua DSP `share/scripts/hypnomix_main.lua` | done, tested |
-| HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script is not run against a live session yet |
+| HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script's `build` is run against the engine by `devices3_engine_test.py` |
 | HypnomixMain: Match target | `masterchain.lua` Match | Lua action **Hypnomix: Match target (one round)** (`hypnomix_match_target.lua`), or `hypnomix_devices_mcp.py match` (automatic rounds) | Lua action done, tested; the MCP script not run live |
 | Utility "Bass Mono" stage | JS M/S + ReaEQ | **Hypnomix Utility** LV2 (`libs/plugins/hx-utility.lv2`), else Lua `hypnomix_bass_mono.lua` | done, tested offline |
 | Live's Utility (gain, width, mono, bass mono, polarity, DC, balance, mute) | JS: Stereo Field Manipulator etc. | **Hypnomix Utility** LV2 `urn:hypnomix:utility` | done, tested offline |
 | Live's Limiter (true peak) | ReaLimit (sample peak) | **Hypnomix Limiter** LV2 `urn:hypnomix:limiter` (`libs/plugins/hx-limiter.lv2`) | done, tested offline |
+| Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
+| Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
+| Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -55,12 +58,66 @@ limiter character at build time:
 |---|---|---|
 | Low cut 25 Hz | EQ Eight band 1 | ACE High/Low Pass Filter (12 dB/oct) |
 | Tone | EQ Eight (shelves 90 Hz / 10 kHz, bells 300 Hz / 3 kHz) | ACE EQ, the same, bands 3 and 4 off |
-| Glue | Glue Compressor 2:1, 30 ms, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), 150 ms, -12 dB, knee 2; **no Range** |
+| Glue | Glue Compressor 2:1, 30 ms, release Auto, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), Auto Release, -12 dB, knee 2, Range 3 dB, Mix 100 % (an older ACE Compressor without them: release 150 ms, no Range; the action notes it) |
 | Tame | Multiband Dynamics (off) | **left out**: Ardour ships no multiband |
-| Warmth | Saturator (off) | **left out**: Ardour ships no saturator |
+| Warmth | Saturator, Soft Sine (off) | **Hypnomix Saturator**: Soft Sine, Drive 0 dB, Mix 100 %, added switched off (left out when a build lacks it) |
 | Width | Utility bass mono 120 Hz | Hypnomix Utility (bass mono 120 Hz, width 100 %); else Hypnomix Bass Mono (Lua) |
 | Drive | (Limiter's gain) | ACE Amplifier: what Match target turns |
 | Limiter | Limiter, true-peak ceiling | **Hypnomix Limiter**: ceiling = the card's Ceiling dBTP, release from the character, look-ahead 1.5 ms, True Peak on. Fallbacks when a build lacks it: x42-limiter (dpl) when installed (untested), else ACE Compressor 20:1 (not a brickwall) |
+
+The low cut stays the separate ACE High/Low Pass Filter (so older builds build the same chain); ACE EQ's own High
+Pass band now does the same job when one device per stage is wanted, as EQ Eight's band 1 does in Live.
+
+## ACE EQ cuts, ACE Compressor Range / Auto Release / Mix, Hypnomix Saturator
+
+**Old sessions sound the same.** The new controls of ACE EQ and ACE Compressor are appended after every original
+port (ACE EQ 26-31; ACE Compressor 14-16 mono, 16-18 stereo), so every original port keeps its index, its
+parameter number (`set_processor_param` counts control ports in index order) and its saved value; a session saved
+before has no values for the new ones and gets their defaults, which run the original code path. The offline test
+compares the output with the plug-in as it was before (commit c05b888357), bit for bit, for several settings while
+gains, threshold, makeup and Enable move, mono and stereo, sidechain on and off. Same URIs, minor version 3.
+
+**ACE EQ** (`urn:ardour:a-eq`): High Pass and Low Pass (off), High Pass Frequency (10 Hz-20 kHz, default 30), Low
+Pass Frequency (default 18 kHz), High Pass Slope and Low Pass Slope (12, 24 or 48 dB/oct, default 12). Butterworth
+cascades of the EQ's own trapezoidal SVF (2, 4 or 8 poles; Q from the Butterworth angles), -3 dB at the set
+frequency for every slope, after the shelves and bells, before Master Gain. Switching a band on or off crossfades
+over the EQ's usual 25 Hz glide; a slope change fades the band out, switches, and fades it back in; the frequency
+glides in the log domain; a band that is off and faded out is not run. Enable off fades both out with the rest.
+The inline display draws both bands.
+
+**ACE Compressor** (`urn:ardour:a-comp`, `urn:ardour:a-comp#stereo`): Range (0-60 dB; 60 is "Off"): the most gain
+reduction applied, a cap on the gain computer's target before attack/release, so the reduction never passes it
+and the inline curve flattens there. Auto Release (off): program-dependent release, the classic two-envelope design:
+a fast envelope (the Attack setting, 50 ms release) and a slow one (350 ms attack, 1 s release), the larger wins;
+a 30 ms peak recovers 75 % in about 70 ms, two seconds of reduction in about 1.3 s (the Release setting is ignored
+while it is on). Mix (0-100 %, default 100): dry/wet with the compressed signal after Makeup, in phase (no
+latency); Mix 0 % is the input bit for bit; smoothed (25 Hz, like Makeup). Sidechain and latency unchanged.
+
+**Hypnomix Saturator** (`urn:hypnomix:saturator`, GPLv2+ like its neighbours). Controls: Drive (-12..+36 dB),
+Curve (Soft Sine, Analog Clip, Hard Clip), Output (-36..+12 dB), Mix (0-100 %), Enable; output Signal Latency.
+Stereo. 4x oversampling: a 193-tap linear-phase Kaiser FIR (beta 7.5) cut at the original Nyquist, polyphase in
+and out (every 4th tap from the centre is zero, so 145 multiplies each way); the curves run at the 4x rate and
+saturate at -1.5 dBFS with unity small-signal gain (C sin(u/C), C tanh(u/C), clamp to C), so the ringing a
+band-limited clip makes stays under 0 dBFS, and a safety knee above -0.92 dBFS backs that up. A 3 Hz DC blocker on
+the wet signal; Mix against the dry input delayed by the same 48 samples (reported latency, at every rate), then
+Output. Mix 0 % or Enable off is the input delayed by 48 samples, bit for bit. Drive, Output, Mix smoothed (20 ms),
+a curve change crossfades over 10 ms. Aliasing against the same curve without oversampling (2.3 kHz sine, 48 kHz):
+Hard Clip +12 dB -62 dB vs -37 dB, +24 dB -48 vs -21; Analog Clip +24 dB -62 vs -24. Under 1 % of one core at 48
+kHz stereo (0.4-0.8 % measured through the Python host on a busy machine).
+
+Tested offline by `hypnomix/tests/test_eq_comp_saturator.py` (run_all `eq_comp_saturator`): the bit-identical
+old-session checks above; slopes at -3.01 dB at the frequency and within 0.05 dB of the exact bilinear Butterworth
+response one octave out (about -12 / -24 / -48 dB), pass band untouched; switches and slope changes without
+clicks; Range caps the reduction (1-12 dB, also with Auto Release and the sidechain); Mix 0 % is dry bit for bit and
+Mix 50 % is half and half; Auto Release recovers faster after a short peak than after a long passage (manual
+release: the same either way); no latency; saturator THD rising with Drive on every curve, the output under 0 dBFS
+for every curve at 0 / 12 / 36 dB of drive at 44.1, 48 and 96 kHz (sines from 60 Hz to 17 kHz, loud noise), DC
+removed from a clipped asymmetric wave, no zipper, block size does not change a sample, CPU; and the chain's labels
+exist with the original controls at their old numbers. In the engine by `hypnomix/tests/devices3_engine_test.py`
+(run_all `devices3_engine`): the catalog lists the three plug-ins with the new controls at their defaults, the
+saturator reports 48 samples, `hypnomix_devices_mcp.py build` builds the chain (Glue with Range 3 dB and Auto
+Release, Warmth switched off), it all comes back after a reopen, and a session file without the new controls
+(as one saved before) loads with them at their defaults.
 
 ## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)
 
@@ -162,4 +219,14 @@ rebuild, Match target, Bass Mono and the true peak, and reports the CPU:
 ```
 ~/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py              # dist bundle's interpreter
 HM_LUA=build ~/hypnomix/.venv/bin/python hypnomix/tests/test_lua_meters.py # this tree's build
+```
+
+With this tree's build the chain has the Warmth stage (Hypnomix Saturator, checked to be switched off) and the
+glue's Range and Auto Release are set (no "older build" notes); with the dist bundle's interpreter (older plug-ins)
+Warmth is left out and the action notes the glue controls it could not set. The devices themselves:
+
+```
+~/hypnomix/.venv/bin/python hypnomix/tests/test_eq_comp_saturator.py      # offline, the LV2 binaries
+HM_OLD_LV2=<older build>/libs/LV2 ~/hypnomix/.venv/bin/python hypnomix/tests/test_eq_comp_saturator.py
+~/hypnomix/.venv/bin/python hypnomix/tests/devices3_engine_test.py --scratch /tmp/d3   # in the engine
 ```

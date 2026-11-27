@@ -9,18 +9,23 @@ only what the song needs. It follows the song card on Hypnomix Main: the ceiling
 limiter character (clean, punch, loud) sets its release and the glue's attack.
   1 Low cut   ACE High/Low Pass Filter: 12 dB/oct at 25 Hz (rumble the limiter would react to)
   2 Tone      ACE EQ: low shelf 90 Hz, bells 300 Hz and 3 kHz, high shelf 10 kHz, all at 0 dB, ready to move
-  3 Glue      ACE Compressor: 2:1, attack 30 ms, release 150 ms, threshold -12 dB
-  4 Width     Hypnomix Utility: bass mono below 120 Hz, width 100 % (else the Lua Hypnomix Bass Mono)
-  5 Drive     ACE Amplifier: 0 dB; "Hypnomix: Match target" turns it until the master lands on the target
-  6 Limiter   Hypnomix Limiter: true-peak ceiling from the song card (4x oversampled, look-ahead 1.5 ms);
+  3 Glue      ACE Compressor: 2:1, attack 30 ms, Auto release, Range 3 dB, threshold -12 dB (an older ACE
+              Compressor without Range and Auto release: release 150 ms, no range)
+  4 Warmth    Hypnomix Saturator: Soft Sine, drive 0 dB, added switched off (as in Live); turn it on to warm
+              the master (left out when this build has no Hypnomix Saturator)
+  5 Width     Hypnomix Utility: bass mono below 120 Hz, width 100 % (else the Lua Hypnomix Bass Mono)
+  6 Drive     ACE Amplifier: 0 dB; "Hypnomix: Match target" turns it until the master lands on the target
+  7 Limiter   Hypnomix Limiter: true-peak ceiling from the song card (4x oversampled, look-ahead 1.5 ms);
               else x42-limiter (dpl) when it is installed, else ACE Compressor as a peak catcher (20:1, 0.1 ms;
               not a brickwall: Hypnomix Main shows the true peak against the ceiling)
-Not built (Ardour ships no equivalent): Tame (multiband dynamics) and Warmth (saturation). Plug-ins already before
-Hypnomix Main on the master are replaced only after you say so.]]
+Not built (Ardour ships no equivalent): Tame (multiband dynamics). Plug-ins already before Hypnomix Main on the
+master are replaced only after you say so.]]
 }
 
 -- The chain, in order. Controls are found by their label (as plugin_get_description lists them), so a control
--- that is not there is reported instead of a wrong one being set.
+-- that is not there is reported instead of a wrong one being set. "optional" controls are newer ones an older
+-- build's plug-in may lack (noted, not reported as missed); an "optional" stage is left out when not installed;
+-- an "off" stage is added switched off.
 local STOCK = {
 	{ stage = "Low cut", lua = "ACE High/Low Pass Filter",
 	  set = { { "High Pass Steepness", 1 }, { "High Pass Cut off frequency", 25 }, { "High Pass Resonance", 0.7071 },
@@ -31,7 +36,10 @@ local STOCK = {
 	          { "Master Gain", 0 }, { "Filter 3", 0 }, { "Filter 4", 0 } } },
 	{ stage = "Glue", lv2 = "urn:ardour:a-comp#stereo",
 	  set = { { "Attack", "glue_attack" }, { "Release", 150 }, { "Knee", 2 }, { "Ratio", 2 },
-	          { "Threshold", -12 }, { "Makeup", 0 } } },
+	          { "Threshold", -12 }, { "Makeup", 0 },
+	          { "Range", 3, optional = true }, { "Auto Release", 1, optional = true }, { "Mix", 100, optional = true } } },
+	{ stage = "Warmth", lv2 = "urn:hypnomix:saturator", optional = true, off = true,
+	  set = { { "Drive", 0 }, { "Curve", 0 }, { "Output", 0 }, { "Mix", 100 } } },
 	{ stage = "Width", lv2 = "urn:hypnomix:utility",
 	  set = { { "Bass Mono", 1 }, { "Bass Mono Frequency", 120 }, { "Width", 100 } },
 	  fallback = { stage = "Width", lua = "Hypnomix Bass Mono", set = { { "Mono below", 120 } } } },
@@ -149,12 +157,16 @@ function factory (unused_params)
 			mi = find_main (master)
 		end
 
-		local built, missed = {}, {}
+		local built, missed, older = {}, {}, {}
 		for _, st in ipairs (STOCK) do
 			local p = new_proc (st)
 			while not p and st.fallback do st = st.fallback; p = new_proc (st) end
 			if not p then
-				missed[#missed + 1] = st.stage .. " (" .. (st.lua or st.lv2) .. " is not installed)"
+				if st.optional then
+					older[#older + 1] = st.stage .. " left out (" .. (st.lua or st.lv2) .. " is not installed)"
+				else
+					missed[#missed + 1] = st.stage .. " (" .. (st.lua or st.lv2) .. " is not installed)"
+				end
 			else
 				local pl = plugin_of (p)
 				for _, s in ipairs (st.set) do
@@ -162,19 +174,26 @@ function factory (unused_params)
 					if type (v) == "string" then v = vars[v] end
 					local n = control_n (pl, label)
 					if not n then
-						missed[#missed + 1] = st.stage .. ": " .. pl:name () .. " has no control \"" .. label .. "\""
+						local what = st.stage .. ": " .. pl:name () .. " has no control \"" .. label .. "\""
+						if s.optional then older[#older + 1] = what .. " (an older build)" else missed[#missed + 1] = what end
 					else
 						ARDOUR.LuaAPI.set_processor_param (p, n, v)
 					end
 				end
 				master:add_processor_by_index (p, mi, nil, true)
 				mi = mi + 1
-				built[#built + 1] = st.stage .. ": " .. pl:name ()
+				if st.off then
+					p:deactivate ()
+					built[#built + 1] = st.stage .. ": " .. pl:name () .. " (off)"
+				else
+					built[#built + 1] = st.stage .. ": " .. pl:name ()
+				end
 			end
 		end
 		print ("hypnomix: built " .. #built .. " plug-ins before Hypnomix Main on the master")
 		for _, b in ipairs (built) do print ("  " .. b) end
 		for _, m in ipairs (missed) do print ("  not set: " .. m) end
-		hypnomix_chain.built, hypnomix_chain.missed = built, missed
+		for _, o in ipairs (older) do print ("  note: " .. o) end
+		hypnomix_chain.built, hypnomix_chain.missed, hypnomix_chain.older = built, missed, older
 	end
 end

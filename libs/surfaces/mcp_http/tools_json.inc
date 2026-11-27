@@ -6147,6 +6147,1426 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "automation_list",
+      "title": "List Automation",
+      "description": "Read only. Every automatable control on a route: the fader (gain), trim, pan (azimuth, and width on stereo panners), mute, each send's level and each plug-in input parameter (processor id, plug-in index, parameter index and name), with its automation state (manual, play, write, touch, latch), number of points, range and current value in natural units. Also says whether the route is a bus, the group whose bus it is with that group's member tracks, the group it belongs to, and the routes that feed it, so a caller can keep automation off a bus that holds tracks it should not move. The engine does not know track roles: that rule is the caller's.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list): a track, bus or the master"
+          },
+          "only_automated": {
+            "type": "boolean",
+            "default": false,
+            "description": "only controls with points or a state other than manual"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "routeType": {
+            "type": "string"
+          },
+          "isBus": {
+            "type": "boolean"
+          },
+          "isMaster": {
+            "type": "boolean"
+          },
+          "memberOf": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "{groupId, name, busId} of the route group this route is in"
+          },
+          "busOfGroup": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "{groupId, name, members [{trackId, name, routeType}]} when this route is a group's bus"
+          },
+          "feeders": {
+            "type": "array",
+            "description": "[{trackId, name, routeType, via: output|send}] routes feeding this one directly"
+          },
+          "controls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "control": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "gain",
+                    "trim",
+                    "pan_azimuth",
+                    "pan_width",
+                    "mute",
+                    "send",
+                    "plugin"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "manual",
+                    "play",
+                    "write",
+                    "touch",
+                    "latch"
+                  ]
+                },
+                "points": {
+                  "type": "integer",
+                  "description": "number of automation points"
+                },
+                "interpolation": {
+                  "type": "string",
+                  "enum": [
+                    "discrete",
+                    "linear",
+                    "logarithmic",
+                    "fader",
+                    "curved"
+                  ],
+                  "description": "how the engine plays between points; fader = along the fader's travel (gain and sends)"
+                },
+                "toggled": {
+                  "type": "boolean"
+                },
+                "min": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "max": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "normal": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "current": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "processorId": {
+                  "type": "string"
+                },
+                "pluginIndex": {
+                  "type": "integer"
+                },
+                "pluginName": {
+                  "type": "string"
+                },
+                "parameterIndex": {
+                  "type": "integer",
+                  "description": "the parameter index plugin_get_description and plugin_set_parameter use"
+                },
+                "controlId": {
+                  "type": "integer"
+                },
+                "parameterName": {
+                  "type": "string"
+                },
+                "sendIndex": {
+                  "type": "integer"
+                },
+                "sendName": {
+                  "type": "string"
+                },
+                "targetId": {
+                  "type": "string"
+                },
+                "targetName": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "automation_get",
+      "title": "Get Automation",
+      "description": "Read only. The automation points of one control (time in seconds, value in its natural unit: dB for the fader, trim and sends, null = silence; -1..1 for pan; -1..1 for width; 0/1 for mute; plug-in units for plug-in parameters), its state and interpolation, and the steepest move as it plays. start/end (seconds) limit the points returned.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list): a track, bus or the master"
+          },
+          "control": {
+            "type": "string",
+            "description": "gain (the fader), trim, pan_azimuth, pan_width, mute, send:<processorId> or plugin:<processorId>:<parameterIndex>, as automation_list gives them (fader, pan and width are accepted as names too)"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "track_id",
+          "control"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "gain",
+              "trim",
+              "pan_azimuth",
+              "pan_width",
+              "mute",
+              "send",
+              "plugin"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch"
+            ]
+          },
+          "points": {
+            "type": "integer",
+            "description": "number of automation points"
+          },
+          "interpolation": {
+            "type": "string",
+            "enum": [
+              "discrete",
+              "linear",
+              "logarithmic",
+              "fader",
+              "curved"
+            ],
+            "description": "how the engine plays between points; fader = along the fader's travel (gain and sends)"
+          },
+          "toggled": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "normal": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "current": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginIndex": {
+            "type": "integer"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "parameterIndex": {
+            "type": "integer",
+            "description": "the parameter index plugin_get_description and plugin_set_parameter use"
+          },
+          "controlId": {
+            "type": "integer"
+          },
+          "parameterName": {
+            "type": "string"
+          },
+          "sendIndex": {
+            "type": "integer"
+          },
+          "sendName": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetName": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "start": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "end": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "returned": {
+            "type": "integer"
+          },
+          "steepest": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the steepest move as it plays (the list's own interpolation): perSecond (dB/s for gain-like controls; null for a jump), jump, from {time, value}, to {time, value}"
+          },
+          "pointList": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds from the session start"
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "natural unit: dB for gain, trim and sends (null = silence); -1 (left) .. 1 (right) for pan_azimuth; -1 .. 1 for pan_width; 0 or 1 for mute; the plug-in's own value for a plug-in parameter"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "automation_write",
+      "title": "Write Automation",
+      "description": "Write automation points on one control as ONE undo step (session_undo puts the points and the state back). mode replace-range (default) replaces the points from start to end (seconds; default the first to the last given point) and, with guard (default true), keeps the old line's value at start and end so the automation outside plays as before; replace-all replaces every point. curve s_curve adds points between each pair so every move is a smooth cosine S (about one per 50 ms, 8 to 64 per move); linear leaves the engine's own interpolation between the points (for the fader and sends that is along the fader's travel). state (default play) is set in the same undo step; keep leaves it. Safety check on the fader, trim and sends: a move steeper than 7 dB/s anywhere it touches (as it plays, silence counted as -90 dB; a jump counts as infinitely steep) is refused with the segment named, unless force is true; the reply gives the steepest move.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list): a track, bus or the master"
+          },
+          "control": {
+            "type": "string",
+            "description": "gain (the fader), trim, pan_azimuth, pan_width, mute, send:<processorId> or plugin:<processorId>:<parameterIndex>, as automation_list gives them (fader, pan and width are accepted as names too)"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "time": {
+                      "type": "number",
+                      "description": "seconds from the session start"
+                    },
+                    "value": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "natural unit: dB for gain, trim and sends (null = silence); -1 (left) .. 1 (right) for pan_azimuth; -1 .. 1 for pan_width; 0 or 1 for mute; the plug-in's own value for a plug-in parameter"
+                    }
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "maxItems": 20000,
+            "description": "[{time, value}] or [[time, value]]; values in the control's natural unit"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replace-range",
+              "replace-all"
+            ],
+            "default": "replace-range"
+          },
+          "curve": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "s_curve"
+            ],
+            "default": "linear"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch",
+              "keep"
+            ],
+            "default": "play"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0,
+            "description": "replace-range: seconds"
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0,
+            "description": "replace-range: seconds"
+          },
+          "guard": {
+            "type": "boolean",
+            "default": true
+          },
+          "force": {
+            "type": "boolean",
+            "default": false,
+            "description": "write a gain-like move steeper than 7 dB/s anyway"
+          }
+        },
+        "required": [
+          "track_id",
+          "control",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "gain",
+              "trim",
+              "pan_azimuth",
+              "pan_width",
+              "mute",
+              "send",
+              "plugin"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch"
+            ]
+          },
+          "points": {
+            "type": "integer",
+            "description": "number of automation points"
+          },
+          "interpolation": {
+            "type": "string",
+            "enum": [
+              "discrete",
+              "linear",
+              "logarithmic",
+              "fader",
+              "curved"
+            ],
+            "description": "how the engine plays between points; fader = along the fader's travel (gain and sends)"
+          },
+          "toggled": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "normal": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "current": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginIndex": {
+            "type": "integer"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "parameterIndex": {
+            "type": "integer",
+            "description": "the parameter index plugin_get_description and plugin_set_parameter use"
+          },
+          "controlId": {
+            "type": "integer"
+          },
+          "parameterName": {
+            "type": "string"
+          },
+          "sendIndex": {
+            "type": "integer"
+          },
+          "sendName": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetName": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "curve": {
+            "type": "string"
+          },
+          "written": {
+            "type": "integer",
+            "description": "points written, with the S-curve points"
+          },
+          "given": {
+            "type": "integer"
+          },
+          "guards": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "previousState": {
+            "type": "string"
+          },
+          "steepest": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "the steepest move as it plays (the list's own interpolation): perSecond (dB/s for gain-like controls; null for a jump), jump, from {time, value}, to {time, value}"
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "automation_clear",
+      "title": "Clear Automation",
+      "description": "Remove a control's automation points, all of them or those from start to end (seconds), as ONE undo step. The state is left as it is (automation_set_state changes it).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list): a track, bus or the master"
+          },
+          "control": {
+            "type": "string",
+            "description": "gain (the fader), trim, pan_azimuth, pan_width, mute, send:<processorId> or plugin:<processorId>:<parameterIndex>, as automation_list gives them (fader, pan and width are accepted as names too)"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "track_id",
+          "control"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "gain",
+              "trim",
+              "pan_azimuth",
+              "pan_width",
+              "mute",
+              "send",
+              "plugin"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch"
+            ]
+          },
+          "points": {
+            "type": "integer",
+            "description": "number of automation points"
+          },
+          "interpolation": {
+            "type": "string",
+            "enum": [
+              "discrete",
+              "linear",
+              "logarithmic",
+              "fader",
+              "curved"
+            ],
+            "description": "how the engine plays between points; fader = along the fader's travel (gain and sends)"
+          },
+          "toggled": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "normal": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "current": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginIndex": {
+            "type": "integer"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "parameterIndex": {
+            "type": "integer",
+            "description": "the parameter index plugin_get_description and plugin_set_parameter use"
+          },
+          "controlId": {
+            "type": "integer"
+          },
+          "parameterName": {
+            "type": "string"
+          },
+          "sendIndex": {
+            "type": "integer"
+          },
+          "sendName": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetName": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "automation_set_state",
+      "title": "Set Automation State",
+      "description": "Set a control's automation state: manual (the automation is ignored), play (it plays), write, touch or latch (they record moves of the control while the transport rolls). Not an undo step (as in the editor): the reply gives the previous state to set it back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id (decimal string from tracks_list): a track, bus or the master"
+          },
+          "control": {
+            "type": "string",
+            "description": "gain (the fader), trim, pan_azimuth, pan_width, mute, send:<processorId> or plugin:<processorId>:<parameterIndex>, as automation_list gives them (fader, pan and width are accepted as names too)"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch"
+            ]
+          }
+        },
+        "required": [
+          "track_id",
+          "control",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "gain",
+              "trim",
+              "pan_azimuth",
+              "pan_width",
+              "mute",
+              "send",
+              "plugin"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "play",
+              "write",
+              "touch",
+              "latch"
+            ]
+          },
+          "points": {
+            "type": "integer",
+            "description": "number of automation points"
+          },
+          "interpolation": {
+            "type": "string",
+            "enum": [
+              "discrete",
+              "linear",
+              "logarithmic",
+              "fader",
+              "curved"
+            ],
+            "description": "how the engine plays between points; fader = along the fader's travel (gain and sends)"
+          },
+          "toggled": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "normal": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "current": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginIndex": {
+            "type": "integer"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "parameterIndex": {
+            "type": "integer",
+            "description": "the parameter index plugin_get_description and plugin_set_parameter use"
+          },
+          "controlId": {
+            "type": "integer"
+          },
+          "parameterName": {
+            "type": "string"
+          },
+          "sendIndex": {
+            "type": "integer"
+          },
+          "sendName": {
+            "type": "string"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetName": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "previous": {
+            "type": "string"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "tempo_get_map",
+      "title": "Get Tempo Map",
+      "description": "Read only. The whole tempo map: every tempo point (time in seconds and samples, bar/beat/ticks, quarter notes from the start, bpm at the point and bpmEnd the ramp reaches at the next point, ramped, note type), every meter (divisions per bar, note value) and every BBT marker.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "tempo_set_points",
+      "title": "Set Tempo Points",
+      "description": "Replace tempo points as ONE undo step (session_undo restores the map). Each point sits on a beat, given by bar (and beat, default 1) or by time in seconds (read on the map as it is before this call and moved to the nearest beat). bpm counts note_type notes per minute (default 4 = quarter notes), 20 to 400. bpm_end different from bpm ramps the tempo smoothly to bpm_end at the next tempo point (the last point cannot ramp). mode replace-range (default) removes the tempo points from start to end (seconds, or start_bar/end_bar; default the first to the last given point) and adds the given ones; replace-all removes every tempo point and needs a point at bar 1. BBT markers stay. Audio regions keep their time; MIDI and music-time regions follow the bars.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "points": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "object",
+              "properties": {
+                "bar": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "beat": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "time": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "bpm": {
+                  "type": "number",
+                  "minimum": 20,
+                  "maximum": 400
+                },
+                "bpm_end": {
+                  "type": "number",
+                  "minimum": 20,
+                  "maximum": 400
+                },
+                "note_type": {
+                  "type": "integer",
+                  "enum": [
+                    1,
+                    2,
+                    4,
+                    8,
+                    16
+                  ]
+                }
+              },
+              "required": [
+                "bpm"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replace-range",
+              "replace-all"
+            ],
+            "default": "replace-range"
+          },
+          "start": {
+            "type": "number",
+            "minimum": 0
+          },
+          "end": {
+            "type": "number",
+            "minimum": 0
+          },
+          "start_bar": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_bar": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "mode": {
+            "type": "string"
+          },
+          "set": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "keptBbtMarkers": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "tempo_set_meter",
+      "title": "Set Meter",
+      "description": "Set the meter (time signature) from a bar line, or remove a meter change (remove true; the first meter cannot be removed), as ONE undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bar": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "divisions_per_bar": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          },
+          "note_value": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              4,
+              8,
+              16,
+              32
+            ],
+            "default": 4
+          },
+          "remove": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "bar"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "tempos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number",
+                  "description": "seconds"
+                },
+                "sample": {
+                  "type": "integer"
+                },
+                "bbt": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "integer"
+                    },
+                    "beat": {
+                      "type": "integer"
+                    },
+                    "ticks": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "quarters": {
+                  "type": "number",
+                  "description": "quarter notes from the start"
+                },
+                "bpm": {
+                  "type": "number",
+                  "description": "note types per minute at this point"
+                },
+                "bpmEnd": {
+                  "type": "number",
+                  "description": "the tempo the ramp reaches at the next point (= bpm when not ramped)"
+                },
+                "ramped": {
+                  "type": "boolean"
+                },
+                "noteType": {
+                  "type": "integer"
+                },
+                "quarterBpm": {
+                  "type": "number"
+                },
+                "continuing": {
+                  "type": "boolean"
+                },
+                "bbtMarker": {
+                  "type": "boolean",
+                  "description": "a BBT marker (music time point) that also carries a tempo"
+                }
+              }
+            }
+          },
+          "meters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "divisionsPerBar": {
+                  "type": "integer"
+                },
+                "noteValue": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "bbtMarkers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "number"
+                },
+                "bbt": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bpm": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

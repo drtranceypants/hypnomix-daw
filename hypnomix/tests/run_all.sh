@@ -26,6 +26,16 @@ run () {   # name, command...
 run engine_smoke env PORT=4921 TMPDIR="$SCR/smoke" bash -c 'mkdir -p "$TMPDIR" && bash hypnomix/tests/engine_smoke.sh'
 run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
 run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
+# ACE EQ's cuts, ACE Compressor's Range / Auto Release / Mix, Hypnomix Saturator: offline (old sessions bit for bit
+# against the plug-ins before the change), then in the engine (catalog, latency, the chain over MCP, an old session)
+run eq_comp_saturator "$PY" hypnomix/tests/test_eq_comp_saturator.py
+run devices3_engine "$PY" hypnomix/tests/devices3_engine_test.py --engine hypnomix/engine/engine-dev --port 4967 --scratch "$SCR/devices3"
+# the mastering chain in this tree's own Lua interpreter and plug-ins (Warmth, the glue's Range and Auto Release)
+if test -x build/luasession/luasession; then
+	run lua_meters_build env HM_LUA=build "$PY" hypnomix/tests/test_lua_meters.py
+else
+	summary+=("SKIP lua_meters_build (no build/luasession)")
+fi
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
 run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Demo" --record
 # sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Demo copy)
@@ -48,6 +58,10 @@ run mpe_state_tracker bash hypnomix/tests/mpe/state_tracker_check.sh "$SCR/mpe-s
 run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/mpe-same-time"
 # Track MPE mode (plan step B3): track_get_mpe / track_set_mpe, setup burst, Discrete takes, refusals
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
+# Automation over MCP (LIVE_GAPS #13): list/get/write/clear/set_state, S-curves, the 7 dB/s check, undo, playback, reopen
+run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
+# The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
+run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

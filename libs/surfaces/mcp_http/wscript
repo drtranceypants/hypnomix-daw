@@ -18,6 +18,10 @@ def build(bld):
     '''
     obj.defines      = [ 'PACKAGE="ardour_mcp_http"' ]
     obj.defines     += [ 'ARDOURSURFACE_DLL_EXPORTS' ]
+    # Hypnomix: the engine's version (hypnomix/ENGINE_VERSION) is what the surface reports in its initialize reply
+    import os
+    _v = open(os.path.join(bld.top_dir, 'hypnomix', 'ENGINE_VERSION')).read().strip()
+    obj.defines     += [ 'HYPNOMIX_ENGINE_VERSION="%s"' % _v ]
     obj.includes     = ['.', './mcp_http']
     obj.name         = 'libardour_mcp_http'
     obj.target       = 'ardour_mcp_http'
