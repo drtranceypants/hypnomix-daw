@@ -313,6 +313,38 @@ calls wait meanwhile; a file no audio (or MIDI) reader opens is refused at once 
 reads it stopped, and a `cue_launch` right after starts the clip; a stopped transport is not restarted by `cue_stop` or
 a launch that was queued before the stop.
 
+## Hypnomix MIDI inputs and the per-note (MPE) monitor
+
+Plan steps B1 and B2 of the MPE work (`hypnomix/MPE.md`). Separate block in `mcp_http_server.cc`
+(`dispatch_hxm_tool_call`). Test: `hypnomix/tests/mpe_input_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_ports_list {direction?}` | MIDI ports outside the session (controllers, other apps' virtual sources, the virtual keyboard, the Dummy's `midi_capture`/`midi_playback` ports): `name` (the full name the other tools take), `prettyName`, `hardwareName`, `direction` (`input`: data comes into HypnoMix, the default; `output`; or `all`), `physical`, `virtualKeyboard`, `controlOnly`, `flags {music, control, selection, virtual, mpe}`, and `tracks` connected to it | read only |
+| `midi_port_set_flags {port, music?, control?, selection?, mpe?}` | sets (`true`) or clears (`false`) each flag given; `music` and `control` exclude each other. Kept in the user's `port_metadata` file (per backend), not in the session | no: `previous` holds the flags before |
+| `midi_track_connect_input {track_id, port, exclusive?}` | connects the track's first MIDI input to the port (`exclusive`: drops its other connections first); saved with the session | no (connections are not undo steps in Ardour): `previous` lists the connections before |
+| `midi_track_disconnect_input {track_id, port?}` | from one port, or from all | no: `previous` as above |
+| `midi_monitor_get {track_id, since?, max_events?, all_channels?, reset?}` | the first call attaches a tap to the track's first MIDI input port and returns an empty state; then per channel: `role` in the zone, `activeNotes`, `bend {raw, semitones, range, rangeSource, seen}`, `pressure`, `slide` (CC 74), `lastRpn`, `counts`, `eventsPerSecond`, `flags {expressionAfterNoteOn, noteOnsWithInitialValues, bendOffCentreAtNoteOff, staleBendAtNoteOn, channelReuse, notesNotTracked}`; the zone from an MPE Configuration Message if one was seen; `recent` decoded events (`index`, engine sample `time`, `ms` since the first, `bytes`, `type`, ...) newer than `since`; `nextSince`, `missed` | read only |
+| `midi_monitor_stop {track_id?}` | detaches the tap from one track or all | n/a (nothing in the session changes) |
+
+Notes:
+
+- Flags: new MIDI tracks auto-connect their input (Ardour's `input-auto-connect`, physical) to the first port that is
+  flagged `music` or has no flags at all; a `control` port is skipped. `mpe` is a HypnoMix flag
+  (`MidiPortMPE`, 0x10, in `port_metadata` as `MidiPortMPE`) that nothing acts on yet: the track MPE mode (step B3) is
+  meant to read it.
+- The tap sits in `MidiPort::get_midi_buffer` (`libs/ardour/ardour/midi_input_tap.h`): it sees what the track
+  receives, after the backend's same-timestamp sort and before the track's channel filter. The process thread writes a
+  fixed 4096-event ring and a per-channel state guarded by a sequence counter: no allocation and no lock there. It is
+  attached and detached under the engine's process lock, so it is never freed while a cycle runs.
+- Bend in semitones uses RPN 0 when the monitor saw one on that channel, else 48 on member channels and 2 on the global
+  channel (lower zone unless an upper-zone configuration message arrived); `rangeSource` says which. A track MPE
+  setting (B3) does not exist yet.
+- `expressionAfterNoteOn` counts bend, pressure or CC 74 events that arrive at the same sample as a note-on on their
+  channel but after it: the controller sent them as the note's initial values, before the note-on.
+- The engine's `--midi "8 in, 8 out, Loopback"` option (Dummy backend) gives 8 MIDI loopback port pairs for tests:
+  what a track sends to `system:midi_playback_dummy_N` arrives one cycle later on `system:midi_capture_dummy_N`.
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:

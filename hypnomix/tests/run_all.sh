@@ -40,6 +40,9 @@ run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev -
 run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Hollow"
 # MPE loopback: known MPE defects are expected failures; passes when every scenario matches (hypnomix/MPE.md)
 run mpe_loopback "$PY" hypnomix/tests/mpe_loopback.py --engine hypnomix/engine/engine-dev --port 4945 --scratch "$SCR/mpe"
+# MIDI input ports, flags, track connections and the per-note monitor on the Dummy MIDI loopback (the CoreMIDI
+# part, --coremidi, is not run here: it makes a system-wide virtual MIDI source and uses the audio device)
+run mpe_input "$PY" hypnomix/tests/mpe_input_test.py --engine hypnomix/engine/engine-dev --port 4947 --scratch "$SCR/mpe-input"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

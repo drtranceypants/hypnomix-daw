@@ -30,6 +30,7 @@
 #include "ardour/data_type.h"
 #include "ardour/debug.h"
 #include "ardour/midi_buffer.h"
+#include "ardour/midi_input_tap.h"
 #include "ardour/midi_port.h"
 #include "ardour/scale.h"
 #include "ardour/session.h"
@@ -50,6 +51,7 @@ MidiPort::MidiPort (const std::string& name, PortFlags flags)
 	, _resolve_required (false)
 	, _input_active (true)
 	, _data_fetched_for_cycle (false)
+	, _input_tap (nullptr)
 {
 	_buffer = new MidiBuffer (AudioEngine::instance()->raw_buffer_size (DataType::MIDI));
 }
@@ -222,6 +224,21 @@ MidiPort::get_midi_buffer (pframes_t nframes)
 				} else {
 					_buffer->push_back (timestamp, Evoral::LIVE_MIDI_EVENT, size, buf);
 				}
+			}
+		}
+
+		/* Hypnomix: the per-note monitor sees what the track gets (after the backend's
+		 * same-timestamp sort, before the track's channel filter). No locks, no allocation. */
+		if (MidiInputTap* tap = _input_tap.load (std::memory_order_acquire)) {
+			if (_buffer->size () > 0) {
+				const samplepos_t base = AudioEngine::instance ()->sample_time_at_cycle_start () + _global_port_buffer_offset;
+				tap->begin_write ();
+				tap->cycle_had_events ();
+				for (MidiBuffer::iterator m = _buffer->begin (); m != _buffer->end (); ++m) {
+					const Evoral::Event<MidiBuffer::TimeType> ev (*m, false);
+					tap->write (base + ev.time (), ev.buffer (), ev.size ());
+				}
+				tap->end_write ();
 			}
 		}
 

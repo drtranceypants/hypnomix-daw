@@ -5592,6 +5592,210 @@ R"mcp(
         "type": "object",
         "additionalProperties": true
       }
+    },
+    {
+      "name": "midi_ports_list",
+      "title": "List MIDI Ports",
+      "description": "The MIDI ports outside the session: controllers, virtual sources made by other apps, the virtual keyboard, and on the Dummy backend its midi_capture / midi_playback ports. Direction 'input' (default) lists ports whose data comes into HypnoMix (what a track's MIDI input connects to); 'output' lists ports HypnoMix sends to. Each port: full name (what the other midi tools take), pretty and hardware names, physical, flags (music, control, selection, virtual, mpe: as set with midi_port_set_flags, kept in the user's port_metadata file), and the tracks connected to it. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "input",
+              "output",
+              "all"
+            ],
+            "description": "input (default), output or all"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "midi_port_set_flags",
+      "title": "Set MIDI Port Flags",
+      "description": "Mark a MIDI port: music (note data: new MIDI tracks auto-connect only to music ports, or to ports with no flags at all), control (a control surface's port: tracks never auto-connect to it; music and control exclude each other), selection (follows the selected track), mpe (an MPE controller: one channel per sounding note; metadata the track MPE setup will use). Each flag given is set (true) or cleared (false); flags not given are left alone. Port by full name from midi_ports_list (or a unique pretty name). Saved at once in the user's port_metadata file for this backend, not in the session, and not an undo step: the result's 'previous' holds the flags before, to put them back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name from midi_ports_list (or a unique pretty name)"
+          },
+          "music": {
+            "type": "boolean"
+          },
+          "control": {
+            "type": "boolean"
+          },
+          "selection": {
+            "type": "boolean"
+          },
+          "mpe": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_track_connect_input",
+      "title": "Connect Track MIDI Input",
+      "description": "Connect a track's MIDI input to a MIDI input port (a controller, a virtual source, a Dummy midi_capture port) by its full name from midi_ports_list (or a unique pretty name). exclusive: true first disconnects every other connection of that input. Connections are not undo steps in HypnoMix (as in Ardour): the result's 'previous' lists the connections before, so midi_track_disconnect_input and this tool can put them back. Saved with the session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name from midi_ports_list (or a unique pretty name)"
+          },
+          "exclusive": {
+            "type": "boolean",
+            "description": "Disconnect the input's other connections first (default false)"
+          }
+        },
+        "required": [
+          "track_id",
+          "port"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_track_disconnect_input",
+      "title": "Disconnect Track MIDI Input",
+      "description": "Disconnect a track's MIDI input from one port (port given), or from everything (port omitted). Not an undo step: the result's 'previous' lists the connections before, to restore them with midi_track_connect_input.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "port": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full port name; omit to disconnect all"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_monitor_get",
+      "title": "MIDI Input Monitor",
+      "description": "What a track's MIDI input is receiving, per channel, for checking an MPE controller. The first call attaches a lock-free tap to the track's first MIDI input port (it changes nothing in the session and nothing that is heard) and returns an empty state; later calls return: per channel (only channels with events unless all_channels) its role in the zone (from an MPE Configuration Message if one was seen, else lower zone assumed), active notes, bend (raw 0..16383 and semitones, using the range from RPN 0 if seen on that channel, else 48 on members and 2 on the global channel: track MPE settings do not exist yet), pressure, slide (CC 74), the last RPN (pitch_bend_range, mpe_configuration, ...), counts, events per second (last full second), and flags: expressionAfterNoteOn (a bend, pressure or CC 74 at a note-on's own sample time but after it: initial values arrived late), noteOnsWithInitialValues, bendOffCentreAtNoteOff, staleBendAtNoteOn (a note-on on a channel whose bend was left off centre since the last note-off), channelReuse (a note-on on a channel that already sounds a note). recent: decoded events with an index; pass nextSince back as since to get only newer ones (the ring keeps the last 4096; 'missed' counts those dropped before you read them). Times are engine sample times. reset: true clears the state before the next event arrives. Read only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Return events with index >= since (nextSince of the previous call)"
+          },
+          "max_events": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096,
+            "description": "At most this many of the newest events (default 64; 0: state only)"
+          },
+          "all_channels": {
+            "type": "boolean",
+            "description": "All 16 channels, also those with no events"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Clear the monitor's state and counts"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "midi_monitor_stop",
+      "title": "Stop MIDI Input Monitor",
+      "description": "Detach the monitor tap from one track (track_id) or from every track. Nothing in the session changes.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "pattern": "^[0-9]+$",
+            "description": "Track id (decimal string from tracks_list)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

@@ -10,6 +10,9 @@ hypnomix-engine [OPTIONS] SESSION_DIR/SNAPSHOT.ardour
 
   -b, --backend <name>        "CoreAudio" (default on macOS), "None (Dummy)" for tests
   -d, --device <name>         audio device (--input-device / --output-device for one side)
+      --midi <option>         the backend's MIDI option: CoreAudio "CoreMidi" (default) or "None"; Dummy e.g.
+                              "8 in, 8 out, Loopback" (system:midi_playback_dummy_N comes back one cycle later
+                              on system:midi_capture_dummy_N: MIDI input tests, see hypnomix/MPE.md)
   -r, --rate <hz>             sample rate for a new session (default 48000; a saved session keeps its own)
   -B, --buffer <frames>       buffer size
   -n, --new                   create the session if it does not exist

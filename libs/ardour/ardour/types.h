@@ -836,7 +836,8 @@ enum MidiPortFlags {
 	MidiPortMusic = 0x1,
 	MidiPortControl = 0x2,
 	MidiPortSelection = 0x4,
-	MidiPortVirtual = 0x8
+	MidiPortVirtual = 0x8,
+	MidiPortMPE = 0x10 /* Hypnomix: an MPE controller (per-note channels); metadata for the track's MPE setup */
 };
 
 struct LatencyRange {
