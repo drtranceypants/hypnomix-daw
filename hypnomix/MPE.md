@@ -66,7 +66,8 @@ While it is on:
 
 - **Channel modes.** The playback and capture channel filter and force modes are refused (a warning, nothing
   changes). `track_set_mpe` refuses a track that has one unless `clear_channel_filter`, which puts both back to all
-  channels; undo puts them back. A session file with both is loaded with the modes cleared.
+  channels, masks included (the playback mask is also the mute mask: muting sends sustain off and all-notes-off
+  only to the channels in it); undo puts the modes and masks back. A session file with both is loaded with the modes cleared.
 - **Discrete lists.** Every source the track captures, and every MIDI region made on it over MCP, gets Discrete
   interpolation for bend, channel pressure and CC 74 on all 16 channels (and per-note pressure lists it holds).
   Note: the engine already made a capture's *recorded* lists Discrete at the end of a take (upstream Ardour), so a
@@ -93,6 +94,14 @@ While it is on:
 Not covered: clips launched from cue slots (the trigger box) do not go through the playback filter; loop wraps send
 no burst (only real locates do); at session start the burst is sent more than once (restore, the initial locate),
 which is harmless.
+
+Known problem (found by the independent check, not fixed): the transport-start burst is sent by the process thread
+in the first rolling cycle, and the engine puts immediate events at the last sample of a cycle, so it reaches the
+instrument after whatever the clip plays in that cycle. Its reset all controllers then clears the global channel's
+values: a sustain pedal (CC 64) on the global channel at the very start is released when play starts (seen with the
+tap); one restored by the locate replay is probably released the same way (not tested). The setup is already sent
+after every locate and every stop, so the transport-start burst could be dropped, or sent ahead of the cycle's
+events; that is a design choice left open.
 
 Tested by `hypnomix/tests/mpe_track_test.py` (port 4946, in `run_all.sh`, about 45 s). Its tap is a test-only Lua DSP
 plug-in in the place of the instrument that prints every MIDI event it receives (the engine runs with `--verbose`):

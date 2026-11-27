@@ -1203,8 +1203,10 @@ MidiTrack::set_mpe (MPEConfig const& c_in, bool clear_channel_modes)
 			return "the track uses a channel filter or force mode, which MPE cannot work with: set clear_channel_filter to put both back to all channels";
 		}
 		_mpe = MPEConfig (); /* so that the modes can change */
-		set_playback_channel_mode (AllChannels, get_playback_channel_mask ());
-		set_capture_channel_mode (AllChannels, get_capture_channel_mask ());
+		/* all channels, masks included: the playback mask is also the mute mask (all-notes-off and sustain
+		 * off go only to the channels in it), and an MPE track uses every channel. Undo puts both back. */
+		set_playback_channel_mode (AllChannels, 0xffff);
+		set_capture_channel_mode (AllChannels, 0xffff);
 	}
 
 	const MPEConfig old = _mpe;

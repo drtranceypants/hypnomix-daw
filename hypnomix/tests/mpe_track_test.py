@@ -519,6 +519,11 @@ def t_refuse(eng, base, scratch, C):
     C.ok(node and 'zone="upper"' in node.group(0) and 'members="7"' in node.group(0)
          and 'member-bend-range="24"' in node.group(0) and 'global-bend-range="12"' in node.group(0),
          "refuse: the setting is saved in the session (<MPE> under the route)", node.group(0) if node else "none")
+    # clearing the filter for MPE sets the masks back to all 16 channels too (the playback mask is also the mute
+    # mask: all-notes-off and sustain off go only to the channels in it); undo puts the old masks back (above)
+    C.ok('playback-channel-mask="0xffff"' in m.group(0) and 'capture-channel-mask="0xffff"' in m.group(0),
+         "refuse: clear_channel_filter also sets both channel masks back to all channels",
+         " ".join(re.findall(r'\w+-channel-mask="[^"]*"', m.group(0))))
     # a hand-edited session: MPE on Src and a playback filter on Src: loads with the filter cleared
     edit(d, lambda x: add_route_child(set_route_attr(x, "Src", "playback-channel-mode", "FilterChannels"), "Src",
                                       '<MPE zone="lower" members="15" member-bend-range="48" global-bend-range="2"/>'))
