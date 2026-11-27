@@ -338,8 +338,10 @@ Notes:
   fixed 4096-event ring and a per-channel state guarded by a sequence counter: no allocation and no lock there. It is
   attached and detached under the engine's process lock, so it is never freed while a cycle runs.
 - Bend in semitones uses RPN 0 when the monitor saw one on that channel, else 48 on member channels and 2 on the global
-  channel (lower zone unless an upper-zone configuration message arrived); `rangeSource` says which. A track MPE
-  setting (B3) does not exist yet.
+  channel (lower zone unless an upper-zone configuration message arrived); `rangeSource` says which. As MPE has it, an
+  RPN 0 on one member channel sets the range of every member of its zone: a member channel uses the newer of its own
+  RPN 0 and the last one seen on another member of the same zone (`rangeSource` "rpn0 (zone)"). A track MPE setting
+  (B3) does not exist yet.
 - `expressionAfterNoteOn` counts bend, pressure or CC 74 events that arrive at the same sample as a note-on on their
   channel but after it: the controller sent them as the note's initial values, before the note-on.
 - The engine's `--midi "8 in, 8 out, Loopback"` option (Dummy backend) gives 8 MIDI loopback port pairs for tests:

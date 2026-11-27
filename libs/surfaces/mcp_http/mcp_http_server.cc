@@ -7923,8 +7923,13 @@ hxm_rpn_name (uint16_t p)
 static bool
 hxm_is_global (ARDOUR::MidiInputTap::State const& s, int c)
 {
-	if (c == 15 && s.upper_members >= 0) {
-		return true;
+	if (s.upper_members >= 0) {
+		if (c == 15) {
+			return true;
+		}
+		if (s.upper_members > 0 && c >= 15 - s.upper_members) {
+			return false; /* a member of the upper zone (15 members reach channel 1) */
+		}
 	}
 	return c == 0;
 }
@@ -7951,6 +7956,14 @@ static double
 hxm_range (ARDOUR::MidiInputTap::State const& s, int c, const char*& source)
 {
 	ARDOUR::MidiInputTap::Channel const& ch = s.ch[c];
+	/* MPE: RPN 0 on any member channel sets the range of every member of its zone, so a member uses the
+	 * newer of its own RPN 0 and the last one seen on another member channel */
+	const auto upper = [&s] (int k) { return s.upper_members > 0 && k < 15 && k >= 15 - s.upper_members; };
+	if (!hxm_is_global (s, c) && s.member_range_seen && upper (c) == upper (s.member_range_ch)
+	    && (!ch.range_seen || s.member_range_time > ch.range_time)) {
+		source = s.member_range_ch == c ? "rpn0" : "rpn0 (zone)";
+		return s.member_range_semis + s.member_range_cents / 100.0;
+	}
 	if (ch.range_seen) {
 		source = "rpn0";
 		return ch.range_semis + ch.range_cents / 100.0;

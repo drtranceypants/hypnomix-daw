@@ -76,6 +76,7 @@ public:
 		uint8_t  range_semis;     /* RPN 0 as last seen: semitones (msb) */
 		uint8_t  range_cents;     /* and cents (lsb) */
 		uint8_t  range_seen;
+		int64_t  range_time;      /* when RPN 0 was last seen here */
 		int64_t  last_on_time;    /* -1: none */
 		int64_t  last_off_time;   /* -1: none */
 		int64_t  last_bend_time;  /* -1: none */
@@ -104,6 +105,10 @@ public:
 		int8_t   lower_members;   /* -1: no MPE Configuration Message on channel 1 seen */
 		int8_t   upper_members;   /* -1: none on channel 16 */
 		int64_t  lower_cfg_time, upper_cfg_time;
+		/* RPN 0 last seen on a channel other than 1 and 16: MPE applies a member channel's bend range to
+		 * every member of its zone (controllers often send it on one member only) */
+		uint8_t  member_range_semis, member_range_cents, member_range_seen, member_range_ch;
+		int64_t  member_range_time;
 	};
 
 	MidiInputTap (uint32_t sample_rate)
@@ -259,6 +264,7 @@ private:
 		s.window_start = -1;
 		s.lower_members = s.upper_members = -1;
 		s.lower_cfg_time = s.upper_cfg_time = -1;
+		s.member_range_time = -1;
 		for (int c = 0; c < 16; ++c) {
 			Channel& ch      = s.ch[c];
 			ch.bend          = Centre;
@@ -432,6 +438,14 @@ private:
 						ch.range_semis = v;
 						ch.range_cents = 0;
 						ch.range_seen  = 1;
+						ch.range_time  = t;
+						if (c != 0 && c != 15) {
+							s.member_range_semis = v;
+							s.member_range_cents = 0;
+							s.member_range_seen  = 1;
+							s.member_range_ch    = (uint8_t)c;
+							s.member_range_time  = t;
+						}
 					} else if (ch.last_rpn.param == 6) {
 						if (c == 0) {
 							s.lower_members  = (int8_t)(v > 15 ? 15 : v);
@@ -448,6 +462,9 @@ private:
 					ch.last_rpn.lsb = v;
 					if (ch.last_rpn.param == 0) {
 						ch.range_cents = v;
+						if (c != 0 && c != 15 && s.member_range_ch == c) {
+							s.member_range_cents = v;
+						}
 					}
 				}
 				break;
