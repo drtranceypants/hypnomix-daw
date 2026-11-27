@@ -26,9 +26,10 @@ run () {   # name, command...
 run engine_smoke env PORT=4921 TMPDIR="$SCR/smoke" bash -c 'mkdir -p "$TMPDIR" && bash hypnomix/tests/engine_smoke.sh'
 run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
 run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
-# ACE EQ's cuts, ACE Compressor's Range / Auto Release / Mix, Hypnomix Saturator, offline (old sessions bit for bit
-# against the plug-ins before the change)
+# ACE EQ's cuts, ACE Compressor's Range / Auto Release / Mix, Hypnomix Saturator: offline (old sessions bit for bit
+# against the plug-ins before the change), then in the engine (catalog, latency, the chain over MCP, an old session)
 run eq_comp_saturator "$PY" hypnomix/tests/test_eq_comp_saturator.py
+run devices3_engine "$PY" hypnomix/tests/devices3_engine_test.py --engine hypnomix/engine/engine-dev --port 4967 --scratch "$SCR/devices3"
 # the mastering chain in this tree's own Lua interpreter and plug-ins (Warmth, the glue's Range and Auto Release)
 if test -x build/luasession/luasession; then
 	run lua_meters_build env HM_LUA=build "$PY" hypnomix/tests/test_lua_meters.py
