@@ -110,10 +110,12 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": 0, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["file_tick0_lost"],
-        "flips": "B4(b) (find why a controller at exactly tick 0 is lost when the engine rewrites the file)",
-        "why": "the first play still carries tick-0 controllers, but the file the engine writes back on save "
-                "loses them, so the next load plays the clip without its setup",
+        "expect": "xfail", "defects": ["collapsed", "file_collapsed"],
+        "absent": ["file_tick0_lost", "tick0_lost", "order", "file_order"],
+        "fixed_by": "B4(b) (an inclusive search of a control list sees its point at the start again) and B4(a)",
+        "flips": "collapsed needs B3 (as in setup_order)",
+        "why": "tick-0 controllers now play and are saved; only the global channel's collapsed configuration "
+                "message is left",
     },
     {
         "name": "dense16",

@@ -16,7 +16,7 @@ Defect tags (a scenario's expected failure names one of them):
               its note-on, or the setup's RPN / configuration controllers)
   missing, extra          anything else that did not match
 file_check adds, from the source file as the engine rewrote it on save (what the next load plays):
-  file_tick0_lost, file_order
+  file_tick0_lost, file_order, file_collapsed (tick 0 only: a controller's second value at one tick)
 """
 from collections import defaultdict
 
@@ -224,16 +224,26 @@ def file_check(written, path):
     have = defaultdict(int)
     for t, m in ev:
         have[(round(t * scale), m)] += 1
-    lost0 = 0
+    # a controller written twice at one tick on one channel keeps one value (see compare: "collapsed")
+    same = defaultdict(int)
+    for t, m in written:
+        if mpe_smf.kind(m) not in ("on", "off"):
+            same[(t, m[0], mpe_smf.kind(m))] += 1
+    lost0 = coll0 = 0
     for t, m in written:
         if t == 0:
             if have[(0, m)]:
                 have[(0, m)] -= 1
+            elif same.get((0, m[0], mpe_smf.kind(m)), 0) > 1:
+                coll0 += 1
             else:
                 lost0 += 1
     if lost0:
         tags.append("file_tick0_lost")
         det.append("%d tick-0 events lost from the file" % lost0)
+    if coll0:
+        tags.append("file_collapsed")
+        det.append("%d tick-0 events collapsed in the file (a second value of a controller at one tick)" % coll0)
     # setup order per channel: the sequence of setup CC numbers at each tick
     def seqs(evs, sc):
         d = defaultdict(list)

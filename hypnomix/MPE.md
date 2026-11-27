@@ -35,9 +35,9 @@ Damaging (each is an expected failure in the harness):
   configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick share CC 100, 101
   and 6, so the configuration message is lost: only the RPN 0 values survive. A clip cannot carry its own MPE
   setup in one burst; the engine has to send it (B3).
-- **Tick-0 loss in the rewritten file.** Controllers at exactly tick 0 still play the first time, but the file the
-  engine writes back on save loses them (68 of 75 events gone in the harness), so the next load plays the clip
-  without its setup.
+- **Tick-0 loss in the rewritten file (fixed by B4(b)).** Controllers at exactly tick 0 played the first time, but
+  the file the engine writes back on save lost them (68 of 75 events gone in the harness), and so did a second
+  play from the region start.
 - **Dense playback with Linear lists.** A dense 16-channel stream stops arriving part way: hundreds of written
   events are missing, a whole note can be lost, the other note-offs arrive only at stop, and with Linear lists a
   note-on can come before its own initial bend. With Discrete lists the same stream plays whole.
@@ -80,7 +80,8 @@ For each scenario it:
    rewrote on save.
 
 Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lost`, `missing`, `extra`, and from
-the rewritten file `file_order`, `file_tick0_lost`.
+the rewritten file `file_order`, `file_tick0_lost`, `file_collapsed` (a tick-0 controller's second value at
+one tick, told apart from a lost one).
 
 Each scenario has an expected verdict. A known defect is an expected failure (XFAIL): the scenario must fail and
 its failure must include the named tags and none of its `absent` tags (defects a landed step fixed: they
@@ -95,7 +96,7 @@ every scenario matched its expectation.
 | glide_discrete | the same with Discrete | pass | (control for A2) |
 | setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs B3 |
 | setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
-| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL file_tick0_lost | B4(b) |
+| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
 | dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL truncated | B4(e); A2 avoids it |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
 | record_start_chord | chord at tick 5, region at 0, recorded from 0; 4 takes | XFAIL start_lost in a take with capture latency, else pass | B4(b) record-start policy |
@@ -119,6 +120,16 @@ keep working: a time with no recorded tie falls back to the old order. Harness: 
 `order` or `file_order`; the new `setup_spaced` (configuration message one tick before the RPN 0s, so nothing
 collapses) passes whole.
 
+**(b) Tick 0 kept in a rewrite** (`libs/evoral/ControlList.cc`). Cause: the control list's search cache. A
+search that returns the point at time T steps the cache past it and sets `left = T`; the cache is only re-searched
+when `left > start`. So an *inclusive* search starting at exactly T (a new iterator at the start of the list)
+skipped the point at T. Playing the clip left every list's cache at its tick-0 point, and the save's iterator
+(from tick 0, inclusive) then lost those points: 68 of 75 in the harness (and a second play from the region start
+lost them too). An inclusive search at `left == start` now re-searches; a non-inclusive search steps past a point
+at exactly `start` instead of reporting the list as ended (which a cache re-searched by another reader did).
+Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); only the collapsed
+configuration message is left (`file_collapsed`, B3).
+
 ## Build plan status (engine steps)
 
 | Step | What | Status |
@@ -127,7 +138,7 @@ collapses) passes whole.
 | B1 | MIDI input: list ports, flag an MPE controller, connect it to a track; CoreMIDI virtual-source test | not started |
 | B2 | Per-note monitor (input tap, MCP read-out, page panel) | not started |
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | not started |
-| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a) done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
+| B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter (only after B1's test), (d) two state-tracker bugs, (e) truncation with Linear lists | (a), (b) tick 0 done (branch `mpe-order`); (c) waits for B1's CoreMIDI test |
 
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.
