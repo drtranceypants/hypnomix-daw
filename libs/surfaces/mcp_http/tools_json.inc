@@ -5152,7 +5152,7 @@ R"mcp(
     {
       "name": "cue_set_clip",
       "title": "Set Cue Slot Clip",
-      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot).",
+      "description": "Put a clip into a track's cue slot (Session view): a copy of an Arrangement region (region_id), an audio file (file: an absolute path, copied into the session like an import), or clear:true to empty the slot. Waits until the slot holds it (the engine loads clips in the background), then applies any settings given (launch_style, quantize, follow_action, tempo, ...) and returns the slot. Shows the track on the Cue page. Not an undo step (like dragging into a slot). A track with a clip in any slot stops playing its Arrangement regions (Ardour's triggerbox-overrides-disk-monitoring), and clearing the slot brings them back only after the session is reopened: put clips on a track of their own.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -6580,8 +6580,9 @@ dispatch_hx2_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
  * process thread, so cue_set_clip waits (on this service thread, polling the
  * UI thread) until the slot holds the new clip. Launches go into the box's
  * queue and start on the slot's quantization (a bar by default); launching
- * while the transport is stopped starts it, as in the Cue page. Trigger output
- * is mixed with the track's playlist, so loops belong on their own track.
+ * while the transport is stopped starts it, as in the Cue page. A track with a
+ * clip in any slot no longer plays its playlist (Ardour's session option
+ * triggerbox-overrides-disk-monitoring), so loops belong on their own track.
  *
  * A/B: a track's other playlists (from playlists_for_track) are the B versions
  * that hypnomix abset writes for clip fixes; ab_use_playlist switches which one

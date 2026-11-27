@@ -291,8 +291,10 @@ block in `mcp_http_server.cc` (`dispatch_hypnomix_cue_tool_call`). Test: `hypnom
 | `ab_list {track_id?}` | each track's playlists: the active one and the others (`{id, name, regions, active}`), e.g. the `B <finding>` copies of a hypnomix A/B session | read only |
 | `ab_use_playlist {track_id, playlist_id \| playlist_name}` | the track plays that playlist (only its own); seamless while playing | no (as the editor's playlist button) |
 
-Notes: a launched clip is mixed with the track's playlist (Ardour does not silence the Arrangement on that track),
-so loops go on their own track. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
+Notes: a track with a clip in any slot stops playing its Arrangement playlist, launched or not (Ardour's session
+option `triggerbox-overrides-disk-monitoring`, on by default), so loops go on their own track. Clearing the slot
+(`clear:true`) does not bring the Arrangement back until the session is reopened: Ardour does not recount the filled
+slots when a stopped clip is cleared. `cue_launch`, `cue_stop` and `scene_launch` are refused with `-32003` while an export
 runs. A launch while stopped starts the transport from where it is: bars are counted from the session's start, so the
 first clip starts at once only on a bar line. Slot settings reach the engine at its next cycle (the reply waits 60 ms).
 An empty plain playlist that no track plays is not saved (as in Ardour; an empty take is): switch to it before saving, or give it a region.
