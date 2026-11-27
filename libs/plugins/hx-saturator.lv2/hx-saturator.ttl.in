@@ -1,0 +1,121 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<http://ardour.org/credits.html>
+	a foaf:Person ;
+	foaf:name "Ardour Community" ;
+	foaf:homepage <http://ardour.org/> .
+
+<urn:hypnomix:saturator>
+    a lv2:Plugin, doap:Project, lv2:DistortionPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Drive" ;
+        lv2:symbol "drive" ;
+        lv2:default 0 ;
+        lv2:minimum -12 ;
+        lv2:maximum 36 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Curve" ;
+        lv2:symbol "curve" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 2 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Soft Sine" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Analog Clip" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Hard Clip" ; rdf:value 2 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Output" ;
+        lv2:symbol "output" ;
+        lv2:default 0 ;
+        lv2:minimum -36 ;
+        lv2:maximum 12 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Mix" ;
+        lv2:symbol "mix" ;
+        lv2:default 100 ;
+        lv2:minimum 0 ;
+        lv2:maximum 100 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Signal Latency" ;
+        lv2:symbol "latency" ;
+        lv2:minimum 0 ;
+        lv2:maximum 8192 ;
+        lv2:portProperty lv2:reportsLatency, lv2:integer ;
+        unit:unit unit:frame ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 6 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 7 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 8 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 9 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+Saturation in three curves: Soft Sine (rounded, the gentlest), Analog Clip (tanh) and Hard Clip, run at 4x the
+sample rate so the harmonics it adds do not fold back as aliasing. Drive pushes into the curve, Mix blends with the
+dry signal (kept in phase), Output sets the level after. A 3 Hz DC blocker keeps clipping from shifting the
+waveform. The curves saturate at -1.5 dBFS, so the ringing a band-limited clip makes stays under 0 dBFS (a
+safety knee above -0.9 dBFS backs that up). Latency 48 samples, reported
+to the host.
+""" ;
+
+    doap:name "Hypnomix Saturator" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <http://ardour.org/credits.html> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

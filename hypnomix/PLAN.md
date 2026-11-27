@@ -54,6 +54,16 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
+- **Tone, glue and warmth devices** (branch `devices3`, 2026-11-27; LIVE_GAPS #8, #7 and the saturator half of
+  #10): ACE EQ gains High Pass / Low Pass bands (12/24/48 dB/oct), ACE Compressor gains Range, Auto Release and
+  Mix (mono and stereo), both as appended ports whose defaults run the original code (old sessions bit-identical,
+  tested against the previous plug-in); new LV2 **Hypnomix Saturator** `urn:hypnomix:saturator`
+  (`libs/plugins/hx-saturator.lv2`: Soft Sine / Analog Clip / Hard Clip, 4x oversampled, 48 samples reported
+  latency). The mastering chain's Glue uses Range 3 dB and Auto Release, and its Warmth stage is the saturator,
+  added switched off, as in Live. No new MCP tools (the plug-ins are driven by the existing `plugin_*` tools).
+  Tests: `test_eq_comp_saturator.py`, `devices3_engine_test.py`, and `lua_meters_build` (the chain in this
+  tree's luasession), all in `run_all.sh`.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
