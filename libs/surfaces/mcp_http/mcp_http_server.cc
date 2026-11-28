@@ -9932,7 +9932,10 @@ hx_session_save_as (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		sa.switch_to         = switch_to;
 		sa.include_media     = true;
 		sa.copy_media        = copy_media;
-		sa.copy_external     = copy_media;
+		/* as the Save As dialog's default: files from outside the session folder stay
+		 * where they are (copy_external re-points the open session's sources, which
+		 * would leave the original pointing into the copy when switch_to is false) */
+		sa.copy_external     = false;
 
 		if (sess->save_as (sa) != 0) {
 			const std::string why = sa.failure_message.empty () ? std::string ("Save As failed") : sa.failure_message;

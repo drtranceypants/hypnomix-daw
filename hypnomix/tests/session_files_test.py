@@ -215,6 +215,11 @@ def main() -> int:
         )
         ok(os.path.isfile(os.path.join(sessions_root, "DemoNoSwitch", "DemoNoSwitch.ardour")), "save_as (switch_to=false) created DemoNoSwitch.ardour")
         ok(sa2.get("currentSessionName") == "DemoCopy", "save_as (switch_to=false) kept DemoCopy current")
+        ns_audio = os.path.join(sessions_root, "DemoNoSwitch", "interchange", "DemoNoSwitch", "audiofiles")
+        ns_wavs = [f for f in os.listdir(ns_audio) if f.lower().endswith(".wav")] if os.path.isdir(ns_audio) else []
+        ok(not ns_wavs, f"save_as (copy_media=false) did not copy audio ({ns_wavs})")
+        bad_arg = mcp.call_raw("session_save_as", {"new_name": "DemoOther", "folder": sessions_root, "bogus": 1})
+        ok("error" in bad_arg and not os.path.exists(os.path.join(sessions_root, "DemoOther")), "save_as refuses unknown arguments")
 
         # 6. session_save_template + refusal on existing name + overwrite
         st = mcp.call("session_save_template", {"name": "DemoTemplate", "description": "Lead with stock plug-in"})
