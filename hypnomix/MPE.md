@@ -130,7 +130,9 @@ it makes a virtual source every app on the Mac can see for a few seconds, and ru
 default output's own rate, no input device, nothing audible) builds `hypnomix/tests/mpe/coremidi_vsource.c` with
 clang, sends a setup burst, a 4-note chord with curves and two reused channels in real time, and checks that the
 engine lists the source by name, the track connects to it by its pretty name, the monitor shows all 266 events with
-the zone and every RPN 0, and the recording holds all 266 events including the global channel's same-tick setup.
+the zone and every RPN 0, and the recording holds all 266 events including the global channel's same-tick setup
+(tightened when the sequence began keeping displaced same-tick values; not yet re-run with `--coremidi`, which
+needs CoreAudio).
 
 ## Track MPE mode (step B3)
 
