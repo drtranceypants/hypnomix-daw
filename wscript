@@ -397,6 +397,7 @@ children = [
         'libs/plugins/hx-multiband.lv2',
         'libs/plugins/hx-redux.lv2',
         'libs/plugins/hx-drive.lv2',
+        'libs/plugins/hx-reverb.lv2',
         #'libs/plugins/a-vapor.lv2',
         # arch independent data
         'share/export',

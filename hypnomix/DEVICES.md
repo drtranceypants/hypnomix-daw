@@ -20,6 +20,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Multiband Dynamics (3-band upward/downward) | JS / ReaXcomp | **HypnoMix Multiband** LV2 `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`), 3-band LR4 | done, tested offline |
 | Live's Redux (bit depth, downsample, soft/hard, pre/post filter) | JS bitcrusher | **Hypnomix Redux** LV2 `urn:hypnomix:redux` (`libs/plugins/hx-redux.lv2`), zero latency | done, tested offline |
 | Live's Overdrive / Pedal / Erosion-style grit | JS overdrive/distortion | **Hypnomix Drive** LV2 `urn:hypnomix:drive` (`libs/plugins/hx-drive.lv2`), 4x oversampled | done, tested offline |
+| Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -159,6 +160,14 @@ A filter that is off (Pre/Post Filter at 20000 Hz, Band High at 20000 Hz) keeps 
 switching it on mid-signal does not click.
 
 Tested offline by `hypnomix/tests/test_redux_drive_plugins.py` (run_all `redux_drive_plugins`).
+
+**Hypnomix Reverb** (`urn:hypnomix:reverb`, `libs/plugins/hx-reverb.lv2`, plain C, GPLv2+). An 8-line Feedback Delay
+Network with a normalized 8x8 Hadamard feedback matrix, 4-stage input diffusion all-passes per channel, 6-tap stereo
+early reflections, per-line frequency-dependent decay (exact mid-band RT60 with high damping frequency/ratio and low
+damping ratio), subtle LFO delay modulation, 12 dB/oct Butterworth input low/high cuts, 0-250 ms pre-delay on the wet
+path, stereo width, lossless Freeze, Dry/Wet (0 % is dry bit for bit), and Enable. Zero latency. Control moves glide
+(Size over about 80 ms, the rest over about 15 ms), so moving Size, Decay, damping or Freeze does not click. Tested offline by
+`hypnomix/tests/test_reverb_plugin.py` (run_all `reverb_plugin`).
 
 ## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)
 

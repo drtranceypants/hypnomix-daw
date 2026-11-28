@@ -118,6 +118,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   48 samples latency). Tested offline by `test_redux_drive_plugins.py`; not yet loaded in the engine. A target
   sample rate for Redux is not built; carriers are a follow-up.
 
+- **Hypnomix Reverb** (branch `neon/r16-hx-reverb`, 2026-11-28): new LV2 `urn:hypnomix:reverb`
+  (`libs/plugins/hx-reverb.lv2`, plain C, GPLv2+): 8-line Hadamard FDN with input diffusion all-passes, early
+  reflections, per-line frequency-dependent decay, subtle delay modulation, 12 dB/oct input low/high cuts, 0-250 ms
+  pre-delay, stereo width, lossless Freeze, Dry/Wet, Enable, zero latency. Tested offline by
+  `hypnomix/tests/test_reverb_plugin.py` (`run_all.sh` entry `reverb_plugin`).
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
