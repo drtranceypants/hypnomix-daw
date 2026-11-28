@@ -135,6 +135,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `region/get_warp`, `region/set_warp`, `region/clear_warp` (Hypnomix warp maps)
 - `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range` (Hypnomix takes and comping, below)
 
+  Audio regions in `track_get_regions` and `region_get_info` also include `sourceFiles` (absolute path per channel, falling back to the source name if not a file source), `sourceStartSamples` (offset into the source file), `sourceLengthSamples` (region length inside the source file), `sourceChannels`, and `sourceFileLengthSamples` (whole file length), all in session-rate samples. For warped regions (`region_set_warp`), `sourceFiles` points to the rendered file under `audiofiles/warped/`; use `region_get_warp` for both `originalSources` and `playingSources`.
+
 ## MIDI Regions and Notes
 - `midi_region/add`
 - `midi_note/add`

@@ -2919,6 +2919,32 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 }
 
 static std::string
+hx_region_source_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	if (!ar) {
+		return std::string ();
+	}
+	const uint32_t     n_ch = ar->n_channels ();
+	std::ostringstream ss;
+	ss << ",\"sourceFiles\":[";
+	for (uint32_t k = 0; k < n_ch; ++k) {
+		std::shared_ptr<ARDOUR::Source> src = ar->source (k);
+		std::string                     p;
+		if (src) {
+			std::shared_ptr<ARDOUR::FileSource> fs = std::dynamic_pointer_cast<ARDOUR::FileSource> (src);
+			p                                      = fs ? std::string (fs->path ()) : std::string (src->name ());
+		}
+		ss << (k ? "," : "") << "\"" << json_escape (p) << "\"";
+	}
+	ss << "]"
+	   << ",\"sourceStartSamples\":" << ar->start_sample ()
+	   << ",\"sourceLengthSamples\":" << ar->length_samples ()
+	   << ",\"sourceChannels\":" << n_ch
+	   << ",\"sourceFileLengthSamples\":" << (n_ch > 0 ? ar->source_length (0).samples () : 0);
+	return ss.str ();
+}
+
+static std::string
 playlist_regions_json (const std::shared_ptr<ARDOUR::Playlist>& playlist, bool include_hidden)
 {
 	std::vector<std::shared_ptr<ARDOUR::Region>> regions;
@@ -2968,8 +2994,11 @@ playlist_regions_json (const std::shared_ptr<ARDOUR::Playlist>& playlist, bool i
 		   << ",\"hidden\":" << (region->hidden () ? "true" : "false")
 		   << ",\"muted\":" << (region->muted () ? "true" : "false")
 		   << ",\"locked\":" << (region->locked () ? "true" : "false")
-		   << ",\"positionLocked\":" << (region->position_locked () ? "true" : "false")
-		   << "}";
+		   << ",\"positionLocked\":" << (region->position_locked () ? "true" : "false");
+		if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
+			ss << hx_region_source_json (ar);
+		}
+		ss << "}";
 	}
 	ss << "]";
 	return ss.str ();
@@ -13965,7 +13994,8 @@ handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const st
 			   << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
 			   << ",\"fadeInActive\":" << (ar->fade_in_active () ? "true" : "false")
 			   << ",\"fadeOutActive\":" << (ar->fade_out_active () ? "true" : "false")
-			   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false");
+			   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false")
+			   << hx_region_source_json (ar);
 			structured.insert (close, fd.str ());
 		}
 	}
