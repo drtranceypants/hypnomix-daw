@@ -10121,6 +10121,72 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": false
       }
+    },
+    {
+      "name": "midi_virtual_note",
+      "description": "Send a note-on or note-off into HypnoMix Studio's virtual keyboard MIDI port so armed/monitored MIDI tracks play and record it immediately.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "velocity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          }
+        },
+        "required": [
+          "note",
+          "on"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "midi_virtual_panic",
+      "description": "Turn off all hanging notes on all 16 channels of the virtual keyboard MIDI port.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_virtual_route",
+      "description": "Route the virtual keyboard MIDI port to all record-armed MIDI tracks ('armed') or a specific MIDI track id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

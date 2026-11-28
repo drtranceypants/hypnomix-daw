@@ -111,6 +111,8 @@ run io_routing "$PY" hypnomix/tests/io_engine_test.py --engine hypnomix/engine/e
 run region_fx "$PY" hypnomix/tests/region_fx_engine_test.py --engine hypnomix/engine/engine-dev --port 5130 --scratch "$SCR/region-fx"
 # Consolidate (Cmd+J) over MCP (r22-eng-consolidate): region_consolidate, region_unconsolidate
 run consolidate "$PY" hypnomix/tests/consolidate_test.py --engine hypnomix/engine/engine-dev --port 5143 --scratch "$SCR/consolidate"
+# Virtual keyboard over MCP (r22-eng-virtual-keys): midi_virtual_note, midi_virtual_panic, midi_virtual_route
+run virtual_keys "$PY" hypnomix/tests/virtual_keys_test.py --engine hypnomix/engine/engine-dev --port 5144 --scratch "$SCR/virtual-keys"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

@@ -113,6 +113,7 @@
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
 #include "ardour/midi_port.h"      /* Hypnomix: MIDI inputs and the monitor */
+#include "ardour/async_midi_port.h" /* Hypnomix: virtual keyboard */
 #include "ardour/midi_input_tap.h"
 #include "ardour/midi_capture_ring.h"
 #include "ardour/port_manager.h"
@@ -328,7 +329,8 @@ canonical_tool_name (std::string tool_name)
 		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
 		"vca",         /* Hypnomix: vca_list, vca_create, vca_remove, ... */
 		"macro",       /* Hypnomix: macro_list, macro_set, macro_map, macro_unmap */
-		"rack"        /* Hypnomix: rack_create, rack_list, rack_set, rack_delete */
+		"rack",        /* Hypnomix: rack_create, rack_list, rack_set, rack_delete */
+		"midi_virtual" /* Hypnomix: midi_virtual_note, midi_virtual_panic, midi_virtual_route */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -16288,6 +16290,230 @@ dispatch_hx_consolidate_tool_call (ARDOUR::Session& session, PBD::EventLoop* loo
 
 /* ---- end of Hypnomix Consolidate ---- */
 
+/* ==== Hypnomix Virtual Keyboard (r22-eng-virtual-keys): midi_virtual_note, midi_virtual_panic, midi_virtual_route ==== */
+static std::mutex g_hx_vkbd_mu;
+static std::vector<std::pair<uint16_t, void*> > g_hx_vkbd_active; /* (channel<<8 | note, owning connection) */
+static void*                                    g_hx_vkbd_conn = 0; /* connection of the call being served (service thread only) */
+static std::string g_hx_vkbd_route_target = "armed";
+static std::vector<std::string> g_hx_vkbd_made; /* track inputs the "armed" route connected (dropped when disarmed) */
+
+/* true when a new connection was made */
+static bool
+hx_vkbd_connect_targets (ARDOUR::Session& session, const std::string& target)
+{
+	bool made  = false;
+	auto vport = session.vkbd_output_port ();
+	if (!vport) {
+		return false;
+	}
+	bool held;
+	{
+		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+		held = !g_hx_vkbd_active.empty ();
+	}
+	auto routes = session.get_routes ();
+	if (!routes) {
+		return false;
+	}
+	for (auto const& r : *routes) {
+		auto mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+		if (!mt || !mt->input ()) {
+			continue;
+		}
+		auto in_port = mt->input ()->midi (0);
+		if (!in_port) {
+			continue;
+		}
+		bool want = (target == "armed") ? mt->rec_enable_control ()->get_value () > 0.5 : (mt->id ().to_s () == target);
+		const std::string pn = in_port->name ();
+		bool connected = vport->connected_to (pn);
+		if (want && !connected) {
+			vport->connect (pn);
+			made = true;
+			if (target == "armed") {
+				std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+				if (std::find (g_hx_vkbd_made.begin (), g_hx_vkbd_made.end (), pn) == g_hx_vkbd_made.end ()) {
+					g_hx_vkbd_made.push_back (pn);
+				}
+			}
+		} else if (!want && connected) {
+			/* "armed": drop only connections it made itself, and not while a note is held (it would hang) */
+			bool drop = (target != "armed");
+			{
+				std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+				auto it = std::find (g_hx_vkbd_made.begin (), g_hx_vkbd_made.end (), pn);
+				if (it != g_hx_vkbd_made.end () && (drop || !held)) {
+					drop = true;
+					g_hx_vkbd_made.erase (it);
+				}
+			}
+			if (drop) {
+				vport->disconnect (pn);
+			}
+		}
+	}
+	return made;
+}
+
+/* owner == 0: everything (the panic tool); else only the notes a closed connection left on */
+static void
+hx_vkbd_send_panic (ARDOUR::Session& session, void* owner = 0)
+{
+	std::vector<uint16_t> release;
+	{
+		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+		for (auto i = g_hx_vkbd_active.begin (); i != g_hx_vkbd_active.end ();) {
+			if (!owner || i->second == owner) {
+				release.push_back (i->first);
+				i = g_hx_vkbd_active.erase (i);
+			} else {
+				++i;
+			}
+		}
+	}
+	if (owner && release.empty ()) {
+		return; /* every connection close lands here, the last ones while the server shuts down */
+	}
+	auto vport = session.vkbd_output_port ();
+	if (!vport) {
+		return;
+	}
+	for (uint16_t key : release) {
+		MIDI::byte buf[3] = { (MIDI::byte) (0x80 | ((key >> 8) & 0x0F)), (MIDI::byte) (key & 0x7F), 0 };
+		vport->write (buf, 3, 0);
+	}
+	if (!owner) {
+		for (int ch = 0; ch < 16; ++ch) {
+			MIDI::byte cc123[3] = { (MIDI::byte) (0xB0 | ch), 123, 0 };
+			vport->write (cc123, 3, 0);
+		}
+	}
+}
+
+static std::string
+hx_midi_virtual_note (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for midi_virtual_note.");
+	}
+	const pt::ptree& args = *args_opt;
+	auto note_opt = args.get_optional<int> ("note");
+	auto on_opt = args.get_optional<bool> ("on");
+	if (!note_opt || !on_opt) {
+		return jsonrpc_error (id, -32602, "note (0-127) and on (true/false) are required.");
+	}
+	int note = *note_opt;
+	bool on = *on_opt;
+	int vel = args.get<int> ("velocity", 100);
+	int ch = args.get<int> ("channel", 1);
+
+	if (note < 0 || note > 127) {
+		return jsonrpc_error (id, -32602, "note must be between 0 and 127.");
+	}
+	if (on && (vel < 1 || vel > 127)) {
+		return jsonrpc_error (id, -32602, "velocity must be between 1 and 127.");
+	}
+	if (!on && (vel < 0 || vel > 127)) {
+		return jsonrpc_error (id, -32602, "velocity must be between 0 and 127.");
+	}
+	if (ch < 1 || ch > 16) {
+		return jsonrpc_error (id, -32602, "channel must be between 1 and 16.");
+	}
+
+	auto vport = session.vkbd_output_port ();
+	if (!vport) {
+		return jsonrpc_error (id, -32603, "Virtual keyboard MIDI port is not available.");
+	}
+
+	std::string target;
+	{
+		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+		target = g_hx_vkbd_route_target;
+	}
+	if (on && hx_vkbd_connect_targets (session, target)) {
+		/* a connection made now takes effect a process cycle or two later: do not lose this note to it */
+		std::this_thread::sleep_for (std::chrono::milliseconds (100));
+	}
+
+	MIDI::byte buf[3] = {
+		(MIDI::byte) ((on ? 0x90 : 0x80) | ((ch - 1) & 0x0F)),
+		(MIDI::byte) (note & 0x7F),
+		(MIDI::byte) (on ? (vel & 0x7F) : 0)
+	};
+	vport->write (buf, 3, 0);
+
+	uint16_t key = (uint16_t) (((ch - 1) << 8) | (note & 0x7F));
+	{
+		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+		auto it = std::find_if (g_hx_vkbd_active.begin (), g_hx_vkbd_active.end (),
+		                        [key] (std::pair<uint16_t, void*> const& a) { return a.first == key; });
+		if (on) {
+			if (it == g_hx_vkbd_active.end ()) {
+				g_hx_vkbd_active.push_back (std::make_pair (key, g_hx_vkbd_conn));
+			} else {
+				it->second = g_hx_vkbd_conn;
+			}
+		} else if (it != g_hx_vkbd_active.end ()) {
+			g_hx_vkbd_active.erase (it);
+		}
+	}
+
+	std::ostringstream os;
+	os << "{\"ok\":true,\"note\":" << note << ",\"velocity\":" << (on ? vel : 0)
+	   << ",\"on\":" << (on ? "true" : "false") << ",\"channel\":" << ch << "}";
+	return hx_result (id, on ? "Virtual note on sent." : "Virtual note off sent.", os.str ());
+}
+
+static std::string
+hx_midi_virtual_panic (ARDOUR::Session& session, const std::string& id)
+{
+	hx_vkbd_send_panic (session);
+	return hx_result (id, "All virtual keyboard notes turned off.", "{\"ok\":true}");
+}
+
+static std::string
+hx_midi_virtual_route (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	std::string target = args_opt ? args_opt->get<std::string> ("track_id", args_opt->get<std::string> ("target", "armed")) : "armed";
+	if (target.empty ()) {
+		return jsonrpc_error (id, -32602, "target must be 'armed' or a MIDI track id.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, target, id] () -> std::string {
+		if (target != "armed") {
+			auto r = sess->route_by_id (PBD::ID (target));
+			if (!std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r)) {
+				return jsonrpc_error (id, -32602, "MIDI track not found: " + target);
+			}
+		}
+		{
+			std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+			g_hx_vkbd_route_target = target;
+		}
+		hx_vkbd_connect_targets (*sess, target);
+		return hx_result (id, "Virtual keyboard routed to " + target, "{\"ok\":true,\"target\":\"" + json_escape (target) + "\"}");
+	});
+}
+
+static bool
+dispatch_hx_vkbd_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_virtual/note") {
+		response = hx_guarded (id, [&] () { return hx_midi_virtual_note (session, root, id); });
+	} else if (tool_name == "midi_virtual/panic") {
+		response = hx_guarded (id, [&] () { return hx_midi_virtual_panic (session, id); });
+	} else if (tool_name == "midi_virtual/route") {
+		response = hx_guarded (id, [&] () { return hx_midi_virtual_route (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix Virtual Keyboard ---- */
+
 
 } // namespace
 
@@ -16499,8 +16725,11 @@ MCPHttpServer::handle_http_body_completion (struct lws* wsi, ClientContext& ctx)
 	}
 
 	try {
+		g_hx_vkbd_conn = wsi;
 		ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+		g_hx_vkbd_conn = 0;
 	} catch (std::exception const& e) {
+		g_hx_vkbd_conn = 0;
 		/* Hypnomix: a tool call missing a required argument threw out of the service thread */
 		ctx.response_body = jsonrpc_error ("null", -32602, std::string ("Invalid params: ") + e.what ());
 	} catch (...) {
@@ -21727,6 +21956,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 			return hx_consolidate_tool_response;
 		}
 
+		std::string hx_vkbd_tool_response; /* Hypnomix: virtual keyboard */
+		if (dispatch_hx_vkbd_tool_call (_session, _event_loop, tool_name, root, id, hx_vkbd_tool_response)) {
+			return hx_vkbd_tool_response;
+		}
+
 		std::string midi_region_tool_response;
 		if (dispatch_midi_region_tool_call (_session, tool_name, root, id, midi_region_tool_response)) {
 			return midi_region_tool_response;
@@ -21758,12 +21992,12 @@ MCPHttpServer::callback (struct lws* wsi, enum lws_callback_reasons reason, void
 			rc = handle_http_writeable (wsi, ctx);
 			break;
 		case LWS_CALLBACK_CLOSED:
-#ifdef LWS_CALLBACK_CLOSED_HTTP
+		/* Hypnomix: these are enum values, not macros, so an #ifdef never saw them and HTTP closes went unseen */
 		case LWS_CALLBACK_CLOSED_HTTP:
-#endif
-#ifdef LWS_CALLBACK_WSI_DESTROY
+#if LWS_LIBRARY_VERSION_MAJOR >= 2
 		case LWS_CALLBACK_WSI_DESTROY:
 #endif
+			hx_vkbd_send_panic (_session, wsi); /* notes this connection left on */
 			erase_client (wsi);
 			rc = 0;
 			break;

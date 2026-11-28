@@ -357,3 +357,5 @@ the same updater and the same virus-scanned release process. The full download c
 - **Region effects over MCP (built)**: `region_fx_list`, `region_fx_add`, `region_fx_remove`, `region_fx_set_enabled`, `region_fx_get_description`, `region_fx_set_parameter`, plus `fx_count` on `region_get_info`, with undo and session persistence (`hypnomix/tests/region_fx_engine_test.py`).
 - Consolidate over MCP (`r22-eng-consolidate`): `region_consolidate` (`render` via `Track::bounce_range` or `combine`
   via `Playlist::combine`) and `region_unconsolidate`, each one undo step (`hypnomix/tests/consolidate_test.py`).
+- Virtual keyboard over MCP (`r22-eng-virtual-keys`): `midi_virtual_note`, `midi_virtual_panic`, `midi_virtual_route`
+  writing directly to `Session::vkbd_output_port()` with client-disconnect panic (`hypnomix/tests/virtual_keys_test.py`).

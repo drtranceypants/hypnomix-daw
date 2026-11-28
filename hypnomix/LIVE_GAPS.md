@@ -178,3 +178,5 @@ format the user's free plug-ins come in.
   through the warp map and render from a whole-file region of the master source.
 - Consolidate (`r22-eng-consolidate`): `region_consolidate` (`render` / `combine`) and `region_unconsolidate` over MCP,
   one undo step.
+- Computer MIDI keyboard (`r22-eng-virtual-keys`): `midi_virtual_note`, `midi_virtual_panic`, `midi_virtual_route`
+  over MCP, feeding `Session::vkbd_output_port()` with low latency and disconnect panic.
