@@ -7570,7 +7570,7 @@ R"mcp(
     },
     {
       "name": "midi_map_learn_start",
-      "description": "Start MIDI learn for a track control (gain, pan, mute, solo, rec_arm), send level, plug-in parameter, or transport action (play, stop, record, loop). Automatically enables the Generic MIDI surface and binds the first incoming CC or note.",
+      "description": "Start MIDI learn for a track control (gain, pan, mute, solo, rec_arm), send level, plug-in parameter, or transport action (play, stop, record, loop). Automatically enables the Generic MIDI surface and binds the first incoming CC or note. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7607,7 +7607,7 @@ R"mcp(
     },
     {
       "name": "midi_map_set",
-      "description": "Update min/max range (0..1) and mode (absolute or relative) for a MIDI mapping.",
+      "description": "Update min/max range (0..1) and mode (absolute or relative) for a MIDI mapping. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7622,7 +7622,7 @@ R"mcp(
     },
     {
       "name": "midi_map_remove",
-      "description": "Remove a MIDI mapping by id.",
+      "description": "Remove a MIDI mapping by id. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
         "properties": { "id": { "type": "string" } },
@@ -7632,7 +7632,7 @@ R"mcp(
     },
     {
       "name": "midi_map_clear",
-      "description": "Clear all MIDI mappings in the session. Requires confirm: true.",
+      "description": "Clear all learned MIDI mappings in the session (a loaded controller binding map is left as it is). Requires confirm: true. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
         "properties": { "confirm": { "type": "boolean" } },

@@ -10037,7 +10037,7 @@ hx_midi_map_learn_start (ARDOUR::Session& session, PBD::EventLoop* loop, const p
 			return jsonrpc_error (id, -32602, "Requested control is not available on this track.");
 		}
 		if (!cp->midi_map_learn_start (ctrl, desc, port, timeout_ms, err)) {
-			return jsonrpc_error (id, -32603, err);
+			return jsonrpc_error (id, -32602, err);
 		}
 		std::ostringstream os;
 		os << "{\"ok\":true,\"learning\":true,\"target\":\"" << json_escape (desc)

@@ -252,6 +252,8 @@ private:
 	void on_transport_learn_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);
 	void on_transport_dispatch_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);
 	void start_learn_timeout (uint64_t gen, int timeout_ms, std::weak_ptr<PBD::Controllable> wc, bool is_transport);
+	bool learn_timed_out (uint64_t gen, std::weak_ptr<PBD::Controllable> wc, bool is_transport);
+	Glib::RefPtr<Glib::TimeoutSource> _learn_timeout_src;
 };
 
 #endif /* ardour_generic_midi_control_protocol_h */

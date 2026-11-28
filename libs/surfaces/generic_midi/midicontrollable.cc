@@ -201,7 +201,15 @@ MIDIControllable::control_to_midi (float val)
 	}
 
 	if (_controllable->is_gain_like()) {
-		return _controllable->internal_to_interface (val) * max_value_for_type ();
+		/* Hypnomix: the same min/max range as midi_to_control, so pick-up compares like with like */
+		float norm = _controllable->internal_to_interface (val);
+		float span = _max_range - _min_range;
+		if (std::fabs (span) > 1e-6f) {
+			norm = (norm - _min_range) / span;
+		}
+		if (norm < 0.f) norm = 0.f;
+		if (norm > 1.f) norm = 1.f;
+		return norm * max_value_for_type ();
 	}
 
 	float control_min = _controllable->lower ();

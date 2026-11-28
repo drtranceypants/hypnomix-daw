@@ -428,7 +428,7 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 | `midi_map_list {}` | lists all MIDI mappings (target, port, channel, CC/note, min, max, mode) and learn status | — |
 | `midi_map_set {id, min?, max?, mode?}` | sets min/max range (0..1) and absolute/relative mode on a MIDI mapping | session dirty (no engine undo) |
 | `midi_map_remove {id}` | removes one MIDI mapping | session dirty (no engine undo) |
-| `midi_map_clear {confirm: true}` | removes all MIDI mappings | session dirty (no engine undo) |
+| `midi_map_clear {confirm: true}` | removes all learned MIDI mappings (a loaded controller binding map stays) | session dirty (no engine undo) |
 
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.
