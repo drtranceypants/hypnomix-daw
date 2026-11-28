@@ -3262,7 +3262,7 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 			   << "}";
 		}
 	}
-	ss << "]}";
+	ss << "]}}";
 
 	return ss.str ();
 }
@@ -3290,7 +3290,6 @@ hx_region_source_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
 	   << ",\"sourceLengthSamples\":" << ar->length_samples ()
 	   << ",\"sourceChannels\":" << n_ch
 	   << ",\"sourceFileLengthSamples\":" << (n_ch > 0 ? ar->source_length (0).samples () : 0);
-	ss << "}";
 	return ss.str ();
 }
 
