@@ -56,10 +56,7 @@ teardown_record (EditorRecord& rec)
 	if (rec.is_vst3) {
 		if (auto p = rec.weak_plugin.lock ()) {
 			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (p)) {
-				if (Steinberg::IPlugView* v = vst3->view ()) {
-					v->removed ();
-				}
-				vst3->close_view ();
+				vst3->close_view (); /* calls IPlugView::removed () itself */
 			}
 		}
 	}

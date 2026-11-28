@@ -10895,14 +10895,14 @@ hx_plugin_editor_tool_open (ARDOUR::Session& session, PBD::EventLoop* event_loop
 			done = true;
 			cv.notify_one ();
 		});
-		if (queued) {
-			std::unique_lock<std::mutex> lk (mu);
-			cv.wait (lk, [&] { return done; });
-		} else {
-			do_open ();
+		if (!queued) {
+			return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 		}
+		std::unique_lock<std::mutex> lk (mu);
+		cv.wait (lk, [&] { return done; });
 	} else {
-		do_open ();
+		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
+		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 	}
 
 	if (!ok) {
@@ -10941,14 +10941,14 @@ hx_plugin_editor_tool_close (ARDOUR::Session& session, PBD::EventLoop* event_loo
 			done = true;
 			cv.notify_one ();
 		});
-		if (queued) {
-			std::unique_lock<std::mutex> lk (mu);
-			cv.wait (lk, [&] { return done; });
-		} else {
-			do_close ();
+		if (!queued) {
+			return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 		}
+		std::unique_lock<std::mutex> lk (mu);
+		cv.wait (lk, [&] { return done; });
 	} else {
-		do_close ();
+		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
+		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 	}
 	std::ostringstream res;
 	res << "{\"ok\":true,\"open\":false,\"closed\":" << (closed ? "true" : "false") << "}";
