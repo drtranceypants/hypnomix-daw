@@ -65,8 +65,9 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `automation_get`, `automation_write` (replace a range with guards or everything; linear or cosine S-curves; one undo
   step; gain, trim and send moves steeper than 7 dB/s refused unless `force`), `automation_clear`,
   `automation_set_state` for the fader, trim, pan, width, mute, sends and plug-in parameters (with bus, group and
-  feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
-  step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
+  feeder facts so the app can keep automation off a mixed bus; live `write`/`touch`/`latch` recording over MCP via
+  `AutomationWatch` and touch timeouts, thinned on stop); `tempo_get_map`, `tempo_set_points` (ramps, one undo
+  step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `automation_write_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
 - **Richer plug-in control descriptions and inline displays** (branch `neon/r16-eng-plugin-controls`):
   `plugin_get_description` adds `default`, `unit`, `step`, `stepKind`, and `group` (LV2 port group / Lua parameter

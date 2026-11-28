@@ -72,6 +72,7 @@
 #include "ardour/ardour.h"
 #include "ardour/audioengine.h"
 #include "ardour/audio_backend.h"
+#include "ardour/automation_watch.h"
 #include "ardour/control_protocol_manager.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/revision.h"
@@ -857,6 +858,7 @@ main (int argc, char* argv[])
 	}
 
 	AudioEngine::instance ()->set_session (s);
+	AutomationWatch::instance ().set_session (s);
 
 	PBD::ScopedConnectionList con;
 	BasicUI::AccessAction.connect_same_thread (con, std::bind (&on_access_action, std::placeholders::_1, std::placeholders::_2));
@@ -944,6 +946,7 @@ main (int argc, char* argv[])
 	 * session. Session::destroy() drops the protocols first, without
 	 * unloading; ARDOUR::cleanup() unloads the modules after the session is gone. */
 
+	AutomationWatch::instance ().set_session (0);
 	AudioEngine::instance ()->remove_session ();
 	delete s;
 	AudioEngine::instance ()->stop ();

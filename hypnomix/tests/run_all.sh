@@ -62,6 +62,8 @@ run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/m
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
 # Automation over MCP (LIVE_GAPS #13): list/get/write/clear/set_state, S-curves, the 7 dB/s check, undo, playback, reopen
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
+# Automation recording over MCP (write/touch/latch)
+run automation_write "$PY" hypnomix/tests/automation_write_test.py --engine hypnomix/engine/engine-dev --port 5080 --scratch "$SCR/automation-write"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
 # Latency and buffer info over MCP: engine_get_latency, track_get_latency, session_get_info.buffer_size
