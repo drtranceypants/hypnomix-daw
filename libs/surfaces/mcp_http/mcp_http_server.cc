@@ -2674,13 +2674,13 @@ is_midi_effect_plugin (const ARDOUR::PluginInfoPtr& info)
 }
 
 static bool
-	const std::string category = is_midi_effect_plugin (info) ? "midi_effect" : info->category;
 plugin_matches_search (const ARDOUR::PluginInfoPtr& info, const std::string& search_lower)
 {
 	if (search_lower.empty ()) {
 		return true;
 	}
 
+	const std::string category = is_midi_effect_plugin (info) ? "midi_effect" : info->category;
 	const std::string haystack = lower_ascii (
 	    info->name + " " + info->creator + " " + category + " " + info->category + " " + info->unique_id + " " + info->path);
 	return haystack.find (search_lower) != std::string::npos;
@@ -2986,11 +2986,6 @@ plug_insert_base_descriptor_json (
 		}
 		const std::string group_str = pip->parameter_group (controlid);
 
-		   << ",\"default\":" << default_val
-		   << ",\"unit\":\"" << json_escape (unit_str) << "\""
-		   << ",\"step\":" << step_val
-		   << ",\"stepKind\":\"" << step_kind << "\""
-		   << ",\"group\":\"" << json_escape (group_str) << "\""
 		ss << "{\"index\":" << ppi
 		   << ",\"number\":" << (ppi + 1)
 		   << ",\"controlId\":" << controlid
@@ -3003,7 +2998,12 @@ plug_insert_base_descriptor_json (
 		   << ",\"isInput\":" << (pip->parameter_is_input (controlid) ? "true" : "false")
 		   << ",\"isOutput\":" << (pip->parameter_is_output (controlid) ? "true" : "false")
 		   << ",\"isControl\":" << (pip->parameter_is_control (controlid) ? "true" : "false")
-		   << ",\"isHidden\":" << ((flags & 0x100) ? "true" : "false");
+		   << ",\"isHidden\":" << ((flags & 0x100) ? "true" : "false")
+		   << ",\"default\":" << default_val
+		   << ",\"unit\":\"" << json_escape (unit_str) << "\""
+		   << ",\"step\":" << step_val
+		   << ",\"stepKind\":\"" << step_kind << "\""
+		   << ",\"group\":\"" << json_escape (group_str) << "\"";
 
 		ss << ",\"scalePoints\":[";
 		bool first_scale = true;
@@ -4628,19 +4628,6 @@ struct HxStemItem {
 };
 
 
-	/* Hypnomix stems_export batch state */
-	bool                                                          is_stems = false;
-	std::string                                                   tap;
-	std::string                                                   folder;
-	int                                                           bit_depth = 24;
-	ARDOUR::ExportFormatBase::SampleRate                          sample_rate = ARDOUR::ExportFormatBase::SR_Session;
-	ARDOUR::ExportFormatBase::DitherType                          dither_type = ARDOUR::ExportFormatBase::D_None;
-	bool                                                          include_master_chain = true;
-	size_t                                                        stem_index = 0;
-	std::vector<HxStemItem>                                       stems;
-	std::vector<std::pair<std::weak_ptr<ARDOUR::Route>, bool> >   saved_solos;
-	std::vector<std::pair<std::weak_ptr<ARDOUR::Processor>, bool> > saved_master_plugins;
-	PBD::EventLoop*                                               loop = 0;
 struct HxExportJob {
 	std::string      id;
 	std::string      state; /* running, done, failed */
@@ -4656,6 +4643,20 @@ struct HxExportJob {
 	bool             have_loudness = false, have_dbtp = false;
 	std::chrono::steady_clock::time_point started, finished;
 	std::shared_ptr<ARDOUR::ExportProfileManager> manager;
+
+	/* Hypnomix stems_export batch state */
+	bool                                                          is_stems = false;
+	std::string                                                   tap;
+	std::string                                                   folder;
+	int                                                           bit_depth = 24;
+	ARDOUR::ExportFormatBase::SampleRate                          sample_rate = ARDOUR::ExportFormatBase::SR_Session;
+	ARDOUR::ExportFormatBase::DitherType                          dither_type = ARDOUR::ExportFormatBase::D_None;
+	bool                                                          include_master_chain = true;
+	size_t                                                        stem_index = 0;
+	std::vector<HxStemItem>                                       stems;
+	std::vector<std::pair<std::weak_ptr<ARDOUR::Route>, bool> >   saved_solos;
+	std::vector<std::pair<std::weak_ptr<ARDOUR::Processor>, bool> > saved_master_plugins;
+	PBD::EventLoop*                                               loop = 0;
 };
 
 static bool hx_stems_start_current_stem (ARDOUR::Session& s, const std::shared_ptr<HxExportJob>& job, std::string& err_out);
