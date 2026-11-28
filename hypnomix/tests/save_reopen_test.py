@@ -244,6 +244,11 @@ def build_session(m, audio_dir, sr=48000):
     # 6. Automation lanes of each kind on LeadVox
     alist = m.call("automation_list", {"track_id": lead_id})
     controls = {c["control"]: c for c in alist["controls"]}
+    send_ctrl = next((k for k in controls if k.startswith("send:")), None)
+    plug_ctrl = next((k for k in controls if k.startswith("plugin:")), None)
+    # every lane kind is required (pan_width only exists on panners with a width control)
+    if "pan_azimuth" not in controls or not send_ctrl or not plug_ctrl:
+        raise RuntimeError(f"missing automation lanes: {sorted(controls)}")
     m.call("automation_write", {
         "track_id": lead_id, "control": "gain",
         "points": [{"time": 0.0, "value": -6.0}, {"time": 4.0, "value": -2.0}],
@@ -271,14 +276,12 @@ def build_session(m, audio_dir, sr=48000):
         "points": [{"time": 0.0, "value": 0.0}, {"time": 2.0, "value": 1.0}, {"time": 3.0, "value": 0.0}],
         "mode": "replace-all", "state": "play",
     })
-    send_ctrl = next((k for k in controls if k.startswith("send:")), None)
     if send_ctrl:
         m.call("automation_write", {
             "track_id": lead_id, "control": send_ctrl,
             "points": [{"time": 0.0, "value": -12.0}, {"time": 4.0, "value": -4.0}],
             "mode": "replace-all", "state": "play",
         })
-    plug_ctrl = next((k for k in controls if k.startswith("plugin:")), None)
     if plug_ctrl:
         cinfo = controls[plug_ctrl]
         lo, hi = cinfo["min"], cinfo["max"]
@@ -414,6 +417,11 @@ def capture_state(m):
     # Strip transport sample/rolling from cue_list top-level if present
     state["cues"].pop("sample", None)
     state["cues"].pop("rolling", None)
+    # estimatedTempo is the loader's guess, not saved state (cue_list docs): a fresh clip reads the audio
+    # analysis (0 for these tones), a reopened one the clip tempo stored with it; "tempo" is the saved value
+    for ct in state["cues"].get("tracks", []):
+        for slot in ct.get("slots", []):
+            slot.pop("estimatedTempo", None)
     state["ab_list"] = m.call("ab_list")
 
     tlist = m.call("tracks_list", {"includeHidden": True})
@@ -443,25 +451,21 @@ def capture_state(m):
                 rid = r.get("regionId") or r.get("id")
                 rinfo = m.call("region_get_info", {"regionId": rid})
                 rd = {"info": rinfo}
-                if t.get("type") == "audio":
-                    try:
-                        rd["warp"] = m.call("region_get_warp", {"region_id": rid})
-                    except Exception:
-                        pass
-                elif t.get("type") == "midi":
+                # tracks_list types are "audio_track" / "midi_track"
+                if t.get("type") == "audio_track":
+                    rd["warp"] = m.call("region_get_warp", {"region_id": rid})
+                elif t.get("type") == "midi_track":
                     rd["midi_notes"] = m.call("midi_note_list", {"regionId": rid})
                     rd["midi_json"] = m.call("midi_note_get_json", {"regionId": rid})
                 rdetails[str(rid)] = rd
             td["region_details"] = rdetails
 
-            try:
+            if t.get("type") == "audio_track":  # takes and comping are audio-only
                 td["playlists"] = m.call("playlist_list", {"track_id": tid, "include_regions": True})
                 td["takes"] = m.call("take_list", {"track_id": tid, "include_regions": True})
-            except Exception:
-                pass
 
         # MPE (MIDI tracks)
-        if regs is not None and t.get("type") == "midi":
+        if regs is not None and t.get("type") == "midi_track":
             mpe = m.call("track_get_mpe", {"track_id": tid})
             # setupsSent is documented as "bursts sent since the session opened"
             mpe.pop("setupsSent", None)

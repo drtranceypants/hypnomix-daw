@@ -123,6 +123,8 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),
   `tempo_set_meter`. Test `hypnomix/tests/tempo_test.py`. Still open: hypnomix reading ramps exactly and
   `tempomap`/`breathe` writing Ardour tempo maps (app side), and audio following the map (#2).
+- Save and reopen (round 3, `hypnomix/tests/save_reopen_test.py`): everything the MCP tools can set survives two
+  save/reopen cycles field for field. Gaps: VCAs and solo isolate/safe have no MCP tools, so they are not covered.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

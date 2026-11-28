@@ -899,6 +899,25 @@ main (int argc, char* argv[])
 		fail ("MCP HTTP surface is not accepting connections on port " + std::to_string (o.port));
 	}
 
+	/* let the process thread run a few cycles (after any pending locate) before READY: play-mode
+	 * automation is applied by the process cycle, not by loading, so without this an automated fader
+	 * read right after READY shows its stored value for ~0.1 s (tests/save_reopen_test.py) */
+	{
+		AudioEngine* const ae   = AudioEngine::instance ();
+		const samplecnt_t  need = 4 * (samplecnt_t) ae->samples_per_cycle ();
+		samplecnt_t        from = -1;
+		for (int i = 0; i < 200; ++i) {
+			const samplecnt_t now = ae->processed_samples ();
+			if (from < 0 || now < from || s->locate_pending ()) {
+				from = now;
+			} else if (now >= from + need) {
+				break;
+			}
+			while (Glib::MainContext::get_default ()->iteration (false)) { }
+			Glib::usleep (10000);
+		}
+	}
+
 	say ("READY port=" + std::to_string (o.port) + " ws=" + (ws ? "1" : "0") + " backend=" + quote (o.backend) + " rate=" + std::to_string (s->nominal_sample_rate ()) + " session=" + quote (o.dir) + " snapshot=" + quote (o.snapshot) + " new=" + (is_new ? "1" : "0") + " pid=" + std::to_string ((long)getpid ()));
 
 	/* poll the quit flag from the main loop (signal handlers only set it) */
