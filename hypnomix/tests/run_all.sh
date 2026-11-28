@@ -105,6 +105,8 @@ run midi_effects "$PY" hypnomix/tests/midi_effects_test.py --engine hypnomix/eng
 run racks_serial "$PY" hypnomix/tests/racks_serial_test.py --engine hypnomix/engine/engine-dev --port 5042 --scratch "$SCR/racks-serial"
 # LV2 plug-in file properties over MCP: plugin_get_files, plugin_set_file (ACE Fluid Synth + hx-pathtest.lv2)
 run plugin_file "$PY" hypnomix/tests/plugin_file_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/plugin-file"
+# Audio I/O routing and monitoring over MCP: io_list_hardware, track_get_io, tracks_from_inputs, route outputs, monitoring
+run io_routing "$PY" hypnomix/tests/io_engine_test.py --engine hypnomix/engine/engine-dev --port 5134 --scratch "$SCR/io-routing"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

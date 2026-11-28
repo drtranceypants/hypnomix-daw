@@ -70,6 +70,7 @@
 #include "pbd/xml++.h"
 #include "ardour/uri_map.h"
 #include "ardour/variant.h"
+#include "ardour/monitor_control.h"
 
 #include "ardour/amp.h"
 #include "ardour/audio_track.h"
@@ -3136,6 +3137,14 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 	ss << ",\"recSafe\":";
 	if (rec_safe) {
 		ss << (rec_safe->get_value () > 0.5 ? "true" : "false");
+	} else {
+		ss << "null";
+	}
+
+	ss << ",\"monitoring\":";
+	if (std::shared_ptr<ARDOUR::MonitorControl> mon = route->monitoring_control ()) {
+		const int mv = static_cast<int> (mon->get_value ());
+		ss << "\"" << (mv == ARDOUR::MonitorInput ? "input" : (mv == ARDOUR::MonitorDisk ? "disk" : "auto")) << "\"";
 	} else {
 		ss << "null";
 	}
@@ -9645,6 +9654,524 @@ dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 }
 
 /* ---- end of Hypnomix MIDI inputs and monitor ---- */
+
+
+/* ==== Hypnomix audio I/O routing: io_list_hardware, track_get_io, track_connect_input,
+ * track_disconnect_input, route_connect_output, route_disconnect_output, route_set_output_auto,
+ * tracks_from_inputs, track_set_monitoring ==== */
+
+static std::vector<std::string>
+hxio_hardware_ports (bool for_input)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	std::vector<std::string> ports, out;
+	if (!ae || !ae->running ()) {
+		return out;
+	}
+	ae->get_ports (std::string (), ARDOUR::DataType::AUDIO, for_input ? ARDOUR::IsOutput : ARDOUR::IsInput, ports);
+	for (auto const& p : ports) {
+		if (ae->port_is_physical (p)) {
+			out.push_back (p);
+		}
+	}
+	return out;
+}
+
+static std::string
+hxio_resolve_audio_port (std::string const& given, bool for_input, std::string& err)
+{
+	ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+	if (!ae || !ae->running ()) {
+		err = "The audio engine is not running";
+		return std::string ();
+	}
+	std::vector<std::string> all;
+	ae->get_ports (std::string (), ARDOUR::DataType::AUDIO, for_input ? ARDOUR::IsOutput : ARDOUR::IsInput, all);
+	for (auto const& p : all) {
+		if (p == given) {
+			return p;
+		}
+	}
+	std::vector<std::string> hw = hxio_hardware_ports (for_input);
+	std::vector<std::string> hits;
+	for (auto const& p : hw) {
+		if (ae->get_pretty_name_by_name (p) == given || ae->get_hardware_port_name_by_name (p) == given || ae->short_port_name_from_port_name (p) == given) {
+			hits.push_back (p);
+		}
+	}
+	if (hits.size () == 1) {
+		return hits[0];
+	}
+	err = hits.empty () ? std::string ("No ") + (for_input ? "audio input" : "audio output") + " port named '" + given + "' (see io_list_hardware)"
+	                    : "More than one port is called '" + given + "': give its full name from io_list_hardware";
+	return std::string ();
+}
+
+static std::string
+hxio_io_channels_json (std::shared_ptr<ARDOUR::IO> const& io)
+{
+	std::ostringstream ss;
+	ss << "[";
+	if (io) {
+		const uint32_t n = io->n_ports ().n_audio ();
+		for (uint32_t i = 0; i < n; ++i) {
+			ss << (i ? "," : "") << hxm_str_list (hxm_connections (io->ports ()->port (ARDOUR::DataType::AUDIO, i)));
+		}
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hxio_list_hardware (PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "direction" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string dir = hx_arg_string (root, { "direction" }).value_or ("input");
+	if (dir != "input" && dir != "output") {
+		return jsonrpc_error (id, -32602, "direction must be input or output");
+	}
+	const bool for_input = (dir == "input");
+	return hx_run_on_ui (loop, id, 10000, [for_input, dir, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::vector<std::string> hw = hxio_hardware_ports (for_input);
+		std::ostringstream ss;
+		ss << "{\"backend\":\"" << json_escape (ae->current_backend_name ()) << "\",\"direction\":\"" << dir << "\",\"ports\":[";
+		for (size_t i = 0; i < hw.size (); ++i) {
+			ss << (i ? "," : "") << "{\"port\":\"" << json_escape (hw[i]) << "\",\"pretty_name\":\""
+			   << json_escape (ae->get_pretty_name_by_name (hw[i])) << "\",\"channel\":" << i << "}";
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 hardware audio %2 port(s)", hw.size (), dir), ss.str ());
+	});
+}
+
+static std::string
+hxio_track_get_io (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "route_id", "routeId", "id" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId", "route_id", "routeId", "id" }).value_or ("");
+	if (tid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+		   << "\",\"inputs\":" << hxio_io_channels_json (r->input ()) << ",\"outputs\":" << hxio_io_channels_json (r->output ()) << "}";
+		return hx_result (id, r->name () + " audio I/O", ss.str ());
+	});
+}
+
+/* True when route 'a' feeds route 'b' through the actual port connections (any depth). */
+static bool
+hxio_feeds (std::shared_ptr<ARDOUR::RouteList const> const& rl, std::shared_ptr<ARDOUR::Route> const& a,
+            std::shared_ptr<ARDOUR::Route> const& b, std::set<ARDOUR::Route*>& seen)
+{
+	if (!seen.insert (a.get ()).second) {
+		return false;
+	}
+	for (auto const& n : *rl) {
+		if (n != a && a->output () && n->input () && a->output ()->connected_to (n->input ())) {
+			if (n == b || hxio_feeds (rl, n, b, seen)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* True when connecting route r's output to the input port 'dest' would make r feed itself
+ * (dest belongs to r, or to a route that already feeds r). Hardware ports never do. */
+static bool
+hxio_output_would_loop (ARDOUR::Session& sess, std::shared_ptr<ARDOUR::Route> const& r, std::string const& dest)
+{
+	std::shared_ptr<ARDOUR::RouteList const> rl = sess.get_routes ();
+	for (auto const& d : *rl) {
+		const uint32_t n = d->input () ? d->input ()->n_ports ().n_audio () : 0;
+		for (uint32_t i = 0; i < n; ++i) {
+			std::shared_ptr<ARDOUR::Port> p = d->input ()->ports ()->port (ARDOUR::DataType::AUDIO, i);
+			if (p && (p->name () == dest || ARDOUR::AudioEngine::instance ()->make_port_name_non_relative (p->name ()) == dest)) {
+				std::set<ARDOUR::Route*> seen;
+				return d == r || hxio_feeds (rl, d, r, seen);
+			}
+		}
+	}
+	return false;
+}
+
+/* True when connecting route r's input to the output port 'src' would make r feed itself
+ * (src belongs to r, or to a route that r already feeds). Hardware ports never do. */
+static bool
+hxio_input_would_loop (ARDOUR::Session& sess, std::shared_ptr<ARDOUR::Route> const& r, std::string const& src)
+{
+	std::shared_ptr<ARDOUR::RouteList const> rl = sess.get_routes ();
+	for (auto const& s : *rl) {
+		const uint32_t n = s->output () ? s->output ()->n_ports ().n_audio () : 0;
+		for (uint32_t i = 0; i < n; ++i) {
+			std::shared_ptr<ARDOUR::Port> p = s->output ()->ports ()->port (ARDOUR::DataType::AUDIO, i);
+			if (p && (p->name () == src || ARDOUR::AudioEngine::instance ()->make_port_name_non_relative (p->name ()) == src)) {
+				std::set<ARDOUR::Route*> seen;
+				return s == r || hxio_feeds (rl, r, s, seen);
+			}
+		}
+	}
+	return false;
+}
+
+static std::string
+hxio_route_port_conn (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id, bool is_input, bool connect)
+{
+	std::string bad;
+	const char* id_key = is_input ? "track_id" : "route_id";
+	if (connect ? hx2_unknown_args (root, { "track_id", "trackId", "route_id", "routeId", "id", "channel", "port", "exclusive" }, bad)
+	            : hx2_unknown_args (root, { "track_id", "trackId", "route_id", "routeId", "id", "channel", "port" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id", "trackId", "route_id", "routeId", "id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, std::string ("Missing ") + id_key);
+	}
+	if (!is_decimal_pbd_id_string (rid)) {
+		return jsonrpc_error (id, -32602, std::string (id_key) + " must be a decimal id string (from tracks_list)");
+	}
+	const int64_t ch_in = root.get<int64_t> ("params.arguments.channel", 0);
+	if (ch_in < 0 || ch_in > 1024) {
+		return jsonrpc_error (id, -32602, "channel must be >= 0");
+	}
+	const uint32_t ch = static_cast<uint32_t> (ch_in);
+	const std::optional<std::string> given = hx_arg_string (root, { "port" });
+	if (connect && (!given || given->empty ())) {
+		return jsonrpc_error (id, -32602, "Missing port");
+	}
+	std::optional<bool> excl;
+	if (!hxm_tristate (root, { "exclusive" }, excl)) {
+		return jsonrpc_error (id, -32602, "exclusive must be true or false");
+	}
+	const bool        exclusive = excl.value_or (false);
+	ARDOUR::Session*  sess      = &session;
+	const std::string want      = given.value_or ("");
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, ch, want, exclusive, is_input, connect, id_key, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, std::string (id_key) + " is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::IO> io = is_input ? r->input () : r->output ();
+		if (!io || ch >= io->n_ports ().n_audio ()) {
+			return jsonrpc_error (id, -32602, is_input ? "That track has no audio input on that channel" : "That route has no audio output on that channel");
+		}
+		std::shared_ptr<ARDOUR::Port> ap = io->ports ()->port (ARDOUR::DataType::AUDIO, ch);
+		if (!ap) {
+			return jsonrpc_error (id, -32602, "Audio port not found on that channel");
+		}
+		std::string name;
+		if (!want.empty ()) {
+			std::string err;
+			name = hxio_resolve_audio_port (want, is_input, err);
+			if (name.empty ()) {
+				if (!connect && ap->connected_to (want)) {
+					name = want;
+				} else {
+					return jsonrpc_error (id, -32602, err);
+				}
+			}
+		}
+		if (connect && !is_input && !name.empty () && hxio_output_would_loop (*sess, r, name)) {
+			return jsonrpc_error (id, -32602, "That connection would create a feedback loop (the destination already feeds this route)");
+		}
+		if (connect && is_input && !name.empty () && hxio_input_would_loop (*sess, r, name)) {
+			return jsonrpc_error (id, -32602, "That connection would create a feedback loop (this track already feeds the source)");
+		}
+		const std::vector<std::string> before = hxm_connections (ap);
+		int rv = 0;
+		if (connect) {
+			if (exclusive) {
+				for (auto const& c : before) {
+					if (c != name) {
+						rv |= io->disconnect (ap, c);
+					}
+				}
+			}
+			if (!ap->connected_to (name)) {
+				rv |= io->connect (ap, name);
+			}
+		} else if (!name.empty ()) {
+			if (ap->connected_to (name)) {
+				rv |= io->disconnect (ap, name);
+			}
+		} else {
+			for (auto const& c : before) {
+				rv |= io->disconnect (ap, c);
+			}
+		}
+		const std::vector<std::string> after = hxm_connections (ap);
+		if (rv) {
+			return jsonrpc_error (id, -32000, "The engine refused the connection change (now connected to: " + (after.empty () ? std::string ("nothing") : after[0]) + ")");
+		}
+		std::ostringstream ss;
+		ss << "{\"" << (is_input ? "trackId" : "routeId") << "\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+		   << "\",\"channel\":" << ch << ",\"" << (is_input ? "inputPort" : "outputPort") << "\":\"" << json_escape (ap->name ())
+		   << "\",\"changed\":" << (before != after ? "true" : "false") << ",\"previous\":" << hxm_str_list (before)
+		   << ",\"connections\":" << hxm_str_list (after) << "}";
+		const std::string kind = is_input ? "audio input" : "audio output";
+		return hx_result (id, after.empty () ? r->name () + "'s " + kind + " is connected to nothing" : r->name () + "'s " + kind + ": " + after[0], ss.str ());
+	});
+}
+
+static std::string
+hxio_route_set_output_auto (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "route_id", "routeId", "track_id", "trackId", "id" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "route_id", "routeId", "track_id", "trackId", "id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing route_id");
+	}
+	if (!is_decimal_pbd_id_string (rid)) {
+		return jsonrpc_error (id, -32602, "route_id must be a decimal id string (from tracks_list)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r || !r->output ()) {
+			return jsonrpc_error (id, -32602, "route_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::IO> out = r->output ();
+		const uint32_t n_out = out->n_ports ().n_audio ();
+		if (r != sess->master_out () && sess->master_out () && [&] () { std::set<ARDOUR::Route*> seen; return hxio_feeds (sess->get_routes (), sess->master_out (), r, seen); } ()) {
+			return jsonrpc_error (id, -32602, "Sending this route to the master bus would create a feedback loop (the master bus already feeds it)");
+		}
+		for (uint32_t i = 0; i < n_out; ++i) {
+			std::shared_ptr<ARDOUR::Port> p = out->ports ()->port (ARDOUR::DataType::AUDIO, i);
+			for (auto const& c : hxm_connections (p)) {
+				out->disconnect (p, c);
+			}
+		}
+		if (r == sess->master_out ()) {
+			std::vector<std::string> hw = hxio_hardware_ports (false);
+			for (uint32_t i = 0; i < n_out && i < hw.size (); ++i) {
+				out->connect (out->ports ()->port (ARDOUR::DataType::AUDIO, i), hw[i]);
+			}
+		} else if (sess->master_out () && sess->master_out ()->input ()) {
+			std::shared_ptr<ARDOUR::IO> min = sess->master_out ()->input ();
+			const uint32_t n_min = min->n_ports ().n_audio ();
+			if (n_min > 0) {
+				for (uint32_t i = 0; i < n_out; ++i) {
+					std::shared_ptr<ARDOUR::Port> dst = min->ports ()->port (ARDOUR::DataType::AUDIO, i % n_min);
+					if (dst) {
+						out->connect (out->ports ()->port (ARDOUR::DataType::AUDIO, i), dst->name ());
+					}
+				}
+			}
+		}
+		std::ostringstream ss;
+		ss << "{\"routeId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+		   << "\",\"outputs\":" << hxio_io_channels_json (out) << "}";
+		return hx_result (id, r->name () + " output restored to default", ss.str ());
+	});
+}
+
+struct HxRemoveRoutesUndoCommand : public PBD::Command {
+	ARDOUR::Session&         _sess;
+	std::vector<std::string> _ids;
+	HxRemoveRoutesUndoCommand (ARDOUR::Session& s, std::vector<std::string> ids)
+		: PBD::Command ("tracks from inputs"), _sess (s), _ids (std::move (ids)) {}
+	void operator() () override {}
+	void undo () override {
+		std::shared_ptr<ARDOUR::RouteList> rl (new ARDOUR::RouteList);
+		for (auto const& id : _ids) {
+			if (auto r = route_by_mcp_id (_sess, id)) {
+				rl->push_back (r);
+			}
+		}
+		if (!rl->empty ()) {
+			_sess.remove_routes (rl);
+		}
+	}
+	XMLNode& get_state () const override { return *new XMLNode ("HxRemoveRoutesUndoCommand"); }
+};
+
+static std::string
+hxio_tracks_from_inputs (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "ports", "mono", "name_prefix", "namePrefix" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const pt::ptree* ports_node = hx_arg_node (root, { "ports" });
+	if (!ports_node) {
+		return jsonrpc_error (id, -32602, "Missing ports");
+	}
+	std::vector<std::string> raw_ports;
+	for (auto const& item : *ports_node) {
+		std::string p = item.second.get_value<std::string> ("");
+		if (!p.empty ()) {
+			raw_ports.push_back (p);
+		}
+	}
+	if (raw_ports.empty ()) {
+		return jsonrpc_error (id, -32602, "ports must be a non-empty array of port names");
+	}
+	std::optional<bool> mono_opt;
+	if (!hxm_tristate (root, { "mono" }, mono_opt)) {
+		return jsonrpc_error (id, -32602, "mono must be true or false");
+	}
+	const bool mono = mono_opt.value_or (true);
+	const std::string prefix = hx_arg_string (root, { "name_prefix", "namePrefix" }).value_or ("");
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, raw_ports, mono, prefix, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::vector<std::string> resolved;
+		for (auto const& rp : raw_ports) {
+			std::string err;
+			std::string full = hxio_resolve_audio_port (rp, true, err);
+			if (full.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+			resolved.push_back (full);
+		}
+		const size_t step = mono ? 1 : 2;
+		const size_t n_tracks = (resolved.size () + step - 1) / step;
+		std::vector<std::string> track_ids;
+		std::ostringstream tracks_ss;
+		tracks_ss << "[";
+		sess->begin_reversible_command ("tracks from inputs");
+		for (size_t i = 0; i < n_tracks; ++i) {
+			const std::string& p0 = resolved[i * step];
+			const std::string pretty = ae->get_pretty_name_by_name (p0);
+			std::string tname = pretty.empty () ? string_compose ("Input %1", i + 1) : pretty;
+			if (!prefix.empty ()) {
+				tname = prefix + " " + tname;
+			}
+			const int in_ch = (mono || (i * step + 1 >= resolved.size ())) ? 1 : 2;
+			std::list<std::shared_ptr<ARDOUR::AudioTrack>> created = sess->new_audio_track (
+			    in_ch, 2, std::shared_ptr<ARDOUR::RouteGroup> (), 1, tname,
+			    ARDOUR::PresentationInfo::max_order, ARDOUR::Normal, false, false);
+			if (created.empty () || !created.front ()) {
+				sess->commit_reversible_command ();
+				return jsonrpc_error (id, -32000, "Failed to create audio track");
+			}
+			std::shared_ptr<ARDOUR::AudioTrack> tr = created.front ();
+			/* Disconnect any auto-connected inputs and wire 1:1 to requested hardware input(s) */
+			std::vector<std::string> assigned;
+			for (int ch = 0; ch < in_ch; ++ch) {
+				std::shared_ptr<ARDOUR::Port> ap = tr->input ()->ports ()->port (ARDOUR::DataType::AUDIO, ch);
+				if (ap) {
+					for (auto const& c : hxm_connections (ap)) {
+						tr->input ()->disconnect (ap, c);
+					}
+					const std::string& src = resolved[i * step + ch];
+					tr->input ()->connect (ap, src);
+					assigned.push_back (src);
+				}
+			}
+			track_ids.push_back (tr->id ().to_s ());
+			tracks_ss << (i ? "," : "") << "{\"id\":\"" << json_escape (tr->id ().to_s ()) << "\",\"name\":\""
+			          << json_escape (tr->name ()) << "\",\"ports\":" << hxm_str_list (assigned) << "}";
+		}
+		sess->add_command (new HxRemoveRoutesUndoCommand (*sess, track_ids));
+		sess->commit_reversible_command ();
+		tracks_ss << "]";
+		std::ostringstream ss;
+		ss << "{\"trackIds\":" << hxm_str_list (track_ids) << ",\"tracks\":" << tracks_ss.str () << "}";
+		return hx_result (id, string_compose ("Created %1 track(s) from inputs", track_ids.size ()), ss.str ());
+	});
+}
+
+static std::string
+hxio_track_set_monitoring (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "id", "mode" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId", "id" }).value_or ("");
+	if (tid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, "track_id must be a decimal id string (from tracks_list)");
+	}
+	const std::string mode = hx_arg_string (root, { "mode" }).value_or ("");
+	ARDOUR::MonitorChoice choice = ARDOUR::MonitorAuto;
+	if (mode == "auto") {
+		choice = ARDOUR::MonitorAuto;
+	} else if (mode == "input") {
+		choice = ARDOUR::MonitorInput;
+	} else if (mode == "disk") {
+		choice = ARDOUR::MonitorDisk;
+	} else {
+		return jsonrpc_error (id, -32602, "mode must be auto, input or disk");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, mode, choice, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MonitorControl> mc = r->monitoring_control ();
+		if (!mc) {
+			return jsonrpc_error (id, -32602, "That route has no monitoring control");
+		}
+		sess->set_control (mc, static_cast<double> (choice), PBD::Controllable::NoGroup);
+		for (int i = 0; i < 40 && mc->monitoring_choice () != choice; ++i) {
+			std::this_thread::sleep_for (std::chrono::milliseconds (5));
+		}
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\",\"name\":\"" << json_escape (r->name ())
+		   << "\",\"monitoring\":\"" << mode << "\"}";
+		return hx_result (id, r->name () + " monitoring set to " + mode, ss.str ());
+	});
+}
+
+static bool
+dispatch_hxio_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "io_list_hardware" || tool_name == "io/list_hardware") {
+		response = hx_guarded (id, [&] () { return hxio_list_hardware (loop, root, id); });
+	} else if (tool_name == "track_get_io" || tool_name == "track/get_io") {
+		response = hx_guarded (id, [&] () { return hxio_track_get_io (session, loop, root, id); });
+	} else if (tool_name == "track_connect_input" || tool_name == "track/connect_input") {
+		response = hx_guarded (id, [&] () { return hxio_route_port_conn (session, loop, root, id, true, true); });
+	} else if (tool_name == "track_disconnect_input" || tool_name == "track/disconnect_input") {
+		response = hx_guarded (id, [&] () { return hxio_route_port_conn (session, loop, root, id, true, false); });
+	} else if (tool_name == "route_connect_output" || tool_name == "route/connect_output") {
+		response = hx_guarded (id, [&] () { return hxio_route_port_conn (session, loop, root, id, false, true); });
+	} else if (tool_name == "route_disconnect_output" || tool_name == "route/disconnect_output") {
+		response = hx_guarded (id, [&] () { return hxio_route_port_conn (session, loop, root, id, false, false); });
+	} else if (tool_name == "route_set_output_auto" || tool_name == "route/set_output_auto") {
+		response = hx_guarded (id, [&] () { return hxio_route_set_output_auto (session, loop, root, id); });
+	} else if (tool_name == "tracks_from_inputs" || tool_name == "tracks/from_inputs") {
+		response = hx_guarded (id, [&] () { return hxio_tracks_from_inputs (session, loop, root, id); });
+	} else if (tool_name == "track_set_monitoring" || tool_name == "track/set_monitoring") {
+		response = hx_guarded (id, [&] () { return hxio_track_set_monitoring (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix audio I/O routing ---- */
 
 
 /* ==== Hypnomix MPE: track_get_mpe (read only), track_set_mpe (changes the track; undoable) ====
@@ -20456,6 +20983,12 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hxm_tool_response;
 		if (dispatch_hxm_tool_call (_session, _event_loop, tool_name, root, id, hxm_tool_response)) {
 			return hxm_tool_response;
+		}
+
+		/* Hypnomix: audio I/O routing and monitoring */
+		std::string hxio_tool_response;
+		if (dispatch_hxio_tool_call (_session, _event_loop, tool_name, root, id, hxio_tool_response)) {
+			return hxio_tool_response;
 		}
 
 		std::string hx_mpe_tool_response; /* Hypnomix: track MPE mode */

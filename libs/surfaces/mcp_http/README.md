@@ -105,6 +105,12 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 ## Sends and Routing
 - `track/add_send`
 - `track/set_send_level`
+- `io_list_hardware` (Hypnomix: physical audio input/output ports)
+- `track_get_io` (Hypnomix: per-channel audio input/output connections)
+- `track_connect_input`, `track_disconnect_input` (Hypnomix: audio track input routing)
+- `route_connect_output`, `route_disconnect_output`, `route_set_output_auto` (Hypnomix: route output routing and default restore); a connection (output or track input) that would make a route feed itself (directly or through other routes) is refused
+- `tracks_from_inputs` (Hypnomix: 1:1 tracks from hardware inputs in one undo step)
+- `track_set_monitoring` (Hypnomix: `auto` / `input` / `disk`; also returned in `track/get_info`)
 - `track/set_send_position`
 - `track/remove_send`
 
