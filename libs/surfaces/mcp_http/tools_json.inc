@@ -7567,6 +7567,240 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "cue_record_arm",
+      "description": "Arm a Session cue slot on a track for recording from the track's input. The track must not be record-enabled for the Arrangement. Recording begins at the next quantized boundary while the transport rolls and finishes after bars (or the slot's capture duration, or when cue_record_stop / transport_stop is called).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID."
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based cue slot index (0 to 15)."
+          },
+          "bars": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional capture duration in bars (0 records until cue_record_stop or transport stop)."
+          },
+          "start_transport": {
+            "type": "boolean",
+            "description": "If true, start transport playback after arming the slot."
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "recordState": {
+            "type": "string"
+          },
+          "captureDurationBars": {
+            "type": "integer"
+          },
+          "transportRolling": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "cue_record_stop",
+      "description": "Disarm a Session cue slot (or all slots on the track) and stop cue slot recording. Pass stop_transport=true to stop transport playback immediately and finalize the capture, and wait=true to wait until the captured clip is loaded into the slot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID."
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional zero-based cue slot index to disarm; omit to disarm all slots on the track."
+          },
+          "stop_transport": {
+            "type": "boolean",
+            "description": "If true, stop transport playback immediately to finalize recording."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "If true, wait for recording to finish and the captured clip to appear in the slot."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "armed": {
+            "type": "boolean"
+          },
+          "hasClip": {
+            "type": "boolean"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "recordState": {
+            "type": "string"
+          },
+          "transportRolling": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_set_cue_record",
+      "description": "Enable or disable Session cue recording to the Arrangement timeline. While enabled and rolling, scene launches are recorded and written as cue markers on the timeline when transport stops.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "True to arm cue recording, false to disarm."
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "cueRecording": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "cue_capture_to_arrangement",
+      "description": "Copy a Session cue slot's clip onto the track's active Arrangement playlist as a region at at_sample (one undo step). Optionally place it on target_track_id instead.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Source track ID holding the cue slot."
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based cue slot index (0 to 15)."
+          },
+          "at_sample": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Timeline position in samples where the region will be placed."
+          },
+          "target_track_id": {
+            "type": "string",
+            "description": "Optional destination track ID (defaults to track_id)."
+          }
+        },
+        "required": [
+          "track_id",
+          "slot",
+          "at_sample"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "targetTrackId": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "sourceRegionId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "playlistId": {
+            "type": "string"
+          },
+          "startSample": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "endSample": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }
