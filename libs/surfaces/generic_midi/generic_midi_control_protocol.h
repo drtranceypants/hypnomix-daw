@@ -247,7 +247,7 @@ private:
 	std::atomic<uint64_t>       _learn_gen;
 	uint64_t                    _next_map_seq;
 
-	void ensure_midi_input_connected (const std::string& port_name);
+	bool ensure_midi_input_connected (const std::string& port_name, std::string& err);
 	void connect_transport_dispatch ();
 	void on_transport_learn_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);
 	void on_transport_dispatch_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);

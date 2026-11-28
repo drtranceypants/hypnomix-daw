@@ -7,13 +7,13 @@ out of system:midi_playback_dummy_2 which loops back into
 system:midi_capture_dummy_2, where Generic MIDI listens.
 
 Checks:
-- Refusals (bad target, missing track_id, bad transport action, clear without confirm, remove nonexistent)
+- Refusals (bad target, missing track_id, bad transport action, unknown port, clear without confirm, remove nonexistent)
 - midi_map_learn_start + midi_map_learn_cancel + timeout
 - Learning CC 20 to a track fader (gain), no jump when out of sync, pick-up sweep, follow & fast jump
 - Learning CC 22 to a plug-in parameter and sweeping through a fast-jump step (>=10)
 - Learning CC 21 to transport:stop while rolling (does not stop on learn; later CC stops)
 - min/max scaling via midi_map_set
-- Save and reopen session preserves gain, plug-in, and transport mappings with min/max
+- Save and reopen session preserves gain, plug-in, and transport mappings with min/max (the restored stop mapping still stops)
 - midi_map_remove and midi_map_clear on real mappings
 """
 import argparse, json, os, re, shutil, sys, tempfile, time, urllib.request
@@ -77,6 +77,7 @@ def build_cc_smf(path):
     # after reopen (played from beat 27): CC 5 then fast jump to 127
     cc(28, 20, 5)
     cc(28.5, 20, 127)
+    cc(28.9, 21, 100)          # restored transport:stop mapping must stop
     # after remove (played from beat 31)
     cc(32, 20, 5)
     cc(32.5, 20, 60)
@@ -155,6 +156,9 @@ def main():
         r_bad_tr = eng.raw("midi_map_learn_start", {"target": {"kind": "transport", "action": "rewind"}})
         check("refuse_bad_transport_action", "error" in r_bad_tr)
 
+        r_bad_port = eng.raw("midi_map_learn_start", {"target": {"kind": "gain", "track_id": rec}, "port": "nosuch:port"})
+        check("refuse_unknown_port", "error" in r_bad_port and "port" in str(r_bad_port.get("error", "")).lower(), r_bad_port)
+
         lst0 = eng.call("midi_map_list")
         check("initial_list_empty", lst0.get("ok") and lst0.get("mappings") == [] and not lst0.get("learning"))
 
@@ -174,6 +178,7 @@ def main():
         plist = av.get("plugins", av.get("items", []))
         pid = next((p.get("pluginId") or p.get("id") or p.get("uniqueId")
                     for p in plist if "Amp" in (p.get("name") or "")), None)
+        check("amp_plugin_available", bool(pid), plist[:3])
         if pid:
             eng.call("plugin_add_by_plugin_id", {"id": rec, "pluginId": str(pid)})
 
@@ -262,6 +267,8 @@ def main():
 
         # After reopen: CC 5 then fast jump to 127 -> must reach max (0.5 interface)
         play_until(27, 29)
+        s3 = eng.call("transport_get_state")
+        check("reopen_transport_mapping_dispatches", not (s3.get("rolling") or s3.get("isRolling")), s3)
         eng.call("transport_stop"); time.sleep(0.3)
         fr1 = fader(rec)
         check("reopen_fast_jump_reaches_max", abs(fr1.get("position", 0) - 0.5) < 0.02, fr1)

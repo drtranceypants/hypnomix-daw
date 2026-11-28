@@ -1977,17 +1977,24 @@ GenericMidiControlProtocol::remove_rid_from_selection (int rid)
 
 /* ==== Hypnomix: MIDI Map / Learn over MCP ==== */
 
-void
-GenericMidiControlProtocol::ensure_midi_input_connected (const std::string& port_name)
+bool
+GenericMidiControlProtocol::ensure_midi_input_connected (const std::string& port_name, std::string& err)
 {
 	if (!_input_port) {
-		return;
+		return true;
 	}
 	if (!port_name.empty () && port_name != "all") {
+		std::vector<std::string> outs;
+		AudioEngine::instance ()->get_ports ("", DataType::MIDI, IsOutput, outs);
+		std::string const full = AudioEngine::instance ()->make_port_name_non_relative (port_name);
+		if (std::find (outs.begin (), outs.end (), full) == outs.end ()) {
+			err = "MIDI input port not found: " + port_name + ".";
+			return false;
+		}
 		if (!_input_port->connected_to (port_name)) {
 			_input_port->connect (port_name);
 		}
-		return;
+		return true;
 	}
 	/* Default: connect all physical MIDI capture ports */
 	std::vector<std::string> ports;
@@ -1997,6 +2004,7 @@ GenericMidiControlProtocol::ensure_midi_input_connected (const std::string& port
 			_input_port->connect (p);
 		}
 	}
+	return true;
 }
 
 void
@@ -2154,8 +2162,10 @@ GenericMidiControlProtocol::midi_map_learn_start (std::shared_ptr<PBD::Controlla
 		err = "Target control was not found.";
 		return false;
 	}
+	if (!ensure_midi_input_connected (port, err)) {
+		return false;
+	}
 	midi_map_learn_cancel ();
-	ensure_midi_input_connected (port);
 
 	uint64_t gen = _learn_gen.fetch_add (1) + 1;
 	{
@@ -2194,8 +2204,10 @@ GenericMidiControlProtocol::midi_map_learn_start_transport (const std::string& a
 		err = "Transport target must be play, stop, record, or loop.";
 		return false;
 	}
+	if (!ensure_midi_input_connected (port, err)) {
+		return false;
+	}
 	midi_map_learn_cancel ();
-	ensure_midi_input_connected (port);
 
 	uint64_t gen = _learn_gen.fetch_add (1) + 1;
 	{
@@ -2326,7 +2338,7 @@ GenericMidiControlProtocol::midi_map_set (const std::string& id,
 		if (cur_id == id) {
 			float mn = has_min ? min_val : mc->min_range ();
 			float mx = has_max ? max_val : mc->max_range ();
-			if (mn < 0.0f || mn > 1.0f || mx < 0.0f || mx > 1.0f) {
+			if (!(mn >= 0.0f && mn <= 1.0f && mx >= 0.0f && mx <= 1.0f)) { /* also refuses NaN */
 				err = "min and max must be between 0.0 and 1.0.";
 				return false;
 			}
