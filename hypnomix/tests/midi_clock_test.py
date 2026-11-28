@@ -5,7 +5,7 @@
 
 Exit status: number of failed checks.
 """
-import argparse, json, os, shutil, signal, statistics, subprocess, sys, time, urllib.request
+import argparse, json, os, shutil, signal, statistics, subprocess, sys, threading, time, urllib.request
 from pathlib import Path
 
 TOP = Path(__file__).resolve().parents[2]
@@ -59,6 +59,7 @@ def start_engine(engine, port, session_dir, scratch, new=True):
     env["HYPNOMIX_HOME"] = str(scratch / "hx_home")
     env["HYPNOMIX_APP_HOME"] = str(scratch / "hx_app_home")
     env["HYPNOMIX_DISKCARE"] = "off"
+    env["HYPNOMIX_TEST_MIDI_RAW"] = "1"
     for k in ("HOME", "HYPNOMIX_HOME", "HYPNOMIX_APP_HOME"):
         Path(env[k]).mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -207,9 +208,62 @@ def main():
         st2 = mcp.call("transport_get_state")
         check("transport_get_state reports midi_clock", st2.get("syncSource") == "midi_clock" and st2.get("externalSync") is True, st2)
 
+        # 7b. Proposal Test Plan B: follow incoming MIDI clock (0xFA + 24 PPQN at 100 BPM -> 110 BPM -> 0xFC -> SPP 16 + 0xFB)
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FA", "clock_bpm": 100.0, "duration_ms": 4000})
+        st_100 = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            st_cur = mcp.call("transport_get_state")
+            if st_cur.get("rolling") and st_cur.get("locked") and abs(st_cur.get("bpm", 0.0) - 100.0) <= 0.5:
+                st_100 = st_cur
+                break
+            time.sleep(0.15)
+        if st_100 is None:
+            st_100 = mcp.call("transport_get_state")
+        check("MIDI clock follow 100 BPM: rolling, locked, bpm 100+-0.5",
+              st_100.get("rolling") is True and st_100.get("locked") is True and abs(st_100.get("bpm", 0.0) - 100.0) <= 0.5,
+              st_100)
+
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "clock_bpm": 110.0, "duration_ms": 5500})
+        st_110 = None
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            st_cur = mcp.call("transport_get_state")
+            if st_cur.get("rolling") and st_cur.get("locked") and abs(st_cur.get("bpm", 0.0) - 110.0) <= 0.5:
+                st_110 = st_cur
+                break
+            time.sleep(0.15)
+        if st_110 is None:
+            st_110 = mcp.call("transport_get_state")
+        check("MIDI clock follow 110 BPM: bpm follows to 110+-0.5",
+              st_110.get("rolling") is True and st_110.get("locked") is True and abs(st_110.get("bpm", 0.0) - 110.0) <= 0.5,
+              st_110)
+
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FC"})
+        time.sleep(0.25)
+        st_stop = mcp.call("transport_get_state")
+        check("MIDI clock follow 0xFC stops transport", st_stop.get("rolling") is False, st_stop)
+
+        # SPP 16 sixteenths (bar 2 beat 1 in 4/4) = 0xF2 0x10 0x00, then 0xFB Continue + clock
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "F2 10 00"})
+        time.sleep(0.1)
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FB", "clock_bpm": 110.0, "duration_ms": 2000})
+        time.sleep(0.45)
+        st_spp = mcp.call("transport_get_state")
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FC"})
+        time.sleep(0.15)
+        # At 110 BPM / 48 kHz, bar 2 beat 1 (4 beats) is > 80000 samples (or > 96000 at 120 BPM)
+        check("MIDI clock follow SPP 16 + 0xFB resumes rolling at bar 2+",
+              st_spp.get("rolling") is True and st_spp.get("sample", 0) >= 80000,
+              st_spp)
+
         # 8. Refusals for transport_set_sync_source
         e_smpte = mcp.error("transport_set_sync_source", {"source": "smpte"})
         check("transport_set_sync_source refuses unknown source", bool(e_smpte), e_smpte)
+        e_ltc_midi = mcp.error("transport_set_sync_source", {"source": "ltc", "port": "system:midi_capture_dummy_3"})
+        check("transport_set_sync_source refuses MIDI port for LTC audio input", bool(e_ltc_midi), e_ltc_midi)
+        st_after_ref = mcp.call("transport_get_state")
+        check("LTC refusal left syncSource unchanged (midi_clock)", st_after_ref.get("syncSource") == "midi_clock", st_after_ref)
 
         # 9. Save, stop, reopen -> externalSync round-trips
         mcp.call("session_save")
