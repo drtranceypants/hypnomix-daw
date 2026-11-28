@@ -278,6 +278,11 @@ def main():
         })
         check("refuses unknown track id", "error" in err_unk, err_unk)
 
+        err_path = mcp.raw("stems_export", {
+            "tracks": [lead], "tap": "post_fader", "folder": str(d_post), "name_pattern": "../{name}_escape", "range": rng
+        })
+        check("refuses name_pattern with folders", "error" in err_path, err_path)
+
         print(f"\n{ok} passed, {fail} failed")
         return 1 if fail else 0
     finally:

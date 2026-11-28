@@ -7123,6 +7123,9 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	if (pattern.empty ()) {
 		pattern = "{name}";
 	}
+	if (pattern.find ('/') != std::string::npos || pattern.find ('\\') != std::string::npos || pattern.find ("..") != std::string::npos) {
+		return jsonrpc_error (id, -32602, "name_pattern must be a plain file name without folders.");
+	}
 
 	std::optional<double> bits_opt, sr_opt, tail_opt, wait_ms;
 	if (!hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) ||
