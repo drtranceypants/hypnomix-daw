@@ -184,10 +184,14 @@ stages (even counts) around Center Frequency (20–10000 Hz) with Spread (0–10
 limiting), LFO Rate / Sync BPM / Sync Division, LFO Amount (0–100 %), Stereo Offset (0–180°). Flanger mode uses a
 cubic-interpolated short delay (0.1–10 ms) with Feedback (-95..+95 %). Dry/Wet (0–100 %, 0 % bit-identical), Enable.
 
+Changing Mode (either plug-in) crossfades over 10 ms, and changing Stages briefly dips the phaser's wet signal (5 ms
+out, 5 ms in), so neither switch clicks.
+
 Tested offline (`hypnomix/tests/test_modulation_plugins.py`, run_all `modulation_plugins`): chorus impulse response taps
 at set delay (within 1 sample at rate 0) and LFO sweep at set rate/amount; vibrato wet-only; phaser N/2 notches near
 expected all-pass frequencies with feedback deepening peak-to-notch contrast; flanger comb spacing = 1/delay; synced
-LFO period matches 120 BPM divisions; Dry/Wet 0 % bit-identical; stable at max feedback; CPU bound.
+LFO period matches 120 and 90 BPM divisions; Dry/Wet 0 % bit-identical; stable at max feedback; no click on a
+Mode or Stages change; no subnormal tail after max feedback; CPU bound.
 
 ## Not covered yet, and where it belongs
 
