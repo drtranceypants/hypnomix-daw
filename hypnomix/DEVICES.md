@@ -14,6 +14,8 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Chorus-Ensemble | — | **Hypnomix Chorus** LV2 `urn:hypnomix:chorus` (`libs/plugins/hx-chorus.lv2`), 2/3-voice cubic delay | done, tested offline |
+| Live's Phaser-Flanger | — | **Hypnomix Phaser** LV2 `urn:hypnomix:phaser` (`libs/plugins/hx-phaser.lv2`), 2-12 all-pass stages + flanger | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -165,6 +167,27 @@ Match target (Lua action): one round per press while the loudest part plays: Mai
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
+
+## Hypnomix Chorus and Hypnomix Phaser (LV2, `libs/plugins/hx-chorus.lv2`, `libs/plugins/hx-phaser.lv2`)
+
+Plain C, stereo, zero latency, smoothed controls, tempo sync from `time:Position` (as `a-delay.c` reads it); built and
+installed via the top `wscript`.
+
+**Hypnomix Chorus** `urn:hypnomix:chorus`: Mode (Chorus = 2 modulated delay voices, Ensemble = 3 voices 120° apart,
+Vibrato = single voice wet only), Delay (1–30 ms, 4-point Catmull-Rom cubic fractional interpolation), Rate (0–20 Hz)
+or Sync BPM with Sync Division (1/1 to 1/32), Amount (0–100 %), Feedback (-95..+95 % with polarity and soft limiting),
+Width (0–200 % on the wet signal), Warmth (0–100 % one-pole low-pass on the wet signal), Dry/Wet (0–100 %, 0 %
+bit-identical dry in Chorus/Ensemble), Enable.
+
+**Hypnomix Phaser** `urn:hypnomix:phaser`: Mode (Phaser or Flanger). Phaser mode cascades 2–12 first-order all-pass
+stages (even counts) around Center Frequency (20–10000 Hz) with Spread (0–100 %), Feedback (-95..+95 % with soft
+limiting), LFO Rate / Sync BPM / Sync Division, LFO Amount (0–100 %), Stereo Offset (0–180°). Flanger mode uses a
+cubic-interpolated short delay (0.1–10 ms) with Feedback (-95..+95 %). Dry/Wet (0–100 %, 0 % bit-identical), Enable.
+
+Tested offline (`hypnomix/tests/test_modulation_plugins.py`, run_all `modulation_plugins`): chorus impulse response taps
+at set delay (within 1 sample at rate 0) and LFO sweep at set rate/amount; vibrato wet-only; phaser N/2 notches near
+expected all-pass frequencies with feedback deepening peak-to-notch contrast; flanger comb spacing = 1/delay; synced
+LFO period matches 120 BPM divisions; Dry/Wet 0 % bit-identical; stable at max feedback; CPU bound.
 
 ## Not covered yet, and where it belongs
 
