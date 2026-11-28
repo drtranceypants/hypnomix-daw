@@ -118,6 +118,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/set_enabled`
 - `plugin/set_parameter`
 - `plugin/inline_display` (Hypnomix: renders a plug-in's inline display off the audio thread at `{width, height}` and returns `{width, height, mimeType:"image/png", pngBase64}`, or refuses if the plug-in has none; LV2 plug-ins draw their own, and Lua plug-ins' `render_inline` scripts run in a GUI-free Lua state with Cairo/Pango bindings on an image surface; rate-limited to 10 calls/s per plug-in)
+- `plugin/get_files`
+- `plugin/set_file`
 
 ## Markers and Ranges
 - `markers/list`
@@ -460,6 +462,29 @@ The new EQ and compressor controls come after the original ones, so the original
 indices and sessions saved before load with the new controls at defaults that sound exactly as before.
 `hypnomix/tools/hypnomix_devices_mcp.py build` builds the mastering chain with them (Glue: Range 3 dB, Auto
 Release; Warmth: the saturator, switched off).
+
+## Hypnomix: plug-in files
+
+Generic tools to list and set an LV2 plug-in's `atom:Path` properties (`patch:writable` and read-only
+`patch:readable`) by URI. The coming HypnoMix Sampler is loaded this way, and the app's drop handoff calls both
+`plugin_get_files` and `plugin_set_file`.
+
+| tool | arguments | reply | errors |
+|---|---|---|---|
+| `plugin_get_files` (`plugin/get_files`) | `{id, pluginIndex, timeoutMs?}` (`timeoutMs` default 500, max 5000) | `{id, pluginIndex, files: [{uri, label, writable, value}]}` (`value` is the reported path or `null`; non-LV2 plug-ins or plug-ins without path properties return `files: []`) | `-32602` invalid/missing route or plug-in |
+| `plugin_set_file` (`plugin/set_file`) | `{id, pluginIndex, property, path, timeoutMs?}` (`timeoutMs` default 10000, max 60000) | `{id, pluginIndex, property, path, confirmed: true, value, waitedMs}` | `-32602` invalid route/plug-in, unknown/read-only property (lists available URIs), relative path, path >= `PATH_MAX - 256`, or missing/unreadable file; `-32001` `"plug-in did not confirm the file in <timeoutMs> ms"` |
+
+**Timeouts & confirmation:** `plugin_get_files` sends `patch:Get` (`announce_property_values()`) on the UI loop and
+waits up to `timeoutMs` for `PropertyChanged` echoes. `plugin_set_file` validates the file on the service thread,
+sends `patch:Set` (`set_property()`) on the UI loop to `PluginInsert::plugin()` (instance 0; when instance 0 echoes
+`PropertyChanged`, `PluginInsert::property_changed_externally` forwards `set_property` to any slave instances), and
+waits up to `timeoutMs` for a matching path echo (falling back to one `patch:Get` after 200 ms if no echo arrived).
+
+**Audio-thread safety:** `LV2Plugin::handle_property_change` runs on the audio thread and emits
+`Plugin::PropertyChanged` there. Both tools connect a `PBD::ScopedConnection` **before** sending `patch:Get` /
+`patch:Set`; the slot performs only a lock-free `std::atomic<uint32_t>::fetch_add` (no mutex, no allocation, no
+logging, no blocking). The service thread polls the atomic counter with 5 ms sleeps and reads `get_property_value()`
+only after an echo is observed, then disconnects before returning.
 
 ## Bulk MIDI JSON Notes
 

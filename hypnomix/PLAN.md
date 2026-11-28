@@ -105,6 +105,8 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   waiter after releasing the lock, so the waiter could destroy the condition variable first; the engine crashed
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
+  Plug-in file properties **built** (`plugin_get_files`, `plugin_set_file` over MCP for LV2 `atom:Path` properties,
+  tested in `hypnomix/tests/plugin_file_test.py`).
 
 - **Solo modes and listen over MCP** (branch `neon/r12-solo-modes`, gap survey section 6): `track_set_solo_isolate`,
   `track_set_solo_safe`, `track_set_listen`, `session_set_solo_mode` (`in_place` / `after_fader` / `pre_fader`),

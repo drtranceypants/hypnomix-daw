@@ -99,6 +99,8 @@ run macros "$PY" hypnomix/tests/macros_test.py --engine hypnomix/engine/engine-d
 run midi_effects "$PY" hypnomix/tests/midi_effects_test.py --engine hypnomix/engine/engine-dev --port 5044 --scratch "$SCR/midi-effects"
 # Named serial racks over MCP (RACKS_MAP step 2): rack_create, rack_list, rack_set (undo/redo), reorder/remove, persist, rack_delete
 run racks_serial "$PY" hypnomix/tests/racks_serial_test.py --engine hypnomix/engine/engine-dev --port 5042 --scratch "$SCR/racks-serial"
+# LV2 plug-in file properties over MCP: plugin_get_files, plugin_set_file (ACE Fluid Synth + hx-pathtest.lv2)
+run plugin_file "$PY" hypnomix/tests/plugin_file_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/plugin-file"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
