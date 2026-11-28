@@ -68,6 +68,8 @@ run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev
 run latency "$PY" hypnomix/tests/latency_test.py --engine hypnomix/engine/engine-dev --port 5027 --scratch "$SCR/latency"
 # Solo isolate, solo safe, listen (AFL/PFL), solo modes, clear solos, monitor section
 run solo_modes "$PY" hypnomix/tests/solo_modes_test.py --engine hypnomix/engine/engine-dev --port 5029 --scratch "$SCR/solo-modes"
+# VCA faders over MCP: vca_list, vca_create, vca_remove, vca_assign, vca_unassign, vca_set_gain_db, vca_set_mute, vca_set_solo
+run vca "$PY" hypnomix/tests/vca_test.py --engine hypnomix/engine/engine-dev --port 5031 --scratch "$SCR/vca"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

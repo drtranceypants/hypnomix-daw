@@ -642,3 +642,18 @@ Solo isolate, solo safe, listen (AFL/PFL through the monitor section), solo mode
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## HypnoMix VCA faders
+
+- `vca_list` (`vca/list`): list all VCA faders (`id`, `number`, `name`, `gainDb`, `mute`, `solo`, `assignedTrackIds`).
+- `vca_create` (`vca/create`): create a VCA fader (`name` optional). Not an undo step in the engine (`undoable: false`).
+- `vca_remove` (`vca/remove`): remove a VCA fader (`vca_id`, `confirm: true`), unassigning its tracks. Not an undo step in the engine (`undoable: false`).
+- `vca_assign` (`vca/assign`): assign tracks or buses (`vca_id`, `track_ids`) to a VCA fader.
+- `vca_unassign` (`vca/unassign`): unassign tracks or buses (`vca_id`, `track_ids`) from a VCA fader.
+- `vca_set_gain_db` (`vca/set_gain_db`): set a VCA fader's gain in dB (`vca_id`, `db`; values `<= -192` set silence).
+- `vca_set_mute` (`vca/set_mute`): set a VCA fader's mute state (`vca_id`, `on`).
+- `vca_set_solo` (`vca/set_solo`): set a VCA fader's solo state (`vca_id`, `on`).
+
+`vca_assign` and `vca_unassign` are not undo steps either. Unassigning a track (or removing its VCA) keeps the VCA's gain on the track's own fader, so a track under a VCA at -6 dB stays at -6 dB afterwards, as in the mixer.
+
+VCA gain controls are not listed in `automation_list`: that tool addresses controls by track id, and a VCA is not a track. `vca_list` reports `assignedTrackIds` so callers can see which tracks each VCA controls.

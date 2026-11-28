@@ -8313,6 +8313,207 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "vca_list",
+      "description": "List all VCA faders in the HypnoMix session with their id, name, gain in dB, mute and solo state, and assigned track ids.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "vca_create",
+      "description": "Create a new VCA fader in the HypnoMix session. Not an undo step in the engine.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Optional name for the new VCA fader."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "vca_remove",
+      "description": "Remove a VCA fader from the HypnoMix session, unassigning its tracks. Requires confirm: true. Not an undo step in the engine.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader to remove."
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Must be true to confirm removing the VCA fader."
+          }
+        },
+        "required": [
+          "vca_id",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "vca_assign",
+      "description": "Assign one or more tracks or buses to a VCA fader in HypnoMix.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track or bus IDs to assign to the VCA fader."
+          }
+        },
+        "required": [
+          "vca_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "vca_unassign",
+      "description": "Unassign one or more tracks or buses from a VCA fader in HypnoMix.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track or bus IDs to unassign from the VCA fader."
+          }
+        },
+        "required": [
+          "vca_id",
+          "track_ids"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "vca_set_gain_db",
+      "description": "Set a VCA fader's gain in dB (values <= -192 dB set silence).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader."
+          },
+          "db": {
+            "type": "number",
+            "description": "Gain in dB (e.g. 0.0 for unity, -6.0 for -6 dB)."
+          }
+        },
+        "required": [
+          "vca_id",
+          "db"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "vca_set_mute",
+      "description": "Set a VCA fader's mute state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "True to mute, false to unmute."
+          }
+        },
+        "required": [
+          "vca_id",
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "vca_set_solo",
+      "description": "Set a VCA fader's solo state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vca_id": {
+            "type": "string",
+            "description": "ID (or name) of the VCA fader."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "True to solo, false to unsolo."
+          }
+        },
+        "required": [
+          "vca_id",
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

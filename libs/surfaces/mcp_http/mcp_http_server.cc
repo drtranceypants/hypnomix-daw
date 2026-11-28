@@ -111,6 +111,8 @@
 #include "ardour/region_warp.h"
 #include "ardour/route.h"
 #include "ardour/route_group.h"
+#include "ardour/vca.h"         /* Hypnomix: VCA tools */
+#include "ardour/vca_manager.h" /* Hypnomix: VCA tools */
 #include "ardour/audio_port.h"
 #include "ardour/port_set.h"
 #include "ardour/send.h"
@@ -299,7 +301,8 @@ canonical_tool_name (std::string tool_name)
 		"scene", /* Hypnomix: scene_launch */
 		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
 		"automation", /* Hypnomix: automation_list, automation_get, ... */
-		"tempo"       /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"vca"         /* Hypnomix: vca_list, vca_create, vca_remove, ... */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -10803,6 +10806,315 @@ dispatch_hx_solo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 
 /* ---- end of Hypnomix solo ---- */
 
+/* ==== Hypnomix VCA: vca_list, vca_create, vca_remove, vca_assign, vca_unassign, vca_set_gain_db, vca_set_mute,
+ * vca_set_solo. One block with its own dispatcher (dispatch_hx_vca_tool_call). Uses VCAManager and Slavable::assign /
+ * Slavable::unassign as the mixer's VCA strip does. VCAManager::create_vca and remove_vca are not undo steps in the
+ * engine; each reports undoable: false. ==== */
+
+static std::shared_ptr<ARDOUR::VCA>
+hxv_find_vca (ARDOUR::Session& s, const std::string& vca_id)
+{
+	if (vca_id.empty ()) {
+		return std::shared_ptr<ARDOUR::VCA> ();
+	}
+	const ARDOUR::VCAList vcas = s.vca_manager ().vcas ();
+	for (auto const& v : vcas) {
+		if (v && v->id ().to_s () == vca_id) {
+			return v;
+		}
+	}
+	for (auto const& v : vcas) {
+		if (v && v->name () == vca_id) {
+			return v;
+		}
+	}
+	return std::shared_ptr<ARDOUR::VCA> ();
+}
+
+static std::vector<std::string>
+hxv_assigned_track_ids (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::VCA>& vca)
+{
+	std::vector<std::string> out;
+	if (!vca) {
+		return out;
+	}
+	ARDOUR::VCAManager*                      vm     = s.vca_manager_ptr ();
+	std::shared_ptr<ARDOUR::RouteList const> routes = s.get_routes ();
+	if (!vm || !routes) {
+		return out;
+	}
+	for (auto const& r : *routes) {
+		if (!r || r->is_monitor () || r->is_auditioner ()) {
+			continue;
+		}
+		const std::vector<std::shared_ptr<ARDOUR::VCA>> masters = r->masters (vm);
+		for (auto const& m : masters) {
+			if (m == vca) {
+				out.push_back (r->id ().to_s ());
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+static std::string
+hxv_vca_json (ARDOUR::Session& s, const std::shared_ptr<ARDOUR::VCA>& vca, std::optional<bool> mute_override = std::nullopt, std::optional<bool> solo_override = std::nullopt)
+{
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (vca->id ().to_s ()) << "\""
+	   << ",\"number\":" << vca->number ()
+	   << ",\"name\":\"" << json_escape (vca->name ()) << "\"";
+
+	double gain = vca->gain_control () ? vca->gain_control ()->get_value () : 1.0;
+	if (gain <= 0.0) {
+		ss << ",\"gainDb\":null";
+	} else {
+		ss << ",\"gainDb\":" << std::fixed << std::setprecision (3) << accurate_coefficient_to_dB (gain);
+	}
+
+	const bool muted  = mute_override ? *mute_override : (vca->mute_control () && vca->mute_control ()->muted ());
+	const bool soloed = solo_override ? *solo_override : (vca->solo_control () && vca->solo_control ()->soloed ());
+	ss << ",\"mute\":" << (muted ? "true" : "false")
+	   << ",\"solo\":" << (soloed ? "true" : "false")
+	   << ",\"assignedTrackIds\":[";
+
+	const std::vector<std::string> assigned = hxv_assigned_track_ids (s, vca);
+	for (size_t i = 0; i < assigned.size (); ++i) {
+		if (i > 0) {
+			ss << ",";
+		}
+		ss << "\"" << json_escape (assigned[i]) << "\"";
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static std::string
+hxv_vca_list (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		std::ostringstream st;
+		st << "{\"vcas\":[";
+		bool first = true;
+		for (auto const& v : sess->vca_manager ().vcas ()) {
+			if (!v) {
+				continue;
+			}
+			st << (first ? "" : ",") << hxv_vca_json (*sess, v);
+			first = false;
+		}
+		st << "]}";
+		return hx_result (id, "VCAs", st.str ());
+	});
+}
+
+static std::string
+hxv_vca_create (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string name = hx_arg_string (root, { "name" }).value_or ("");
+	ARDOUR::Session*  sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, name, id] () -> std::string {
+		const std::string     tmpl = name.empty () ? ARDOUR::VCA::default_name_template () : name;
+		const ARDOUR::VCAList vcal = sess->vca_manager ().create_vca (1, tmpl);
+		if (vcal.empty () || !vcal.front ()) {
+			return jsonrpc_error (id, -32000, "Could not create VCA");
+		}
+		std::shared_ptr<ARDOUR::VCA> vca = vcal.front ();
+		std::string                  st  = hxv_vca_json (*sess, vca);
+		st.insert (st.size () - 1, ",\"undoable\":false");
+		return hx_result (id, string_compose ("Created VCA '%1'", vca->name ()), st);
+	});
+}
+
+static std::string
+hxv_vca_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string   vca_id = hx_arg_string (root, { "vca_id", "vcaId", "id" }).value_or ("");
+	std::optional<bool> confirm;
+	if (vca_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing vca_id");
+	}
+	if (!hxg_arg_tribool (root, { "confirm" }, confirm) || !confirm || !*confirm) {
+		return jsonrpc_error (id, -32602, "Removing a VCA requires confirm: true");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, vca_id, id] () -> std::string {
+		std::shared_ptr<ARDOUR::VCA> vca = hxv_find_vca (*sess, vca_id);
+		if (!vca) {
+			return jsonrpc_error (id, -32602, string_compose ("VCA not found: %1", vca_id));
+		}
+		const std::string removed_id   = vca->id ().to_s ();
+		const std::string removed_name = vca->name ();
+		sess->vca_manager ().remove_vca (vca);
+		std::ostringstream st;
+		st << "{\"removed\":true,\"id\":\"" << json_escape (removed_id)
+		   << "\",\"name\":\"" << json_escape (removed_name) << "\",\"undoable\":false}";
+		return hx_result (id, string_compose ("Removed VCA '%1'", removed_name), st.str ());
+	});
+}
+
+static std::string
+hxv_vca_assign (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id, bool assign)
+{
+	const std::string              vca_id = hx_arg_string (root, { "vca_id", "vcaId", "id" }).value_or ("");
+	const std::vector<std::string> ids    = hxg_arg_strings (root, { "track_ids", "trackIds" });
+	if (vca_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing vca_id");
+	}
+	if (ids.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_ids");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, vca_id, ids, assign, id] () -> std::string {
+		std::shared_ptr<ARDOUR::VCA> vca = hxv_find_vca (*sess, vca_id);
+		if (!vca) {
+			return jsonrpc_error (id, -32602, string_compose ("VCA not found: %1", vca_id));
+		}
+		std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+		routes.reserve (ids.size ());
+		for (auto const& tid : ids) {
+			std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+			if (!r) {
+				return jsonrpc_error (id, -32602, string_compose ("Track not found: %1", tid));
+			}
+			if (r->is_master () || r->is_monitor () || r->is_auditioner ()) {
+				return jsonrpc_error (id, -32602, string_compose ("Cannot assign %1 to a VCA", r->name ()));
+			}
+			routes.push_back (r);
+		}
+		for (auto const& r : routes) {
+			if (assign) {
+				r->assign (vca);
+			} else {
+				r->unassign (vca);
+			}
+		}
+		sess->set_dirty ();
+		return hx_result (id, string_compose ("%1 %2 track(s) %3 VCA '%4'", assign ? "Assigned" : "Unassigned", routes.size (), assign ? "to" : "from", vca->name ()), hxv_vca_json (*sess, vca));
+	});
+}
+
+static std::string
+hxv_vca_set_gain_db (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string           vca_id = hx_arg_string (root, { "vca_id", "vcaId", "id" }).value_or ("");
+	const std::optional<double> db     = get_optional_std<double> (root, "params.arguments.db");
+	if (vca_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing vca_id");
+	}
+	if (!db || !std::isfinite (*db)) {
+		return jsonrpc_error (id, -32602, "Missing finite numeric db");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, vca_id, db, id] () -> std::string {
+		std::shared_ptr<ARDOUR::VCA> vca = hxv_find_vca (*sess, vca_id);
+		if (!vca) {
+			return jsonrpc_error (id, -32602, string_compose ("VCA not found: %1", vca_id));
+		}
+		std::shared_ptr<ARDOUR::GainControl> gc = vca->gain_control ();
+		if (!gc) {
+			return jsonrpc_error (id, -32000, "VCA has no gain control");
+		}
+		const ARDOUR::ParameterDescriptor& d = gc->desc ();
+		double                             val = 0.0;
+		if (*db <= -192.0) {
+			val = 0.0;
+		} else {
+			val = dB_to_coefficient (*db);
+			if (val > d.upper * (1.0 + 1e-6)) {
+				return jsonrpc_error (id, -32602, string_compose ("%1 dB is above the VCA gain ceiling", *db));
+			}
+			val = std::min ((double)d.upper, std::max ((double)d.lower, val));
+		}
+		gc->set_value (val, PBD::Controllable::NoGroup);
+		sess->set_dirty ();
+		return hx_result (id, string_compose ("Set VCA '%1' gain to %2 dB", vca->name (), *db), hxv_vca_json (*sess, vca));
+	});
+}
+
+static std::string
+hxv_vca_set_mute (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string   vca_id = hx_arg_string (root, { "vca_id", "vcaId", "id" }).value_or ("");
+	std::optional<bool> on;
+	if (vca_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing vca_id");
+	}
+	if (!hxg_arg_tribool (root, { "on" }, on) || !on) {
+		return jsonrpc_error (id, -32602, "Missing boolean on");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, vca_id, on, id] () -> std::string {
+		std::shared_ptr<ARDOUR::VCA> vca = hxv_find_vca (*sess, vca_id);
+		if (!vca) {
+			return jsonrpc_error (id, -32602, string_compose ("VCA not found: %1", vca_id));
+		}
+		if (!vca->mute_control ()) {
+			return jsonrpc_error (id, -32000, "VCA has no mute control");
+		}
+		vca->mute_control ()->set_value (*on ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+		sess->set_dirty ();
+		/* Mute state can lag briefly across threads; echo the requested value on success. */
+		return hx_result (id, string_compose ("%1 VCA '%2'", *on ? "Muted" : "Unmuted", vca->name ()), hxv_vca_json (*sess, vca, *on, std::nullopt));
+	});
+}
+
+static std::string
+hxv_vca_set_solo (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string   vca_id = hx_arg_string (root, { "vca_id", "vcaId", "id" }).value_or ("");
+	std::optional<bool> on;
+	if (vca_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing vca_id");
+	}
+	if (!hxg_arg_tribool (root, { "on" }, on) || !on) {
+		return jsonrpc_error (id, -32602, "Missing boolean on");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, vca_id, on, id] () -> std::string {
+		std::shared_ptr<ARDOUR::VCA> vca = hxv_find_vca (*sess, vca_id);
+		if (!vca) {
+			return jsonrpc_error (id, -32602, string_compose ("VCA not found: %1", vca_id));
+		}
+		if (!vca->solo_control ()) {
+			return jsonrpc_error (id, -32000, "VCA has no solo control");
+		}
+		vca->solo_control ()->set_value (*on ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+		sess->set_dirty ();
+		/* Solo state can lag briefly across threads; echo the requested value on success. */
+		return hx_result (id, string_compose ("%1 VCA '%2'", *on ? "Soloed" : "Unsoloed", vca->name ()), hxv_vca_json (*sess, vca, std::nullopt, *on));
+	});
+}
+
+static bool
+dispatch_hx_vca_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "vca/list") {
+		response = hx_guarded (id, [&] () { return hxv_vca_list (session, loop, id); });
+	} else if (tool_name == "vca/create") {
+		response = hx_guarded (id, [&] () { return hxv_vca_create (session, loop, root, id); });
+	} else if (tool_name == "vca/remove") {
+		response = hx_guarded (id, [&] () { return hxv_vca_remove (session, loop, root, id); });
+	} else if (tool_name == "vca/assign") {
+		response = hx_guarded (id, [&] () { return hxv_vca_assign (session, loop, root, id, true); });
+	} else if (tool_name == "vca/unassign") {
+		response = hx_guarded (id, [&] () { return hxv_vca_assign (session, loop, root, id, false); });
+	} else if (tool_name == "vca/set_gain_db") {
+		response = hx_guarded (id, [&] () { return hxv_vca_set_gain_db (session, loop, root, id); });
+	} else if (tool_name == "vca/set_mute") {
+		response = hx_guarded (id, [&] () { return hxv_vca_set_mute (session, loop, root, id); });
+	} else if (tool_name == "vca/set_solo") {
+		response = hx_guarded (id, [&] () { return hxv_vca_set_solo (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix VCA ---- */
+
 
 } // namespace
 
@@ -16056,6 +16368,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_solo_tool_response; /* Hypnomix: solo modes and listen */
 		if (dispatch_hx_solo_tool_call (_session, _event_loop, tool_name, root, id, hx_solo_tool_response)) {
 			return hx_solo_tool_response;
+		}
+
+		std::string hx_vca_tool_response; /* Hypnomix: VCA faders */
+		if (dispatch_hx_vca_tool_call (_session, _event_loop, tool_name, root, id, hx_vca_tool_response)) {
+			return hx_vca_tool_response;
 		}
 
 		std::string midi_region_tool_response;
