@@ -34,6 +34,8 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `cue_launch`, `cue_stop`, `scene_launch` over Ardour's TriggerBox (the Session view of the web UI), and `ab_list` /
   `ab_use_playlist` (switching a track between its playlists: the B versions hypnomix `abset` writes for an Ardour
   session). Test: `hypnomix/tests/cues_test.py` (launch, switch and stop on the bar line, save/reopen, A/B switch).
+- **Cue recording and capture to Arrangement** (branch `neon/r12-cue-capture`, LIVE_GAPS #14): MCP `cue_record_arm`,
+  `cue_record_stop`, `session_set_cue_record`, `cue_capture_to_arrangement`. Test: `hypnomix/tests/cue_capture_test.py`.
 
 - **Meter stream, track bounce and the song card** (branch `meters`, LIVE_GAPS.md step 8): a WebSocket on its own
   loopback port and thread inside the mcp_http surface (`libs/surfaces/mcp_http/hx_meters.cc`), fed by a copy-only

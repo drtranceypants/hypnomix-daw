@@ -7515,6 +7515,326 @@ dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop,
 /* ---- end of Hypnomix cues and A/B ---- */
 
 /* ------------------------------------------------------------------------
+ * Hypnomix (r12-cue-capture): recording into Session cue slots, cue
+ * recording to timeline markers, and capturing a cue slot's clip to the
+ * Arrangement playlist.
+ * (cue/record_arm, cue/record_stop, session/set_cue_record,
+ *  cue/capture_to_arrangement)
+ * ------------------------------------------------------------------------ */
+
+static const char*
+hx_cue_record_state_name (ARDOUR::RecordState s)
+{
+	switch (s) {
+	case ARDOUR::Disabled:  return "disabled";
+	case ARDOUR::Enabled:   return "enabled";
+	case ARDOUR::Recording: return "recording";
+	}
+	return "disabled";
+}
+
+static std::string
+hx_cue_record_arm (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot = 0;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+
+	std::optional<double> bars_opt;
+	bool has_bars = false;
+	int32_t bars = 0;
+	if (hx_arg_node (root, { "bars" })) {
+		if (!hx_arg_number (root, { "bars" }, bars_opt) || !bars_opt || *bars_opt < 0 || *bars_opt != std::floor (*bars_opt)) {
+			return jsonrpc_error (id, -32602, "bars must be a non-negative integer");
+		}
+		has_bars = true;
+		bars = (int32_t) *bars_opt;
+	}
+	const bool start_transport = hx_arg_bool (root, { "start_transport" }, false);
+	const std::string tid = tr->id ().to_s ();
+
+	return hx_run_on_ui (loop, id, 10000, [&session, tid, slot, has_bars, bars, start_transport, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "Track is no longer in the session");
+		}
+		if (t->rec_enable_control () && t->rec_enable_control ()->get_value ()) {
+			return jsonrpc_error (id, -32002, "Track is record-enabled for the Arrangement; disable track record enable before arming a cue slot");
+		}
+		std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+		if (box->record_enabled () == ARDOUR::Recording) {
+			return jsonrpc_error (id, -32002, "Track is already recording into a cue slot");
+		}
+		ARDOUR::TriggerPtr tg = box->trigger (slot);
+		if (!tg) {
+			return jsonrpc_error (id, -32602, "Slot out of range");
+		}
+
+		Temporal::BBT_Offset dur;
+		if (has_bars) {
+			dur = Temporal::BBT_Offset (bars, 0, 0);
+			if (bars == 0) {
+				tg->set_capture_duration (Temporal::BBT_Offset (0, 0, 0));
+			}
+		}
+
+		box->set_record_enabled (true);
+		tg->arm (dur);
+
+		if (start_transport && !session.transport_rolling ()) {
+			session.request_roll ();
+		}
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tid) << "\""
+		   << ",\"slot\":" << slot
+		   << ",\"armed\":" << (tg->armed () ? "true" : "false")
+		   << ",\"recordState\":\"" << hx_cue_record_state_name (box->record_enabled ()) << "\""
+		   << ",\"captureDurationBars\":" << (has_bars ? bars : tg->capture_duration ().bars)
+		   << ",\"transportRolling\":" << (session.transport_rolling () ? "true" : "false")
+		   << "}";
+		return hx_result (id, "Cue slot armed for recording", ss.str ());
+	});
+}
+
+static std::string
+hx_cue_record_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	bool has_slot = false;
+	uint32_t slot = 0;
+	if (hx_arg_node (root, { "slot" })) {
+		if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		has_slot = true;
+	}
+	const bool stop_transport = hx_arg_bool (root, { "stop_transport" }, false);
+	const bool wait_done      = hx_arg_bool (root, { "wait" }, false);
+	const std::string tid     = tr->id ().to_s ();
+
+	/* "ok", "err:<message>", or the JSON-RPC error of a timeout */
+	const std::string init_res = hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot, stop_transport] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+		if (!t || !t->triggerbox ()) {
+			return "err:Track is no longer in the session";
+		}
+		std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+		if (has_slot) {
+			ARDOUR::TriggerPtr tg = box->trigger (slot);
+			if (!tg) {
+				return "err:Slot out of range";
+			}
+			tg->disarm ();
+		} else {
+			box->disarm_all ();
+		}
+		if (box->record_enabled () != ARDOUR::Recording) {
+			box->set_record_enabled (false);
+			box->disarm ();
+		}
+		if (stop_transport && session.transport_rolling ()) {
+			session.request_stop ();
+		}
+		return "ok";
+	});
+	if (init_res != "ok") {
+		if (init_res.compare (0, 4, "err:") == 0) {
+			return jsonrpc_error (id, -32000, init_res.substr (4));
+		}
+		return init_res;
+	}
+
+	if (wait_done) {
+		const int deadline_ms = 15000;
+		for (int waited = 0; waited < deadline_ms; waited += 50) {
+			const std::string st = hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot] () -> std::string {
+				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+				if (!t || !t->triggerbox ()) {
+					return "done";
+				}
+				std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+				if (box->record_enabled () == ARDOUR::Recording || box->armed ()) {
+					return "wait";
+				}
+				if (has_slot) {
+					ARDOUR::TriggerPtr tg = box->trigger (slot);
+					if (tg && !tg->the_region ()) {
+						return "wait";
+					}
+				}
+				return "done";
+			});
+			if (st == "done") {
+				break;
+			}
+			std::this_thread::sleep_for (std::chrono::milliseconds (50));
+		}
+	}
+
+	return hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "Track is no longer in the session");
+		}
+		std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (tid) << "\"";
+		if (has_slot) {
+			ARDOUR::TriggerPtr tg = box->trigger (slot);
+			std::shared_ptr<ARDOUR::Region> r = tg ? tg->the_region () : std::shared_ptr<ARDOUR::Region> ();
+			ss << ",\"slot\":" << slot
+			   << ",\"armed\":" << (tg && tg->armed () ? "true" : "false")
+			   << ",\"hasClip\":" << (r ? "true" : "false");
+			if (r) {
+				ss << ",\"regionId\":\"" << json_escape (r->id ().to_s ()) << "\""
+				   << ",\"lengthSamples\":" << r->length_samples ();
+			}
+		} else {
+			ss << ",\"armed\":" << (box->armed () ? "true" : "false");
+		}
+		ss << ",\"recordState\":\"" << hx_cue_record_state_name (box->record_enabled ()) << "\""
+		   << ",\"transportRolling\":" << (session.transport_rolling () ? "true" : "false")
+		   << "}";
+		return hx_result (id, "Cue slot recording stopped", ss.str ());
+	});
+}
+
+static std::string
+hx_session_set_cue_record (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	(void) session;
+	if (!hx_arg_node (root, { "enabled" })) {
+		return jsonrpc_error (id, -32602, "Missing enabled (boolean)");
+	}
+	const bool enabled = hx_arg_bool (root, { "enabled" }, false);
+
+	return hx_run_on_ui (loop, id, 10000, [enabled, id] () -> std::string {
+		ARDOUR::TriggerBox::set_cue_recording (enabled);
+		const bool cur = ARDOUR::TriggerBox::cue_recording ();
+		std::ostringstream ss;
+		ss << "{\"cueRecording\":" << (cur ? "true" : "false") << "}";
+		return hx_result (id, cur ? "Cue recording enabled" : "Cue recording disabled", ss.str ());
+	});
+}
+
+static std::string
+hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot = 0;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> at_sample_opt;
+	if (!hx_arg_number (root, { "at_sample" }, at_sample_opt) || !at_sample_opt || *at_sample_opt < 0 || *at_sample_opt != std::floor (*at_sample_opt)) {
+		return jsonrpc_error (id, -32602, "at_sample must be a non-negative integer");
+	}
+	const samplepos_t at_sample = (samplepos_t) *at_sample_opt;
+	const std::string src_tid = tr->id ().to_s ();
+	std::string dst_tid = src_tid;
+	if (hx_arg_node (root, { "target_track_id" })) {
+		std::optional<std::string> opt_dst = hx_arg_string (root, { "target_track_id" });
+		if (!opt_dst || opt_dst->empty ()) {
+			return jsonrpc_error (id, -32602, "target_track_id must be a non-empty track ID");
+		}
+		dst_tid = *opt_dst;
+	}
+
+	return hx_run_on_ui (loop, id, 10000, [&session, src_tid, dst_tid, slot, at_sample, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> src_tr = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, src_tid));
+		if (!src_tr || !src_tr->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "Track is no longer in the session");
+		}
+		ARDOUR::TriggerPtr tg = src_tr->triggerbox ()->trigger (slot);
+		if (!tg) {
+			return jsonrpc_error (id, -32602, "Slot out of range");
+		}
+		std::shared_ptr<ARDOUR::Region> src_region = tg->the_region ();
+		if (!src_region) {
+			return jsonrpc_error (id, -32602, "The slot is empty");
+		}
+
+		std::shared_ptr<ARDOUR::Track> dst_tr = (dst_tid == src_tid)
+			? src_tr
+			: std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, dst_tid));
+		if (!dst_tr) {
+			return jsonrpc_error (id, -32602, "target_track_id is not a track in this session");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = dst_tr->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32000, "Target track has no active playlist");
+		}
+		if (pl->data_type () != src_region->data_type ()) {
+			return jsonrpc_error (id, -32602, "Target track data type does not match the cue slot clip");
+		}
+
+		std::shared_ptr<ARDOUR::Region> region_copy = ARDOUR::RegionFactory::create (src_region, true);
+		if (!region_copy) {
+			return jsonrpc_error (id, -32000, "Failed to copy clip region");
+		}
+
+		session.begin_reversible_command ("capture cue to arrangement");
+		pl->clear_changes ();
+		pl->clear_owned_changes ();
+		pl->add_region (region_copy, Temporal::timepos_t (at_sample), 1.0, false);
+		pl->rdiff_and_add_command (&session);
+		session.commit_reversible_command ();
+
+		const samplepos_t start_s = region_copy->position_sample ();
+		const samplecnt_t len_s   = region_copy->length_samples ();
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (src_tid) << "\""
+		   << ",\"targetTrackId\":\"" << json_escape (dst_tid) << "\""
+		   << ",\"slot\":" << slot
+		   << ",\"regionId\":\"" << json_escape (region_copy->id ().to_s ()) << "\""
+		   << ",\"sourceRegionId\":\"" << json_escape (src_region->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (region_copy->name ()) << "\""
+		   << ",\"playlistId\":\"" << json_escape (pl->id ().to_s ()) << "\""
+		   << ",\"startSample\":" << start_s
+		   << ",\"lengthSamples\":" << len_s
+		   << ",\"endSample\":" << (start_s + len_s)
+		   << ",\"undoable\":true"
+		   << "}";
+		return hx_result (id, "Cue clip captured to Arrangement", ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_cue_capture_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "cue/record_arm") {
+		response = hx_cue_record_arm (session, loop, root, id);
+	} else if (tool_name == "cue/record_stop") {
+		response = hx_cue_record_stop (session, loop, root, id);
+	} else if (tool_name == "session/set_cue_record") {
+		response = hx_session_set_cue_record (session, loop, root, id);
+	} else if (tool_name == "cue/capture_to_arrangement") {
+		response = hx_cue_capture_to_arrangement (session, loop, root, id);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix cue recording & capture ---- */
+
+/* ------------------------------------------------------------------------
  * Hypnomix (mpe-input branch): MIDI input ports and the per-note monitor.
  * A separate block so it merges apart from the other Hypnomix tools.
  *
@@ -15090,6 +15410,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_cue_capture_tool_response; /* Hypnomix: cue recording & capture */
+		if (dispatch_hx_cue_capture_tool_call (_session, _event_loop, tool_name, root, id, hx_cue_capture_tool_response)) {
+			return hx_cue_capture_tool_response;
 		}
 
 		std::string midi_region_tool_response;
