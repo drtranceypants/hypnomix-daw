@@ -7567,6 +7567,117 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "rack_create",
+      "description": "Group contiguous plug-ins on a track into a named serial rack in HypnoMix Studio. Refuses non-contiguous indices or plug-ins already in another rack.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name for the rack"
+          },
+          "plugin_indices": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Contiguous 0-based plug-in indices on the track"
+          }
+        },
+        "required": ["track_id", "name", "plugin_indices"],
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "rack_list",
+      "description": "List serial racks on one track or across the HypnoMix Studio session, reconciling member plug-ins against current track order.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Optional track or bus ID to filter by"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_set",
+      "description": "Rename a serial rack, toggle its collapsed state, or enable/bypass all member plug-ins as one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string",
+            "description": "Rack ID returned by rack_create or rack_list"
+          },
+          "name": {
+            "type": "string",
+            "description": "New display name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Enable or bypass all member plug-ins together"
+          },
+          "collapsed": {
+            "type": "boolean",
+            "description": "Whether the rack card is collapsed"
+          }
+        },
+        "required": ["rack_id"],
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_delete",
+      "description": "Unwrap a serial rack (default keep_plugins=true) or remove the rack and its plug-ins (requires keep_plugins=false and confirm=true).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string",
+            "description": "Rack ID to delete"
+          },
+          "keep_plugins": {
+            "type": "boolean",
+            "description": "Keep member plug-ins on the track (default true)"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Required when keep_plugins is false"
+          }
+        },
+        "required": ["rack_id"],
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false
+      }
     }
   ]
 }
