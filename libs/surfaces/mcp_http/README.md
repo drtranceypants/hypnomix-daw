@@ -432,7 +432,8 @@ follow the map is LIVE_GAPS #2.
 Own block in `mcp_http_server.cc` (`dispatch_hx_midi_cc_tool_call`). Test: `hypnomix/tests/midi_cc_test.py`.
 
 Natural units: `cc`, `pressure` (channel pressure), and `poly_pressure` use `0..127`; `bend` (pitch bend) uses
-`-8192..8191` (center `0`, stored internally as `0..16383` with center `8192`). Beats are region-relative.
+`-8192..8191` (center `0`, stored internally as `0..16383` with center `8192`). Beats are region-relative. `poly_pressure`
+has no note number: the engine keys it by channel only, so it is written as note 0.
 
 | tool | what it does | undo |
 |---|---|---|
