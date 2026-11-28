@@ -1,0 +1,251 @@
+@prefix atom:  <http://lv2plug.in/ns/ext/atom#> .
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rsz:   <http://lv2plug.in/ns/ext/resize-port#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<http://ardour.org/credits.html>
+	a foaf:Person ;
+	foaf:name "Ardour Community" ;
+	foaf:homepage <http://ardour.org/> .
+
+<urn:hypnomix:filter>
+    a lv2:Plugin, doap:Project, lv2:FilterPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable, <http://lv2plug.in/ns/ext/urid#map> ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Mode" ;
+        lv2:symbol "mode" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 3 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Low Pass" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "High Pass" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Band Pass" ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 3 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Slope" ;
+        lv2:symbol "slope" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "12 dB/oct" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "24 dB/oct" ; rdf:value 1 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Frequency" ;
+        lv2:symbol "freq" ;
+        lv2:default 1000.0 ;
+        lv2:minimum 20.0 ;
+        lv2:maximum 20000.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Resonance" ;
+        lv2:symbol "q" ;
+        lv2:default 0.7071 ;
+        lv2:minimum 0.5 ;
+        lv2:maximum 10.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Drive" ;
+        lv2:symbol "drive" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 24.0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "LFO Amount" ;
+        lv2:symbol "lfo_amount" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 4.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "LFO Rate" ;
+        lv2:symbol "lfo_rate" ;
+        lv2:default 1.0 ;
+        lv2:minimum 0.05 ;
+        lv2:maximum 30.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:name "LFO Sync" ;
+        lv2:symbol "lfo_sync" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:name "LFO Division" ;
+        lv2:symbol "lfo_div" ;
+        lv2:default 4 ;
+        lv2:minimum 0 ;
+        lv2:maximum 11 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "4/1" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "2/1" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "1/1" ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "1/2" ; rdf:value 3 ] ;
+        lv2:scalePoint [ rdfs:label "1/4" ; rdf:value 4 ] ;
+        lv2:scalePoint [ rdfs:label "1/8" ; rdf:value 5 ] ;
+        lv2:scalePoint [ rdfs:label "1/16" ; rdf:value 6 ] ;
+        lv2:scalePoint [ rdfs:label "1/32" ; rdf:value 7 ] ;
+        lv2:scalePoint [ rdfs:label "1/4T" ; rdf:value 8 ] ;
+        lv2:scalePoint [ rdfs:label "1/8T" ; rdf:value 9 ] ;
+        lv2:scalePoint [ rdfs:label "1/4D" ; rdf:value 10 ] ;
+        lv2:scalePoint [ rdfs:label "1/8D" ; rdf:value 11 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 9 ;
+        lv2:name "LFO Shape" ;
+        lv2:symbol "lfo_shape" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 3 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Sine" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Triangle" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Square" ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "Saw" ; rdf:value 3 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 10 ;
+        lv2:name "LFO Stereo Phase" ;
+        lv2:symbol "lfo_phase" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 180.0 ;
+        unit:unit unit:degree ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 11 ;
+        lv2:name "Envelope Amount" ;
+        lv2:symbol "env_amount" ;
+        lv2:default 0.0 ;
+        lv2:minimum -4.0 ;
+        lv2:maximum 4.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 12 ;
+        lv2:name "Envelope Attack" ;
+        lv2:symbol "env_attack" ;
+        lv2:default 10.0 ;
+        lv2:minimum 0.5 ;
+        lv2:maximum 500.0 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 13 ;
+        lv2:name "Envelope Release" ;
+        lv2:symbol "env_release" ;
+        lv2:default 100.0 ;
+        lv2:minimum 5.0 ;
+        lv2:maximum 2000.0 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 14 ;
+        lv2:name "Mix" ;
+        lv2:symbol "mix" ;
+        lv2:default 100.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 15 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:InputPort, atom:AtomPort ;
+        lv2:index 16 ;
+        lv2:name "BPM Input" ;
+        lv2:symbol "bpm_in" ;
+        rsz:minimumSize 2048 ;
+        atom:bufferType atom:Sequence ;
+        atom:supports <http://lv2plug.in/ns/ext/time#Position> ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 17 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 18 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 19 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 20 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+Stereo Auto Filter built on a zero-delay-feedback (trapezoidal) state-variable filter with Low Pass, High Pass,
+Band Pass and Notch modes at 12 or 24 dB/oct, pre-filter soft-clip Drive, a tempo-syncable LFO with stereo phase
+offset, and a stereo-linked envelope follower. Zero latency.
+""" ;
+
+    doap:name "Hypnomix Filter" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <http://ardour.org/credits.html> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

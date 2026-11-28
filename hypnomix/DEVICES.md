@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Auto Filter (LP/HP/BP/Notch, 12/24 dB/oct, Drive, LFO, Envelope) | ReaEQ / JS filter | **Hypnomix Filter** LV2 `urn:hypnomix:filter` (`libs/plugins/hx-filter.lv2`), trapezoidal SVF | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -104,6 +105,19 @@ Output. Mix 0 % or Enable off is the input delayed by 48 samples, bit for bit. D
 a curve change crossfades over 10 ms. Aliasing against the same curve without oversampling (2.3 kHz sine, 48 kHz):
 Hard Clip +12 dB -62 dB vs -37 dB, +24 dB -48 vs -21; Analog Clip +24 dB -62 vs -24. Under 1 % of one core at 48
 kHz stereo (0.4-0.8 % measured through the Python host on a busy machine).
+
+**Hypnomix Filter** (`urn:hypnomix:filter`, GPLv2+, `libs/plugins/hx-filter.lv2`). Stereo Auto Filter with zero
+latency. Controls: Mode (Low Pass, High Pass, Band Pass, Notch), Slope (12 / 24 dB/oct), Frequency (20 Hz-20 kHz,
+log glide), Resonance (Q 0.5-10, self-oscillation capped), Drive (0-24 dB, soft clip before the filter), LFO
+Amount (0-4 octaves), LFO Rate (0.05-30 Hz), LFO Sync (off/on, reads host BPM via `time:Position` atom input,
+default 120 BPM), LFO Division (4/1..1/32, triplets, dotted), LFO Shape (Sine, Triangle, Square smoothed, Saw),
+LFO Stereo Phase (0-180 deg), Envelope Amount (-4..+4 octaves), Envelope Attack (0.5-500 ms), Envelope Release
+(5-2000 ms), Mix (0-100 %), Enable. Topology: zero-delay-feedback trapezoidal SVF; 24 dB/oct cascades two sections
+with Butterworth-ratio Qs so Q 0.707 sits at -3 dB at the set frequency and -24 dB one octave out. Coefficients
+update every 16-sample sub-block, zipper-free; a Mode or Slope change crossfades over 10 ms (no click), and a
+change during that crossfade waits for it to end; a NaN or Inf input sample does not leave the filter stuck. Mix
+0 % is the input bit for bit. Tested offline by
+`hypnomix/tests/test_filter_plugin.py` (run_all `filter_plugin`).
 
 Tested offline by `hypnomix/tests/test_eq_comp_saturator.py` (run_all `eq_comp_saturator`): the bit-identical
 old-session checks above; slopes at -3.01 dB at the frequency and within 0.05 dB of the exact bilinear Butterworth
