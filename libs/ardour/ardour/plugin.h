@@ -171,6 +171,13 @@ public:
 		return std::string ();
 	}
 
+	/* Hypnomix: a unit the plug-in declares for a port that ParameterDescriptor::Unit
+	 * does not cover ("ms" or "%"), or empty */
+	virtual std::string parameter_unit (uint32_t /*port_index*/) const
+	{
+		return std::string ();
+	}
+
 	samplecnt_t signal_latency () const
 	{
 		return plugin_latency ();

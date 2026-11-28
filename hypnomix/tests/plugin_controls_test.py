@@ -15,7 +15,7 @@ A new session "Demo" with an audio track "Lead". Checks:
   rate_limit   more than 10 rapid calls/s to plugin_inline_display on one plug-in are rate-limited.
 Exit status: number of failed checks.
 """
-import argparse, base64, json, os, shutil, signal, subprocess, sys, time, urllib.request
+import argparse, base64, json, os, shutil, signal, struct, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 TOP = Path(__file__).resolve().parents[2]
@@ -90,6 +90,13 @@ def stop(eng):
             eng.kill()
 
 
+def png_size(b):
+    """(width, height) from a PNG's IHDR chunk, or None."""
+    if len(b) < 24 or not b.startswith(PNG_SIG) or b[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", b[16:24])
+
+
 def find_plugin(avail, needle):
     for p in avail:
         if needle.lower() in p.get("name", "").lower():
@@ -158,8 +165,12 @@ def main():
               len(comp_params) > 0 and all(required_keys.issubset(p.keys()) for p in comp_params),
               comp_params[0] if comp_params else "empty")
         comp_units = {p["unit"] for p in comp_params}
-        check("comp_units_sensible", "dB" in comp_units,
-              f"units={sorted(comp_units)}")
+        comp_by = {p.get("label"): p for p in comp_params}
+        check("comp_units_sensible",
+              "dB" in comp_units
+              and all(comp_by.get(n, {}).get("unit") == "ms" for n in ("Attack", "Release"))
+              and comp_by.get("Mix", {}).get("unit") == "%",
+              f"units={sorted(comp_units)} " + str({n: comp_by.get(n, {}).get("unit") for n in ("Attack", "Release", "Mix")}))
         comp_toggles = [p for p in comp_params if p["stepKind"] == "toggle"]
         check("comp_toggle_step_info",
               len(comp_toggles) >= 1 and all(p["step"] == 1.0 for p in comp_toggles),
@@ -173,7 +184,8 @@ def main():
         check("inline_display_eq_png",
               eq_img["mimeType"] == "image/png"
               and eq_img["width"] > 0 and eq_img["height"] > 0
-              and eq_bytes.startswith(PNG_SIG),
+              and eq_bytes.startswith(PNG_SIG)
+              and png_size(eq_bytes) == (eq_img["width"], eq_img["height"]),
               f"w={eq_img.get('width')} h={eq_img.get('height')} sig={eq_bytes[:8]!r}")
 
         comp_img = mcp.call("plugin_inline_display", {
@@ -183,7 +195,8 @@ def main():
         check("inline_display_comp_png",
               comp_img["mimeType"] == "image/png"
               and comp_img["width"] > 0 and comp_img["height"] > 0
-              and comp_bytes.startswith(PNG_SIG),
+              and comp_bytes.startswith(PNG_SIG)
+              and png_size(comp_bytes) == (comp_img["width"], comp_img["height"]),
               f"w={comp_img.get('width')} h={comp_img.get('height')} sig={comp_bytes[:8]!r}")
 
         # 4. Refusal on a plug-in with no inline display (ACE Amplifier, index 2)
@@ -193,6 +206,13 @@ def main():
         check("inline_display_refuse_none",
               bool(err) and "inline display" in err.lower(),
               f"err={err!r}")
+
+        # 4b. A Lua plug-in whose inline display is drawn by the window: a clear one-sentence refusal
+        scope_p = find_plugin(avail, "ACE Inline Scope")
+        if scope_p:
+            mcp.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": scope_p.get("pluginId") or scope_p["uniqueId"]})
+            serr = mcp.error("plugin_inline_display", {"track_id": tid, "processor_id": "3"})
+            check("inline_display_refuse_lua", "cannot render" in serr.lower(), f"err={serr!r}")
 
         # 5. Rate limit: >10 calls/s on ACE EQ is refused
         rate_err = ""

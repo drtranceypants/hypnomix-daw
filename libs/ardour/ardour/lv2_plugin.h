@@ -408,6 +408,7 @@ class LIBARDOUR_API LV2Plugin : public ARDOUR::Plugin, public ARDOUR::Workee
 
 	samplecnt_t plugin_latency () const;
 	std::string parameter_group (uint32_t port_index) const;
+	std::string parameter_unit (uint32_t port_index) const;
 
 	void latency_compute_run ();
 	std::string do_save_preset (std::string);

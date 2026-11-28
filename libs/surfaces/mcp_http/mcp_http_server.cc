@@ -2797,6 +2797,8 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 			unit_str = "Hz";
 		} else if (pd.unit == ARDOUR::ParameterDescriptor::MIDI_NOTE) {
 			unit_str = "midi_note";
+		} else if (!pip->parameter_unit (controlid).empty ()) {
+			unit_str = pip->parameter_unit (controlid); /* LV2 units:ms / units:pc */
 		} else if (!pd.print_fmt.empty ()) {
 			if (pd.print_fmt.find ("dB") != std::string::npos) {
 				unit_str = "dB";
@@ -10037,6 +10039,10 @@ hx_plugin_inline_display (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
 		if (!pip->has_inline_display ()) {
 			return jsonrpc_error (id, -32602, "This plug-in does not provide an inline display.");
+		}
+		if (pip->get_info () && pip->get_info ()->type == ARDOUR::Lua) {
+			/* Lua inline displays are drawn by a GUI-side Lua state (gtk2_ardour), not by the plug-in */
+			return jsonrpc_error (id, -32602, "This plug-in's inline display is drawn by the HypnoMix Studio window, so the engine cannot render it.");
 		}
 
 		const std::string rate_key = route->id ().to_s () + ":" + proc->id ().to_s ();
