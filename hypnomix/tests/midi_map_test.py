@@ -143,9 +143,6 @@ def main():
         mcp = McpClient(args.port)
 
         # 1. Refusal checks
-        r_bad = mcp.call_raw("midi_map_learn_start", {"target": {"kind": "bogus"}})
-        check("refuse_bad_target_kind", "error" in r_bad, str(r_bad.get("error", "")))
-
         r_notrack = mcp.call_raw("midi_map_learn_start", {"target": {"kind": "gain"}})
         check("refuse_missing_track_id", "error" in r_notrack)
 
@@ -166,6 +163,9 @@ def main():
         keys_tr = [t for t in tracks if t.get("name") == "Keys"]
         track_id = str(keys_tr[0]["id"]) if keys_tr else str(tr.get("trackId") or tr.get("id") or "")
         check("create_target_track", bool(track_id), track_id)
+
+        r_bad = mcp.call_raw("midi_map_learn_start", {"target": {"kind": "bogus", "track_id": track_id}})
+        check("refuse_bad_target_kind", "error" in r_bad and "kind" in str(r_bad.get("error", "")).lower(), str(r_bad.get("error", "")))
 
         # 4. Learn start + cancel
         st = mcp.call("midi_map_learn_start", {"target": {"kind": "gain", "track_id": track_id}})

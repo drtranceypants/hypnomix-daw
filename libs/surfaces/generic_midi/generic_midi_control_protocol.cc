@@ -2052,9 +2052,13 @@ GenericMidiControlProtocol::on_transport_learn_msg (MIDI::Parser&, MIDI::byte* m
 }
 
 void
-GenericMidiControlProtocol::on_transport_dispatch_msg (MIDI::Parser&, MIDI::byte* msg, size_t len)
+GenericMidiControlProtocol::on_transport_dispatch_msg (MIDI::Parser& p, MIDI::byte* msg, size_t len)
 {
-	if (_transport_learning || len < 3) {
+	if (_transport_learning) {
+		on_transport_learn_msg (p, msg, len);
+		return;
+	}
+	if (len < 3) {
 		return;
 	}
 	MIDI::eventType ev = (MIDI::eventType) (msg[0] & 0xF0);
@@ -2203,11 +2207,8 @@ GenericMidiControlProtocol::midi_map_learn_start_transport (const std::string& a
 		_last_learn_error.clear ();
 	}
 
-	if (_input_port && _input_port->parser ()) {
-		_input_port->parser ()->any.connect_same_thread (
-			_transport_learn_conn,
-			std::bind (&GenericMidiControlProtocol::on_transport_learn_msg, this, _1, _2, _3));
-	}
+	connect_transport_dispatch ();
+	_transport_learn_conn.disconnect ();
 
 	start_learn_timeout (gen, timeout_ms, std::weak_ptr<PBD::Controllable> (), true);
 	return true;
