@@ -1341,14 +1341,29 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 	pl->set_capture_insertion_in_progress (false);
 	_session.add_command (new StatefulDiffCommand (pl));
 
-	/* Hypnomix: each loop pass becomes its own take playlist (the comp keeps the newest on top) */
+	/* Hypnomix: each loop pass becomes its own take playlist (the comp keeps the newest on top).
+	 * Decide from the captured regions vs the auto-loop range rather than _session.get_play_loop(),
+	 * because request_stop(..., clear_state=true) and turning loop off clear play_loop before
+	 * non_realtime_stop calls use_captured_sources. */
 	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
-		if (_session.get_play_loop () && captured.size () > 1) {
-			Location* loop_loc = _session.locations ()->auto_loop_location ();
+		Location* loop_loc = _session.locations ()->auto_loop_location ();
+		bool is_loop_capture = false;
+		if (loop_loc && captured.size () > 1) {
+			const timepos_t ls = loop_loc->start ();
+			const timepos_t le = loop_loc->end ();
+			size_t in_loop = 0;
 			for (auto const& r : captured) {
-				if (loop_loc && r) {
-					const timepos_t ls = loop_loc->start ();
-					const timepos_t le = loop_loc->end ();
+				if (r && r->position () < le && r->nt_last () > ls) {
+					++in_loop;
+				}
+			}
+			is_loop_capture = (in_loop > 1);
+		}
+		if (is_loop_capture) {
+			const timepos_t ls = loop_loc->start ();
+			const timepos_t le = loop_loc->end ();
+			for (auto const& r : captured) {
+				if (r) {
 					if (r->position () < ls && r->nt_last () > ls) {
 						r->trim_front (ls);
 					}
