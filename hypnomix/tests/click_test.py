@@ -10,7 +10,7 @@ Checks, on a new Demo session (120 BPM, 4/4, 48 kHz):
   gain       changing gain_db (-12 dB vs 0 dB) changes the captured click peak level accordingly
   off        click disabled produces a silent capture
   count_in   count-in of 1 bar delays recording start by one bar (2.0 s at 120 BPM 4/4)
-  persist    save, stop, reopen: session-saved fields (countInBars, clickGainDb) are preserved
+  persist    save, stop, reopen: countInBars (session file) and clickGainDb (user config session_port.rc) are kept
 Exit status: number of failed checks.
 """
 import argparse
@@ -359,7 +359,7 @@ def main():
             return fail
         st_re = m.call("transport_get_state")
         check("persist: countInBars=4 kept per session", st_re.get("countInBars") == 4, st_re)
-        check("persist: clickGainDb=-6.0 kept per session (Click processor XML)",
+        check("persist: clickGainDb=-6.0 kept across reopen (user config session_port.rc, not the session file)",
               abs(st_re.get("clickGainDb", 0) - (-6.0)) <= 0.2, st_re)
     except Exception as e:  # noqa: BLE001
         check("no exception", False, repr(e))
