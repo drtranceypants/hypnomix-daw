@@ -93,6 +93,7 @@ typedef struct {
 	int      hist_lo;
 	int      hist_hi;
 	uint32_t int_warmup;
+	uint32_t mtp_skip;
 	double   max_tp;
 
 	HxMeterReadings out;
@@ -195,9 +196,9 @@ hx_meter_reset_integrated (HxMeter* m)
 	m->hist_hi    = -1;
 	m->int_warmup = 3;
 	m->max_tp     = 0.0;
-	m->tp         = 0.0;
-	m->pk[0]      = 0.0;
-	m->pk[1]      = 0.0;
+	/* the block in progress began before the reset: its peaks stay in this block's raw values
+	 * (as the Live probe reports them) but not in the new max true peak */
+	m->mtp_skip   = m->fill > 0 ? 1 : 0;
 	m->out.integrated    = -120.f;
 	m->out.max_true_peak = -120.f;
 }
@@ -228,6 +229,7 @@ hx_meter_reset (HxMeter* m)
 	m->hist_lo    = HX_METER_HBINS;
 	m->hist_hi    = -1;
 	m->int_warmup = 3;
+	m->mtp_skip   = 0;
 	m->max_tp     = 0.0;
 
 	m->out.block           = 0.f;
@@ -374,7 +376,9 @@ hx_meter_block_done (HxMeter* m)
 	}
 	++m->blocks;
 
-	if (tpk > m->max_tp) {
+	if (m->mtp_skip > 0) {
+		--m->mtp_skip;
+	} else if (tpk > m->max_tp) {
 		m->max_tp = tpk;
 	}
 

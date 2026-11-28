@@ -275,6 +275,24 @@ class ProbeOffline(unittest.TestCase):
         self.assertLess(int_quiet, int_loud - 15.0)
         self.assertLess(mtp_quiet, mtp_loud - 15.0)
 
+    def test_reset_mid_block_keeps_block_raw_values(self):
+        # a Reset inside a 100 ms block leaves that block's raw peaks whole (the Live probe's values)
+        # and leaves that block out of the new max true peak
+        sr = self.SR
+        t = np.arange(sr, dtype=np.float64) / sr
+        loud = (0.5 * np.sin(2.0 * math.pi * 1000.0 * t)).astype(np.float32)
+        quiet = (0.05 * np.sin(2.0 * math.pi * 1000.0 * t)).astype(np.float32)
+        p = lv2host.Plugin("hx-probe", sr)
+        p.process(np.stack([loud, loud], axis=1), block=480)
+        p.process(np.stack([loud[:2400], loud[:2400]], axis=1), block=480)
+        p.set("reset", 1)
+        p.process(np.stack([quiet[:2400], quiet[:2400]], axis=1), block=480)
+        self.assertEqual(p.read("block"), 11.0)
+        self.assertAlmostEqual(p.read("raw_pL"), 0.5, delta=1e-3)
+        self.assertEqual(p.read("max_true_peak"), -120.0)
+        p.process(np.stack([quiet[:4800], quiet[:4800]], axis=1), block=480)
+        self.assertAlmostEqual(p.read("max_true_peak"), 20.0 * math.log10(0.05), delta=0.3)
+
     def test_stability_60s_all_rates(self):
         for sr in (44100, 48000, 96000):
             rng = np.random.default_rng(sr)
