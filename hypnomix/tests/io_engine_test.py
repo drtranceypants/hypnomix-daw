@@ -159,6 +159,14 @@ def main():
         c.ok(not looped, "master to bus is refused while the bus feeds master (feedback loop)")
         eng.call("route_disconnect_output", {"route_id": bus_id, "channel": 0, "port": "hypnomix:Master/audio_in 1"})
 
+        # A track input fed from master's output is refused while the track feeds master
+        try:
+            eng.call("track_connect_input", {"track_id": keep_tids[1], "channel": 0, "port": "hypnomix:Master/audio_out 1"})
+            looped = True
+        except EngineError:
+            looped = False
+        c.ok(not looped, "track input from master is refused while the track feeds master (feedback loop)")
+
         # Restore bus output to auto (master)
         auto_res = eng.call("route_set_output_auto", {"route_id": bus_id})
         outs = auto_res.get("outputs", [])
@@ -168,6 +176,13 @@ def main():
         # Route bus back to hardware output pair before save + reload
         eng.call("route_connect_output", {"route_id": bus_id, "channel": 0, "port": out_ports[0]["port"], "exclusive": True})
         eng.call("route_connect_output", {"route_id": bus_id, "channel": 1, "port": out_ports[1]["port"], "exclusive": True})
+        # Stream setup: master to the bus on both channels, keeping master's hardware outputs
+        m_hw = eng.call("track_get_io", {"track_id": master_id})["outputs"]
+        eng.call("route_connect_output", {"route_id": master_id, "channel": 0, "port": "hypnomix:Stream/audio_in 1", "exclusive": False})
+        eng.call("route_connect_output", {"route_id": master_id, "channel": 1, "port": "hypnomix:Stream/audio_in 2", "exclusive": False})
+        m_stream = eng.call("track_get_io", {"track_id": master_id})["outputs"]
+        c.ok(all(set(m_hw[i]) | {f"hypnomix:Stream/audio_in {i + 1}"} == set(m_stream[i]) for i in range(2)),
+             "master feeds the bus on both channels and keeps its hardware outputs", m_stream)
         eng.call("session_save", {})
         eng.stop()
 
@@ -180,6 +195,8 @@ def main():
         re_bus_io = eng.call("track_get_io", {"track_id": bus_id})
         c.ok(re_bus_io["outputs"] == [[out_ports[0]["port"]], [out_ports[1]["port"]]],
              "bus hardware output pair persists after reload", re_bus_io["outputs"])
+        re_m_io = eng.call("track_get_io", {"track_id": master_id})
+        c.ok([sorted(ch) for ch in re_m_io["outputs"]] == [sorted(ch) for ch in m_stream], "master hardware outputs and bus feed persist after reload", re_m_io["outputs"])
 
     finally:
         if eng is not None:
