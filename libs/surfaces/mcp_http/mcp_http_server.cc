@@ -12617,38 +12617,53 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 			return jsonrpc_error (id, -32602, "Invalid pluginIndex (expected >= 0)");
 		}
 
-		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (_session, route_id);
-		if (!route) {
-			return jsonrpc_error (id, -32602, "Route not found");
-		}
+		/* Hypnomix: run plugin/remove on the session's UI/event-loop thread so
+		 * plug-ins with main-thread resources (e.g. LV2 UI/AppKit objects such
+		 * as Cardinal FX) are deactivated, removed under the process lock, and
+		 * have their last shared_ptr reference dropped on the main thread
+		 * rather than the HTTP worker thread. */
+		ARDOUR::Session* sess = &_session;
+		return hx_run_on_ui (_event_loop, id, 30000, [sess, route_id, plugin_index, id] () -> std::string {
+			const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, route_id);
+			if (!route) {
+				return jsonrpc_error (id, -32602, "Route not found");
+			}
 
-		std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
-		if (!proc) {
-			return jsonrpc_error (id, -32602, "Plugin not found");
-		}
+			std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
+			if (!proc) {
+				return jsonrpc_error (id, -32602, "Plugin not found");
+			}
 
-		const std::string removed_name    = proc->name ();
-		const bool        removed_enabled = proc->enabled ();
-		const bool        removed_active  = proc->active ();
-		if (route->remove_processor (proc) != 0) {
-			return jsonrpc_error (id, -32000, "Failed to remove plugin");
-		}
+			const std::string removed_name    = proc->name ();
+			const bool        removed_enabled = proc->enabled ();
+			const bool        removed_active  = proc->active ();
 
-		std::ostringstream structured;
-		structured << "{\"removed\":true"
-		           << ",\"id\":\"" << json_escape (route->id ().to_s ()) << "\""
-		           << ",\"routeName\":\"" << json_escape (route->name ()) << "\""
-		           << ",\"pluginIndex\":" << plugin_index
-		           << ",\"removedPlugin\":{\"name\":\"" << json_escape (removed_name) << "\""
-		           << ",\"enabled\":" << (removed_enabled ? "true" : "false")
-		           << ",\"active\":" << (removed_active ? "true" : "false")
-		           << "}"
-		           << ",\"plugins\":" << plugin_list_json (route)
-		           << "}";
+			if (proc->active ()) {
+				proc->deactivate ();
+			}
 
-		return jsonrpc_result (
-		    id,
-		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Plugin removed\"}],\"structuredContent\":") + structured.str () + "}");
+			if (route->remove_processor (proc) != 0) {
+				return jsonrpc_error (id, -32000, "Failed to remove plugin");
+			}
+
+			proc.reset ();
+
+			std::ostringstream structured;
+			structured << "{\"removed\":true"
+			           << ",\"id\":\"" << json_escape (route->id ().to_s ()) << "\""
+			           << ",\"routeName\":\"" << json_escape (route->name ()) << "\""
+			           << ",\"pluginIndex\":" << plugin_index
+			           << ",\"removedPlugin\":{\"name\":\"" << json_escape (removed_name) << "\""
+			           << ",\"enabled\":" << (removed_enabled ? "true" : "false")
+			           << ",\"active\":" << (removed_active ? "true" : "false")
+			           << "}"
+			           << ",\"plugins\":" << plugin_list_json (route)
+			           << "}";
+
+			return jsonrpc_result (
+			    id,
+			    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Plugin removed\"}],\"structuredContent\":") + structured.str () + "}");
+		});
 	}
 
 	if (tool_name == "plugin/reorder") {

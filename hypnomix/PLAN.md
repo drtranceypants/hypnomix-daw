@@ -126,6 +126,12 @@ the same updater and the same virus-scanned release process. The full download c
 
 ## Known issues (2026-11-26)
 
+- Fixed (2026-11-27): `plugin_remove` crash on LV2 plug-ins with main-thread/AppKit resources (e.g. Cardinal FX).
+  `plugin/remove` ran on the HTTP worker thread, so dropping the last `Processor` `shared_ptr` ran
+  `LV2Plugin::~LV2Plugin` off the main thread. `plugin/remove` now hops to the session's UI/event-loop thread
+  via `hx_run_on_ui`, deactivates the processor, removes it under the process lock, and drops the reference on
+  the main thread (`hypnomix/tests/plugin_remove_test.py`).
+
 - Fixed (2026-11-26): the warp bounce race. `warp_test.py` "bounce after clear is the original" failed 1-3 times in
   12 runs under load (correlation 0.33, lag 0). It was not the warp render or the disk readers: the bounce was the
   original vocal PLUS the bursts track, i.e. the `track_set_mute` sent just before the export never applied.
