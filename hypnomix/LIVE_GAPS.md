@@ -122,6 +122,9 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 - Plug-in control metadata and inline displays (branch `neon/r16-eng-plugin-controls`): built. `plugin_get_description`
   now includes `default`, `unit`, `step`, `stepKind`, and `group`; new `plugin_inline_display` returns a base64 PNG
   off the audio thread (rate-limited to 10 calls/s per plug-in). Test: `hypnomix/tests/plugin_controls_test.py`.
+- Plug-in editor windows (branch `neon/r24-eng-plugin-editor-windows`): built for VST3 and AU on macOS
+  (`plugin_editor_open` / `close` / `state`). Not yet checked on a real plug-in in a GUI session (drawing, clicks,
+  resize, title-bar close); the test's AU part needs an Apple-only AU scan, which does not exist yet.
 - #15 tempo map (branch `automation`): built (MCP side). `tempo_get_map` (tempo points with BBT, bpm and bpmEnd,
   ramps, note type; meters; BBT markers), `tempo_set_points` (by bar/beat or seconds, ramps, replace-range or
   replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),

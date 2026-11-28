@@ -63,6 +63,13 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   group) to each parameter; new `plugin_inline_display` renders a plug-in's inline display off the audio thread as a
   base64 PNG (rate-limited to 10 calls/s per plug-in). Test: `hypnomix/tests/plugin_controls_test.py`.
 
+- **Plug-in editor windows** (branch `neon/r24-eng-plugin-editor-windows`, macOS): `plugin_editor_open`,
+  `plugin_editor_close`, `plugin_editor_state` (track, plug-in index) open a VST3 or AU plug-in's own view in a
+  floating window owned by the engine, titled "<track> - <plug-in>", on the main thread, with a 16 ms Cocoa event
+  pump while a window is open (skipped when GTK runs the loop). Windows close on plug-in removal, track delete,
+  session close or the title bar. LV2 and Lua plug-ins refuse: "this plug-in has no window; use its controls".
+  Test: `hypnomix/tests/plugin_editor_test.py` (the AU part skips without an Apple AU in the scan).
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
