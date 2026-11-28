@@ -242,3 +242,6 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- MIDI Map / Learn over MCP (`r22-eng-midi-learn`): `midi_map_learn_start`, `midi_map_learn_cancel`, `midi_map_list`,
+  `midi_map_set`, `midi_map_remove`, `midi_map_clear` wired to the Generic MIDI surface with min/max range scaling,
+  pick-up takeover mode, transport bindings, and session XML persistence (`hypnomix/tests/midi_map_test.py`).

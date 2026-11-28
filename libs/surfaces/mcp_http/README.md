@@ -423,6 +423,12 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 | `tempo_get_map {}` | `tempos`: every tempo point with `time` (s), `sample`, `bbt {bar, beat, ticks}`, `quarters`, `bpm`, `bpmEnd` (what a ramp reaches at the next point; = `bpm` when constant), `ramped`, `noteType`, `quarterBpm`, `continuing`, `bbtMarker`; `meters` (`divisionsPerBar`, `noteValue`); `bbtMarkers` (`name`, `bpm`) | read only |
 | `tempo_set_points {points, mode?, start?, end?, start_bar?, end_bar?}` | each point `{bar, beat?}` or `{time}` (seconds, read on the map as it was before the call and moved to the nearest beat), `bpm` (20-400, counting `note_type` notes, default 4 = quarters), optional `bpm_end` (a ramp, linear in tempo over the beats up to the next tempo point; the last point cannot ramp). `replace-range` (default) removes the tempo points from `start`..`end` (seconds) or `start_bar`..`end_bar` (default the first to the last given point) and adds the given ones; `replace-all` removes every tempo point and needs one at bar 1. BBT markers stay | yes: one undo step (`TempoMap::write_copy` / `update` or `abort_update`, and a `Temporal::TempoCommand` with the map before and after, as the editor does) |
 | `tempo_set_meter {bar, divisions_per_bar, note_value?}` or `{bar, remove: true}` | a meter from a bar line, or removes a meter change (not the first) | yes: one undo step |
+| `midi_map_learn_start {target, port?, timeout_ms?}` | starts MIDI learn for a track control, send, plug-in parameter, or transport action (enables Generic MIDI surface) | session dirty (no engine undo) |
+| `midi_map_learn_cancel {}` | cancels any active MIDI learn | — |
+| `midi_map_list {}` | lists all MIDI mappings (target, port, channel, CC/note, min, max, mode) and learn status | — |
+| `midi_map_set {id, min?, max?, mode?}` | sets min/max range (0..1) and absolute/relative mode on a MIDI mapping | session dirty (no engine undo) |
+| `midi_map_remove {id}` | removes one MIDI mapping | session dirty (no engine undo) |
+| `midi_map_clear {confirm: true}` | removes all MIDI mappings | session dirty (no engine undo) |
 
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.

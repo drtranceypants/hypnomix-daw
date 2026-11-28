@@ -59,6 +59,8 @@
 #include "pbd/xml++.h"
 
 #include "ardour/amp.h"
+#include "ardour/control_protocol_manager.h" /* Hypnomix: MIDI map */
+#include "control_protocol/control_protocol.h"
 #include "ardour/audio_track.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_list.h"
@@ -295,7 +297,8 @@ canonical_tool_name (std::string tool_name)
 		"scene", /* Hypnomix: scene_launch */
 		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
 		"automation", /* Hypnomix: automation_list, automation_get, ... */
-		"tempo"       /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"midi_map"    /* Hypnomix: midi_map_learn_start, midi_map_list, ... */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -9857,6 +9860,311 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix MIDI Map / Learn (r22-eng-midi-learn): midi_map_learn_start, midi_map_learn_cancel,
+ * midi_map_list, midi_map_set, midi_map_remove, midi_map_clear. ==== */
+
+static ARDOUR::ControlProtocol*
+hx_get_generic_midi_protocol (bool auto_activate, std::string& err)
+{
+	ARDOUR::ControlProtocolManager& cpm = ARDOUR::ControlProtocolManager::instance ();
+	ARDOUR::ControlProtocolInfo* gm_cpi = nullptr;
+	for (auto* cpi : cpm.control_protocol_infos ()) {
+		if (cpi && cpi->name == "Generic MIDI") {
+			gm_cpi = cpi;
+			break;
+		}
+	}
+	if (!gm_cpi) {
+		err = "Generic MIDI control surface is not available in this build.";
+		return nullptr;
+	}
+	if (!gm_cpi->active () && auto_activate) {
+		if (cpm.activate (*gm_cpi, "") != 0) {
+			err = "Could not activate the Generic MIDI control surface.";
+			return nullptr;
+		}
+	}
+	if (!gm_cpi->active () || !gm_cpi->protocol) {
+		return nullptr;
+	}
+	if (!gm_cpi->protocol->midi_map_supported ()) {
+		err = "Generic MIDI control surface does not support MIDI map.";
+		return nullptr;
+	}
+	return gm_cpi->protocol;
+}
+
+static std::string
+hx_midi_map_entries_json (ARDOUR::ControlProtocol* cp)
+{
+	bool learning = false;
+	std::string learn_target, learn_error;
+	std::vector<ARDOUR::ControlProtocol::MidiMapEntry> entries;
+	if (cp) {
+		cp->midi_map_learning_status (learning, learn_target, learn_error);
+		entries = cp->midi_map_list ();
+	}
+	std::ostringstream os;
+	os << "{\"ok\":true,\"learning\":" << (learning ? "true" : "false");
+	if (learning && !learn_target.empty ()) {
+		os << ",\"learningTarget\":\"" << json_escape (learn_target) << "\"";
+	}
+	if (!learn_error.empty ()) {
+		os << ",\"lastError\":\"" << json_escape (learn_error) << "\"";
+	}
+	os << ",\"mappings\":[";
+	for (size_t i = 0; i < entries.size (); ++i) {
+		const auto& e = entries[i];
+		if (i) os << ",";
+		os << "{\"id\":\"" << json_escape (e.id) << "\""
+		   << ",\"target\":\"" << json_escape (e.target_desc) << "\""
+		   << ",\"port\":\"" << json_escape (e.port) << "\""
+		   << ",\"channel\":" << e.channel
+		   << ",\"kind\":\"" << json_escape (e.msg_kind) << "\""
+		   << ",\"number\":" << e.number
+		   << ",\"min\":" << e.min_val
+		   << ",\"max\":" << e.max_val
+		   << ",\"mode\":\"" << json_escape (e.mode) << "\"}";
+	}
+	os << "]}";
+	return os.str ();
+}
+
+static std::string
+hx_midi_map_learn_start (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for midi_map_learn_start.");
+	}
+	const pt::ptree& args = *args_opt;
+	auto target_opt = args.get_child_optional ("target");
+	if (!target_opt) {
+		return jsonrpc_error (id, -32602, "target is required for midi_map_learn_start.");
+	}
+	const pt::ptree& target = *target_opt;
+	std::string kind = target.get<std::string> ("kind", "");
+	if (kind.empty ()) {
+		kind = target.get<std::string> ("type", "");
+	}
+	std::string port = args.get<std::string> ("port", "");
+	int timeout_ms = args.get<int> ("timeout_ms", 30000);
+	if (timeout_ms < 500 || timeout_ms > 120000) {
+		return jsonrpc_error (id, -32602, "timeout_ms must be between 500 and 120000.");
+	}
+
+	std::string track_id = target.get<std::string> ("track_id", target.get<std::string> ("trackId", ""));
+	int send_index = target.get<int> ("send_index", target.get<int> ("sendIndex", -1));
+	int plugin_index = target.get<int> ("plugin_index", target.get<int> ("pluginIndex", -1));
+	int param_index = target.get<int> ("param_index", target.get<int> ("paramIndex", -1));
+	std::string transport_action = target.get<std::string> ("action", "");
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, kind, port, timeout_ms, track_id, send_index, plugin_index, param_index, transport_action] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (true, err);
+		if (!cp) {
+			return jsonrpc_error (id, -32603, err);
+		}
+
+		if (kind == "transport") {
+			if (!cp->midi_map_learn_start_transport (transport_action, port, timeout_ms, err)) {
+				return jsonrpc_error (id, -32602, err);
+			}
+			std::ostringstream os;
+			os << "{\"ok\":true,\"learning\":true,\"target\":\"transport:" << json_escape (transport_action)
+			   << "\",\"port\":\"" << json_escape (port.empty () ? "all" : port)
+			   << "\",\"timeout_ms\":" << timeout_ms << "}";
+			return hx_result (id, "Listening for MIDI CC or note to map to transport:" + transport_action, os.str ());
+		}
+
+		if (track_id.empty ()) {
+			return jsonrpc_error (id, -32602, "target.track_id is required for track, send, or plugin targets.");
+		}
+		std::shared_ptr<ARDOUR::Route> route = sess->route_by_id (PBD::ID (track_id));
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found: " + track_id);
+		}
+
+		std::shared_ptr<PBD::Controllable> ctrl;
+		std::string desc;
+		if (kind == "gain" || kind == "fader") {
+			ctrl = route->gain_control ();
+			desc = "track:" + track_id + ":gain";
+		} else if (kind == "pan") {
+			ctrl = route->pan_azimuth_control ();
+			desc = "track:" + track_id + ":pan";
+		} else if (kind == "mute") {
+			ctrl = route->mute_control ();
+			desc = "track:" + track_id + ":mute";
+		} else if (kind == "solo") {
+			ctrl = route->solo_control ();
+			desc = "track:" + track_id + ":solo";
+		} else if (kind == "rec_arm" || kind == "rec-arm" || kind == "record_enable") {
+			ctrl = route->rec_enable_control ();
+			desc = "track:" + track_id + ":rec_arm";
+		} else if (kind == "send") {
+			if (send_index < 0) {
+				return jsonrpc_error (id, -32602, "target.send_index must be a non-negative integer.");
+			}
+			std::shared_ptr<ARDOUR::Processor> proc = route->nth_send (send_index);
+			std::shared_ptr<ARDOUR::Send> send = std::dynamic_pointer_cast<ARDOUR::Send> (proc);
+			if (!send) {
+				return jsonrpc_error (id, -32602, "Send not found at index " + std::to_string (send_index) + ".");
+			}
+			ctrl = send->gain_control ();
+			desc = "track:" + track_id + ":send:" + std::to_string (send_index);
+		} else if (kind == "plugin") {
+			if (plugin_index < 0 || param_index < 0) {
+				return jsonrpc_error (id, -32602, "target.plugin_index and target.param_index must be non-negative integers.");
+			}
+			std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
+			std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+			if (!pi || !pi->plugin ()) {
+				return jsonrpc_error (id, -32602, "Plugin not found at index " + std::to_string (plugin_index) + ".");
+			}
+			Evoral::Parameter param (ARDOUR::PluginAutomation, 0, (uint32_t) param_index);
+			ctrl = pi->automation_control (param, false);
+			if (!ctrl) {
+				return jsonrpc_error (id, -32602, "Plugin parameter not found at index " + std::to_string (param_index) + ".");
+			}
+			desc = "track:" + track_id + ":plugin:" + std::to_string (plugin_index) + ":param:" + std::to_string (param_index);
+		} else {
+			return jsonrpc_error (id, -32602, "Unknown target.kind; expected gain, pan, mute, solo, rec_arm, send, plugin, or transport.");
+		}
+
+		if (!ctrl) {
+			return jsonrpc_error (id, -32602, "Requested control is not available on this track.");
+		}
+		if (!cp->midi_map_learn_start (ctrl, desc, port, timeout_ms, err)) {
+			return jsonrpc_error (id, -32603, err);
+		}
+		std::ostringstream os;
+		os << "{\"ok\":true,\"learning\":true,\"target\":\"" << json_escape (desc)
+		   << "\",\"port\":\"" << json_escape (port.empty () ? "all" : port)
+		   << "\",\"timeout_ms\":" << timeout_ms << "}";
+		return hx_result (id, "Listening for MIDI CC or note to map to " + desc, os.str ());
+	});
+}
+
+static std::string
+hx_midi_map_learn_cancel (ARDOUR::Session&, PBD::EventLoop* loop, const pt::ptree&, const std::string& id)
+{
+	return hx_run_on_ui (loop, id, 5000, [id] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (false, err);
+		bool cancelled = cp ? cp->midi_map_learn_cancel () : false;
+		std::string st = std::string ("{\"ok\":true,\"cancelled\":") + (cancelled ? "true" : "false") + "}";
+		return hx_result (id, cancelled ? "MIDI learn cancelled." : "No MIDI learn was active.", st);
+	});
+}
+
+static std::string
+hx_midi_map_list (ARDOUR::Session&, PBD::EventLoop* loop, const pt::ptree&, const std::string& id)
+{
+	return hx_run_on_ui (loop, id, 5000, [id] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (false, err);
+		std::string st = hx_midi_map_entries_json (cp);
+		return hx_result (id, "MIDI mappings listed.", st);
+	});
+}
+
+static std::string
+hx_midi_map_set (ARDOUR::Session&, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for midi_map_set.");
+	}
+	const pt::ptree& args = *args_opt;
+	std::string map_id = args.get<std::string> ("id", args.get<std::string> ("mapping_id", ""));
+	if (map_id.empty ()) {
+		return jsonrpc_error (id, -32602, "id is required for midi_map_set.");
+	}
+	bool has_min = (bool) args.get_optional<float> ("min");
+	bool has_max = (bool) args.get_optional<float> ("max");
+	float min_val = args.get<float> ("min", 0.0f);
+	float max_val = args.get<float> ("max", 1.0f);
+	std::string mode = args.get<std::string> ("mode", "");
+
+	return hx_run_on_ui (loop, id, 5000, [id, map_id, has_min, min_val, has_max, max_val, mode] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (false, err);
+		if (!cp) {
+			return jsonrpc_error (id, -32602, "No MIDI mappings are active.");
+		}
+		if (!cp->midi_map_set (map_id, has_min, min_val, has_max, max_val, mode, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		return hx_result (id, "Updated MIDI mapping " + map_id, hx_midi_map_entries_json (cp));
+	});
+}
+
+static std::string
+hx_midi_map_remove (ARDOUR::Session&, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for midi_map_remove.");
+	}
+	std::string map_id = args_opt->get<std::string> ("id", args_opt->get<std::string> ("mapping_id", ""));
+	if (map_id.empty ()) {
+		return jsonrpc_error (id, -32602, "id is required for midi_map_remove.");
+	}
+	return hx_run_on_ui (loop, id, 5000, [id, map_id] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (false, err);
+		if (!cp) {
+			return jsonrpc_error (id, -32602, "No MIDI mappings are active.");
+		}
+		if (!cp->midi_map_remove (map_id, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		return hx_result (id, "Removed MIDI mapping " + map_id, hx_midi_map_entries_json (cp));
+	});
+}
+
+static std::string
+hx_midi_map_clear (ARDOUR::Session&, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	bool confirm = args_opt ? args_opt->get<bool> ("confirm", false) : false;
+	if (!confirm) {
+		return jsonrpc_error (id, -32602, "Pass confirm: true to clear all MIDI mappings.");
+	}
+	return hx_run_on_ui (loop, id, 5000, [id] () -> std::string {
+		std::string err;
+		ARDOUR::ControlProtocol* cp = hx_get_generic_midi_protocol (false, err);
+		int removed = cp ? cp->midi_map_clear () : 0;
+		std::string st = "{\"ok\":true,\"removed\":" + std::to_string (removed) + "}";
+		return hx_result (id, "Cleared " + std::to_string (removed) + " MIDI mapping(s).", st);
+	});
+}
+
+static bool
+dispatch_hx_midi_map_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_map/learn_start") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_learn_start (session, loop, root, id); });
+	} else if (tool_name == "midi_map/learn_cancel") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_learn_cancel (session, loop, root, id); });
+	} else if (tool_name == "midi_map/list") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_list (session, loop, root, id); });
+	} else if (tool_name == "midi_map/set") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_set (session, loop, root, id); });
+	} else if (tool_name == "midi_map/remove") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_remove (session, loop, root, id); });
+	} else if (tool_name == "midi_map/clear") {
+		response = hx_guarded (id, [&] () { return hx_midi_map_clear (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MIDI Map / Learn ---- */
+
 
 } // namespace
 
@@ -15090,6 +15398,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_midi_map_tool_response; /* Hypnomix: MIDI map */
+		if (dispatch_hx_midi_map_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_map_tool_response)) {
+			return hx_midi_map_tool_response;
 		}
 
 		std::string midi_region_tool_response;

@@ -7567,6 +7567,78 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "midi_map_learn_start",
+      "description": "Start MIDI learn for a track control (gain, pan, mute, solo, rec_arm), send level, plug-in parameter, or transport action (play, stop, record, loop). Automatically enables the Generic MIDI surface and binds the first incoming CC or note.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "object",
+            "properties": {
+              "kind": { "type": "string", "enum": ["gain", "pan", "mute", "solo", "rec_arm", "send", "plugin", "transport"] },
+              "track_id": { "type": "string" },
+              "send_index": { "type": "integer" },
+              "plugin_index": { "type": "integer" },
+              "param_index": { "type": "integer" },
+              "action": { "type": "string", "enum": ["play", "stop", "record", "loop"] }
+            },
+            "required": ["kind"]
+          },
+          "port": { "type": "string" },
+          "timeout_ms": { "type": "integer" }
+        },
+        "required": ["target"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+    },
+    {
+      "name": "midi_map_learn_cancel",
+      "description": "Cancel any active MIDI learn session.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "midi_map_list",
+      "description": "List all active MIDI controller mappings and current learn status.",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "midi_map_set",
+      "description": "Update min/max range (0..1) and mode (absolute or relative) for a MIDI mapping.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "mode": { "type": "string", "enum": ["absolute", "relative"] }
+        },
+        "required": ["id"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "midi_map_remove",
+      "description": "Remove a MIDI mapping by id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
+    },
+    {
+      "name": "midi_map_clear",
+      "description": "Clear all MIDI mappings in the session. Requires confirm: true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "confirm": { "type": "boolean" } },
+        "required": ["confirm"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
     }
   ]
 }

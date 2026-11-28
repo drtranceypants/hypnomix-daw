@@ -159,3 +159,6 @@ format the user's free plug-ins come in.
   (`std::map<size_t,size_t>` plus an optional progress functor, guarded `if (_cb && ...)`).
 - A `set_mapping` render does not remap the gain envelope or fades and covers only the region's extent: remap both
   through the warp map and render from a whole-file region of the master source.
+- MIDI Map / Learn (`r22-eng-midi-learn`): exposed over MCP (`midi_map_learn_start`, `midi_map_learn_cancel`,
+  `midi_map_list`, `midi_map_set`, `midi_map_remove`, `midi_map_clear`) via the Generic MIDI surface with pick-up
+  takeover, min/max scaling, transport actions, and session persistence.
