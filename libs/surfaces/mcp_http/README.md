@@ -767,7 +767,7 @@ VCA gain controls are not listed in `automation_list`: that tool addresses contr
 ## Control Truth (Hypnomix)
 
 - `plugin/set_enabled` uses `PluginInsert::enable(bool)` so plug-ins with an Enable/bypass port switch in sync with the editor, and reads back `enabled` from the same state.
-- `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return a JSON-RPC error (`-32010`) when the target control is following its automation lane (`play`, or `touch`/`latch` while the transport is rolling and the control is not touched).
+- `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return a JSON-RPC error (`-32010`) only when the target control is in `play` mode. In `touch` and `latch` modes while the transport is rolling, the setters write automation (starting a touch, setting the value, and ending the touch immediately for `touch` or at stop for `latch`).
 - `track/get_info` (plus `track/get_fader` and send payloads) reports `{automation, has_events}` for gain, trim, pan, mute, send levels, and any plug-in parameters that have an automation lane.
 
 ## HypnoMix Stems Export
