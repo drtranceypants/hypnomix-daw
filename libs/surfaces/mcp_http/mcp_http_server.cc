@@ -43,6 +43,14 @@
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 #include <cairo.h>
+#include <cairomm/context.h>
+#include <cairomm/surface.h>
+#include <pangomm/layout.h>
+#include <pango/pangocairo.h>
+
+#include "ardour/luaproc.h"
+#include "lua/luastate.h"
+#include "LuaBridge/LuaBridge.h"
 
 #include "pbd/compose.h"
 
@@ -9960,6 +9968,177 @@ hx_inline_display_rate_allow (const std::string& key)
 	return true;
 }
 
+/* GUI-free Cairo/Pango Lua bindings for rendering Lua plug-in inline displays offscreen. */
+namespace HxLuaCairo {
+
+class ImageSurface {
+public:
+	ImageSurface (Cairo::Format format, int width, int height)
+		: _surface (Cairo::ImageSurface::create (format, width, height))
+		, _ctx (Cairo::Context::create (_surface))
+		, ctx (_ctx->cobj ())
+	{}
+	void set_as_source (Cairo::Context* c, int x, int y) { _surface->flush (); c->set_source (_surface, x, y); }
+	Cairo::Context* context () { return &ctx; }
+	int get_stride () const { return _surface->get_stride (); }
+	int get_width () const { return _surface->get_width (); }
+	int get_height () const { return _surface->get_height (); }
+private:
+	Cairo::RefPtr<Cairo::ImageSurface> _surface;
+	Cairo::RefPtr<Cairo::Context>      _ctx;
+	Cairo::Context                     ctx;
+};
+
+class PangoLayout {
+public:
+	PangoLayout (Cairo::Context* c, std::string font_name) {
+		::PangoLayout* pl = pango_cairo_create_layout (c->cobj ());
+		_layout = Glib::wrap (pl);
+		Pango::FontDescription fd (font_name);
+		_layout->set_font_description (fd);
+	}
+	std::string get_text () const { return _layout->get_text (); }
+	void set_text (const std::string& text) { _layout->set_text (text); }
+	void set_markup (const std::string& markup) { _layout->set_markup (markup); }
+	void set_width (float width) { _layout->set_width (width * PANGO_SCALE); }
+	void set_ellipsize (Pango::EllipsizeMode e) { _layout->set_ellipsize (e); }
+	Pango::EllipsizeMode get_ellipsize () const { return _layout->get_ellipsize (); }
+	bool is_ellipsized () const { return _layout->is_ellipsized (); }
+	void set_alignment (Pango::Alignment a) { _layout->set_alignment (a); }
+	Pango::Alignment get_alignment () const { return _layout->get_alignment (); }
+	void set_wrap (Pango::WrapMode w) { _layout->set_wrap (w); }
+	Pango::WrapMode get_wrap () const { return _layout->get_wrap (); }
+	bool is_wrapped () const { return _layout->is_wrapped (); }
+	int get_pixel_size (lua_State* L) {
+		int w = 0, h = 0;
+		_layout->get_pixel_size (w, h);
+		luabridge::Stack<int>::push (L, w);
+		luabridge::Stack<int>::push (L, h);
+		return 2;
+	}
+	void show_in_cairo_context (Cairo::Context* c) { pango_cairo_show_layout (c->cobj (), _layout->gobj ()); }
+	void layout_cairo_path (Cairo::Context* c) { pango_cairo_layout_path (c->cobj (), _layout->gobj ()); }
+private:
+	Glib::RefPtr<Pango::Layout> _layout;
+};
+
+} // namespace HxLuaCairo
+
+static void
+hx_bind_lua_cairo (lua_State* L)
+{
+	luabridge::getGlobalNamespace (L)
+		.beginNamespace ("C")
+		.registerArray <double> ("DoubleArray")
+		.beginStdVector <double> ("DoubleVector")
+		.endClass ()
+		.endNamespace ();
+
+	luabridge::getGlobalNamespace (L)
+		.beginNamespace ("Cairo")
+		.beginClass <Cairo::Context> ("Context")
+		.addFunction ("save", &Cairo::Context::save)
+		.addFunction ("restore", &Cairo::Context::restore)
+		.addFunction ("set_operator", &Cairo::Context::set_operator)
+		.addFunction ("set_source_rgb", &Cairo::Context::set_source_rgb)
+		.addFunction ("set_source_rgba", &Cairo::Context::set_source_rgba)
+		.addFunction ("set_line_width", &Cairo::Context::set_line_width)
+		.addFunction ("set_line_cap", &Cairo::Context::set_line_cap)
+		.addFunction ("set_line_join", &Cairo::Context::set_line_join)
+		.addFunction ("set_dash", (void (Cairo::Context::*)(const std::vector<double>&, double))&Cairo::Context::set_dash)
+		.addFunction ("unset_dash", &Cairo::Context::unset_dash)
+		.addFunction ("translate", &Cairo::Context::translate)
+		.addFunction ("scale", &Cairo::Context::scale)
+		.addFunction ("rotate", &Cairo::Context::rotate)
+		.addFunction ("begin_new_path", &Cairo::Context::begin_new_path)
+		.addFunction ("begin_new_sub_path", &Cairo::Context::begin_new_sub_path)
+		.addFunction ("move_to", &Cairo::Context::move_to)
+		.addFunction ("line_to", &Cairo::Context::line_to)
+		.addFunction ("curve_to", &Cairo::Context::curve_to)
+		.addFunction ("arc", &Cairo::Context::arc)
+		.addFunction ("arc_negative", &Cairo::Context::arc_negative)
+		.addFunction ("rel_move_to", &Cairo::Context::rel_move_to)
+		.addFunction ("rel_line_to", &Cairo::Context::rel_line_to)
+		.addFunction ("rel_curve_to", &Cairo::Context::rel_curve_to)
+		.addFunction ("rectangle", (void (Cairo::Context::*)(double, double, double, double))&Cairo::Context::rectangle)
+		.addFunction ("close_path", &Cairo::Context::close_path)
+		.addFunction ("paint", &Cairo::Context::paint)
+		.addFunction ("paint_with_alpha", &Cairo::Context::paint_with_alpha)
+		.addFunction ("stroke", &Cairo::Context::stroke)
+		.addFunction ("stroke_preserve", &Cairo::Context::stroke_preserve)
+		.addFunction ("fill", &Cairo::Context::fill)
+		.addFunction ("fill_preserve", &Cairo::Context::fill_preserve)
+		.addFunction ("reset_clip", &Cairo::Context::reset_clip)
+		.addFunction ("clip", &Cairo::Context::clip)
+		.addFunction ("clip_preserve", &Cairo::Context::clip_preserve)
+		.addFunction ("set_font_size", &Cairo::Context::set_font_size)
+		.addFunction ("show_text", &Cairo::Context::show_text)
+		.endClass ()
+		.beginNamespace ("LineCap")
+		.addConst ("Butt", CAIRO_LINE_CAP_BUTT)
+		.addConst ("Round", CAIRO_LINE_CAP_ROUND)
+		.addConst ("Square", CAIRO_LINE_CAP_SQUARE)
+		.endNamespace ()
+		.beginNamespace ("LineJoin")
+		.addConst ("Miter", CAIRO_LINE_JOIN_MITER)
+		.addConst ("Round", CAIRO_LINE_JOIN_ROUND)
+		.addConst ("Bevel", CAIRO_LINE_JOIN_BEVEL)
+		.endNamespace ()
+		.beginNamespace ("Operator")
+		.addConst ("Clear", CAIRO_OPERATOR_CLEAR)
+		.addConst ("Source", CAIRO_OPERATOR_SOURCE)
+		.addConst ("Over", CAIRO_OPERATOR_OVER)
+		.addConst ("Add", CAIRO_OPERATOR_ADD)
+		.endNamespace ()
+		.beginNamespace ("Format")
+		.addConst ("ARGB32", CAIRO_FORMAT_ARGB32)
+		.addConst ("RGB24", CAIRO_FORMAT_RGB24)
+		.endNamespace ()
+		.beginClass <HxLuaCairo::ImageSurface> ("ImageSurface")
+		.addConstructor <void (*) (Cairo::Format, int, int)> ()
+		.addFunction ("set_as_source", &HxLuaCairo::ImageSurface::set_as_source)
+		.addFunction ("context", &HxLuaCairo::ImageSurface::context)
+		.addFunction ("get_stride", &HxLuaCairo::ImageSurface::get_stride)
+		.addFunction ("get_width", &HxLuaCairo::ImageSurface::get_width)
+		.addFunction ("get_height", &HxLuaCairo::ImageSurface::get_height)
+		.endClass ()
+		.beginClass <HxLuaCairo::PangoLayout> ("PangoLayout")
+		.addConstructor <void (*) (Cairo::Context*, std::string)> ()
+		.addCFunction ("get_pixel_size", &HxLuaCairo::PangoLayout::get_pixel_size)
+		.addFunction ("get_text", &HxLuaCairo::PangoLayout::get_text)
+		.addFunction ("set_text", &HxLuaCairo::PangoLayout::set_text)
+		.addFunction ("show_in_cairo_context", &HxLuaCairo::PangoLayout::show_in_cairo_context)
+		.addFunction ("layout_cairo_path", &HxLuaCairo::PangoLayout::layout_cairo_path)
+		.addFunction ("set_markup", &HxLuaCairo::PangoLayout::set_markup)
+		.addFunction ("set_width", &HxLuaCairo::PangoLayout::set_width)
+		.addFunction ("set_ellipsize", &HxLuaCairo::PangoLayout::set_ellipsize)
+		.addFunction ("get_ellipsize", &HxLuaCairo::PangoLayout::get_ellipsize)
+		.addFunction ("is_ellipsized", &HxLuaCairo::PangoLayout::is_ellipsized)
+		.addFunction ("set_alignment", &HxLuaCairo::PangoLayout::set_alignment)
+		.addFunction ("get_alignment", &HxLuaCairo::PangoLayout::get_alignment)
+		.addFunction ("set_wrap", &HxLuaCairo::PangoLayout::set_wrap)
+		.addFunction ("get_wrap", &HxLuaCairo::PangoLayout::get_wrap)
+		.addFunction ("is_wrapped", &HxLuaCairo::PangoLayout::is_wrapped)
+		.endClass ()
+		.beginNamespace ("EllipsizeMode")
+		.addConst ("None", Pango::ELLIPSIZE_NONE)
+		.addConst ("Start", Pango::ELLIPSIZE_START)
+		.addConst ("Middle", Pango::ELLIPSIZE_MIDDLE)
+		.addConst ("End", Pango::ELLIPSIZE_END)
+		.endNamespace ()
+		.beginNamespace ("Alignment")
+		.addConst ("Left", Pango::ALIGN_LEFT)
+		.addConst ("Center", Pango::ALIGN_CENTER)
+		.addConst ("Right", Pango::ALIGN_RIGHT)
+		.endNamespace ()
+		.beginNamespace ("WrapMode")
+		.addConst ("Word", Pango::WRAP_WORD)
+		.addConst ("Char", Pango::WRAP_CHAR)
+		.addConst ("WordChar", Pango::WRAP_WORD_CHAR)
+		.endNamespace ()
+		.endNamespace ();
+}
+
 static std::string
 hx_plugin_inline_display (ARDOUR::Session& session, PBD::EventLoop* loop, const boost::property_tree::ptree& root, const std::string& id)
 {
@@ -10040,14 +10219,91 @@ hx_plugin_inline_display (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 		if (!pip->has_inline_display ()) {
 			return jsonrpc_error (id, -32602, "This plug-in does not provide an inline display.");
 		}
-		if (pip->get_info () && pip->get_info ()->type == ARDOUR::Lua) {
-			/* Lua inline displays are drawn by a GUI-side Lua state (gtk2_ardour), not by the plug-in */
-			return jsonrpc_error (id, -32602, "This plug-in's inline display is drawn by the HypnoMix Studio window, so the engine cannot render it.");
-		}
-
 		const std::string rate_key = route->id ().to_s () + ":" + proc->id ().to_s ();
 		if (!hx_inline_display_rate_allow (rate_key)) {
 			return jsonrpc_error (id, -32029, "Rate limit exceeded: at most 10 inline display renders per second per plug-in.");
+		}
+
+		if (pip->get_info () && pip->get_info ()->type == ARDOUR::Lua) {
+			std::shared_ptr<ARDOUR::LuaProc> lp = std::dynamic_pointer_cast<ARDOUR::LuaProc> (pip);
+			if (!lp) {
+				return jsonrpc_error (id, -32000, "Lua plug-in inline display is unavailable.");
+			}
+			LuaState lua_gui (true, true);
+			lp->setup_lua_inline_gui (&lua_gui);
+			lua_State* LG = lua_gui.getState ();
+			hx_bind_lua_cairo (LG);
+			luabridge::LuaRef lua_render = luabridge::getGlobal (LG, "render_inline");
+			if (!lua_render.isFunction ()) {
+				return jsonrpc_error (id, -32000, "Lua plug-in does not define render_inline.");
+			}
+
+			cairo_surface_t* full = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, req_w, req_h);
+			if (!full || cairo_surface_status (full) != CAIRO_STATUS_SUCCESS) {
+				if (full) {
+					cairo_surface_destroy (full);
+				}
+				return jsonrpc_error (id, -32000, "Could not allocate image surface for Lua inline display.");
+			}
+			cairo_t* cr = cairo_create (full);
+			int out_w = req_w;
+			int out_h = req_h;
+			try {
+				Cairo::Context ctx (cr);
+				luabridge::LuaRef rv = lua_render ((Cairo::Context*)&ctx, (uint32_t)req_w, (uint32_t)req_h);
+				lua_gui.collect_garbage_step ();
+				if (rv.isTable ()) {
+					if (rv[1].isNumber ()) {
+						int w = rv[1].cast<int> ();
+						if (w > 0 && w <= req_w) {
+							out_w = w;
+						}
+					}
+					if (rv[2].isNumber ()) {
+						int h = rv[2].cast<int> ();
+						if (h > 0 && h <= req_h) {
+							out_h = h;
+						}
+					}
+				}
+			} catch (std::exception const& e) {
+				cairo_destroy (cr);
+				cairo_surface_destroy (full);
+				return jsonrpc_error (id, -32000, std::string ("Lua inline display error: ") + e.what ());
+			} catch (...) {
+				cairo_destroy (cr);
+				cairo_surface_destroy (full);
+				return jsonrpc_error (id, -32000, "Lua inline display failed.");
+			}
+			cairo_destroy (cr);
+			cairo_surface_flush (full);
+
+			cairo_surface_t* out_surf = full;
+			if (out_w != req_w || out_h != req_h) {
+				out_surf = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, out_w, out_h);
+				cairo_t* c2 = cairo_create (out_surf);
+				cairo_set_source_surface (c2, full, 0, 0);
+				cairo_paint (c2);
+				cairo_destroy (c2);
+				cairo_surface_destroy (full);
+			}
+
+			std::vector<unsigned char> png;
+			const cairo_status_t st = cairo_surface_write_to_png_stream (out_surf, hx_cairo_png_write, &png);
+			cairo_surface_destroy (out_surf);
+			if (st != CAIRO_STATUS_SUCCESS || png.empty ()) {
+				return jsonrpc_error (id, -32000, "Failed to encode Lua inline display PNG.");
+			}
+			const std::string b64 = hx_base64_encode (png.data (), png.size ());
+			std::ostringstream ss;
+			ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+			   << ",\"processorId\":\"" << json_escape (proc->id ().to_s ()) << "\""
+			   << ",\"pluginName\":\"" << json_escape (proc->display_name ()) << "\""
+			   << ",\"width\":" << out_w
+			   << ",\"height\":" << out_h
+			   << ",\"mimeType\":\"image/png\""
+			   << ",\"pngBase64\":\"" << b64 << "\"}";
+			return hx_result (id, "Rendered inline display", ss.str ());
 		}
 
 		ARDOUR::Plugin::Display_Image_Surface* dis = pip->render_inline_display ((uint32_t)req_w, (uint32_t)req_h);

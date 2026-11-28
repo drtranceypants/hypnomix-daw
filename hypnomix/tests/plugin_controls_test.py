@@ -207,12 +207,20 @@ def main():
               bool(err) and "inline display" in err.lower(),
               f"err={err!r}")
 
-        # 4b. A Lua plug-in whose inline display is drawn by the window: a clear one-sentence refusal
+        # 4b. A Lua plug-in with an inline display (ACE Inline Scope) renders a valid PNG
         scope_p = find_plugin(avail, "ACE Inline Scope")
         if scope_p:
             mcp.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": scope_p.get("pluginId") or scope_p["uniqueId"]})
-            serr = mcp.error("plugin_inline_display", {"track_id": tid, "processor_id": "3"})
-            check("inline_display_refuse_lua", "cannot render" in serr.lower(), f"err={serr!r}")
+            lua_img = mcp.call("plugin_inline_display", {
+                "track_id": tid, "processor_id": "3", "width": 200, "height": 100
+            })
+            lua_bytes = base64.b64decode(lua_img["pngBase64"])
+            check("inline_display_lua_png",
+                  lua_img["mimeType"] == "image/png"
+                  and lua_img["width"] > 0 and lua_img["height"] > 0
+                  and lua_bytes.startswith(PNG_SIG)
+                  and png_size(lua_bytes) == (lua_img["width"], lua_img["height"]),
+                  f"w={lua_img.get('width')} h={lua_img.get('height')} sig={lua_bytes[:8]!r}")
 
         # 5. Rate limit: >10 calls/s on ACE EQ is refused
         rate_err = ""
