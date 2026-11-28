@@ -650,7 +650,7 @@ Track::set_pending_overwrite (OverwriteReason why)
 int
 Track::seek (samplepos_t p, bool complete_refill)
 {
-	if (_disk_reader->seek (p, complete_refill)) {
+	if (_disk_reader->seek (p - track_delay_samples (), complete_refill)) {
 		return -1;
 	}
 	return _disk_writer->seek (p, complete_refill);

@@ -7567,6 +7567,120 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "region/rename",
+      "description": "Rename a region in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Target region ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "New region name."
+          }
+        },
+        "required": ["region_id", "name"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "regionId": { "type": "string" },
+          "oldName": { "type": "string" },
+          "name": { "type": "string" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "region/consolidate",
+      "description": "Consolidate a track's regions in a sample range into one new region on the same track in one undo step, keeping the original audio files so undo restores them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Target track ID."
+          },
+          "start_sample": {
+            "type": "integer",
+            "description": "Range start position in samples (>= 0)."
+          },
+          "end_sample": {
+            "type": "integer",
+            "description": "Range end position in samples (> start_sample)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional name for the consolidated region."
+          }
+        },
+        "required": ["track_id", "start_sample", "end_sample"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": { "type": "string" },
+          "regionId": { "type": "string" },
+          "name": { "type": "string" },
+          "startSample": { "type": "integer" },
+          "endSample": { "type": "integer" },
+          "lengthSamples": { "type": "integer" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "track/set_delay",
+      "description": "Set a track's playback delay offset in milliseconds (-1000 to 1000 ms). Positive delays playback later; negative advances playback earlier.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Target track ID."
+          },
+          "ms": {
+            "type": "number",
+            "description": "Playback delay offset in milliseconds (-1000 to 1000)."
+          }
+        },
+        "required": ["track_id", "ms"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": { "type": "string" },
+          "trackName": { "type": "string" },
+          "delayMs": { "type": "number" },
+          "previousDelayMs": { "type": "number" },
+          "delaySamples": { "type": "integer" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

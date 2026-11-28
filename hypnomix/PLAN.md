@@ -242,3 +242,6 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- Region extras (`neon/r10-region-tools`): built MCP `region/rename`, `region/consolidate`, and `track/set_delay`
+  (`-1000..1000 ms`, persisted on `Route` and reported as `delayMs` in `track/get_info`), tested by
+  `hypnomix/tests/region_tools_test.py`.

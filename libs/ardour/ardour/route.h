@@ -387,6 +387,10 @@ public:
 	samplecnt_t signal_latency() const { return _signal_latency; }
 	samplecnt_t playback_latency (bool incl_downstream = false) const;
 
+	double         track_delay_ms () const { return _track_delay_ms; }
+	sampleoffset_t track_delay_samples () const;
+	void           set_track_delay_ms (double ms);
+
 	PBD::Signal<void()> active_changed;
 	PBD::Signal<void()> denormal_protection_changed;
 	PBD::Signal<void()> comment_changed;
@@ -710,6 +714,7 @@ protected:
 	bool _volume_applies_to_output;
 
 	std::shared_ptr<DelayLine> _delayline;
+	double                     _track_delay_ms;
 
 	bool is_internal_processor (std::shared_ptr<Processor>) const;
 

@@ -618,3 +618,9 @@ In Copilot CLI:
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## Hypnomix Region Extras
+
+- `region/rename` (`region_id`, `name`): renames a region in one undo step.
+- `region/consolidate` (`track_id`, `start_sample`, `end_sample`, optional `name`): bounces the track's regions intersecting `[start_sample, end_sample)` into one new region on the same track in one undo step, keeping the original audio files so undo restores them. Refuses an empty range.
+- `track/set_delay` (`track_id`, `ms`): sets a track's playback delay offset in milliseconds (`-1000` to `1000` ms; positive plays later, negative plays earlier; persisted with the session and reported as `delayMs` in `track/get_info`).

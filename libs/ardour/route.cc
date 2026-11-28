@@ -145,6 +145,7 @@ Route::Route (Session& sess, string name, PresentationInfo::Flag flag, DataType 
 	, _custom_meter_position_noted (false)
 	, _pinmgr_proxy (0)
 	, _patch_selector_dialog (0)
+	, _track_delay_ms (0.0)
 {
 	processor_max_streams.reset();
 
@@ -586,10 +587,12 @@ Route::process_output_buffers (BufferSet& bufs,
 			}
 		}
 
+		sampleoffset_t dr_delay = (proc == _disk_reader) ? track_delay_samples () : 0;
+
 		if (speed < 0) {
-			proc->run (bufs, start_sample + latency, end_sample + latency, pspeed, nframes, proc != _processors.back());
+			proc->run (bufs, start_sample + latency + dr_delay, end_sample + latency + dr_delay, pspeed, nframes, proc != _processors.back());
 		} else {
-			proc->run (bufs, start_sample - latency, end_sample - latency, pspeed, nframes, proc != _processors.back());
+			proc->run (bufs, start_sample - latency - dr_delay, end_sample - latency - dr_delay, pspeed, nframes, proc != _processors.back());
 		}
 
 		bufs.set_count (proc->output_streams());
@@ -2653,6 +2656,9 @@ Route::state (bool save_template) const
 	node->set_property (X_("disk-io-point"), _disk_io_point);
 
 	node->set_property (X_("meter-type"), _meter->meter_type ());
+	if (_track_delay_ms != 0.0) {
+		node->set_property (X_("track-delay-ms"), _track_delay_ms);
+	}
 
 	if (_route_group) {
 		node->set_property (X_("route-group"), _route_group->name());
@@ -2785,6 +2791,8 @@ Route::set_state (const XMLNode& node, int version)
 	}
 
 	node.get_property (X_("strict-io"), _strict_io);
+	_track_delay_ms = 0.0;
+	node.get_property (X_("track-delay-ms"), _track_delay_ms);
 
 	if (is_monitor()) {
 		/* monitor bus does not get a panner, but if (re)created
@@ -3188,6 +3196,8 @@ Route::import_state (const XMLNode& node, bool use_pbd_ids, bool processor_only)
 	}
 
 	node.get_property (X_("strict-io"), _strict_io);
+	_track_delay_ms = 0.0;
+	node.get_property (X_("track-delay-ms"), _track_delay_ms);
 
 	MeterType meter_type;
 	if (node.get_property (X_("meter-type"), meter_type)) {
@@ -4360,6 +4370,25 @@ Route::playback_latency (bool incl_downstream) const
 		rv += _output_latency;
 	}
 	return rv;
+}
+
+sampleoffset_t
+Route::track_delay_samples () const
+{
+	if (_track_delay_ms == 0.0) {
+		return 0;
+	}
+	return (sampleoffset_t)std::llround (_track_delay_ms * (double)_session.sample_rate () / 1000.0);
+}
+
+void
+Route::set_track_delay_ms (double ms)
+{
+	_track_delay_ms = ms;
+	_session.set_dirty ();
+	if (_disk_reader) {
+		_session.request_locate (_session.transport_sample (), false, MustStop);
+	}
 }
 
 pframes_t

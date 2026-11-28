@@ -933,7 +933,7 @@ DiskReader::seek (samplepos_t sample, bool complete_refill)
 	 */
 
 	const samplecnt_t rsize = (samplecnt_t)c->front ()->rbuf->reservation_size ();
-	samplecnt_t       shift = (sample > rsize ? rsize : sample);
+	samplecnt_t       shift = (sample > 0 ? (sample > rsize ? rsize : sample) : 0);
 
 	if (read_reversed) {
 		/* reading in reverse, so start at a later sample, and read
@@ -1089,6 +1089,15 @@ DiskReader::audio_read (Sample*            sum_buffer,
 	 * the playlist must be split into more than one section. */
 
 	while (cnt) {
+		if (start < 0) {
+			samplecnt_t sil = min (cnt, -start);
+			memset (sum_buffer, 0, sizeof (Sample) * sil);
+			sum_buffer += sil;
+			start += sil;
+			cnt -= sil;
+			continue;
+		}
+
 		/* take any loop into account. we can't read past the end of the loop. */
 
 		if (loc && (loop_end - start < cnt)) {
