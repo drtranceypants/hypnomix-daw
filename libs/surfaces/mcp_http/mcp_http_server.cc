@@ -10226,18 +10226,22 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		return jsonrpc_error (id, -32602, "Soundfont file does not exist: " + path_in + ".");
 	}
 
-	ARDOUR::Session*                      sess = &session;
-	std::shared_ptr<ARDOUR::PluginInsert> target_pi;
-	ARDOUR::PluginPtr                     target_plugin;
-	uint32_t                              prop_key = 0;
-	bool                                  found_prop = false;
-	std::string                           setup_err;
+	/* shared with the UI-thread lambda by shared_ptr, so a timed-out wait cannot leave it with dangling references */
+	struct Sf2State {
+		std::shared_ptr<ARDOUR::PluginInsert> pi;
+		ARDOUR::PluginPtr                     plugin;
+		uint32_t                              key = 0;
+		bool                                  found = false;
+		std::string                           err;
+	};
+	std::shared_ptr<Sf2State> st (new Sf2State);
+	ARDOUR::Session*          sess = &session;
 
 	/* Step 1: resolve route, processor, and writable PATH property, and send patch:Set on the UI thread. */
-	std::string set_resp = hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	std::string set_resp = hx_run_on_ui (loop, id, 10000, [st, sess, track_id, proc_id, path_in] () -> std::string {
 		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
 		if (!route) {
-			setup_err = "Track not found";
+			st->err = "Track not found";
 			return "";
 		}
 
@@ -10274,22 +10278,22 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		}
 
 		if (!proc) {
-			setup_err = "Processor not found on track";
+			st->err = "Processor not found on track";
 			return "";
 		}
 
-		target_pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
-		if (!target_pi || !target_pi->plugin ()) {
-			setup_err = "Processor is not a plugin";
+		st->pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!st->pi || !st->pi->plugin ()) {
+			st->err = "Processor is not a plugin";
 			return "";
 		}
-		target_plugin = target_pi->plugin ();
+		st->plugin = st->pi->plugin ();
 
-		const ARDOUR::Plugin::PropertyDescriptors& props = target_plugin->get_supported_properties (false);
+		const ARDOUR::Plugin::PropertyDescriptors& props = st->plugin->get_supported_properties (false);
 		for (const auto& kv : props) {
 			if (kv.second.datatype == ARDOUR::Variant::PATH) {
-				prop_key   = kv.first;
-				found_prop = true;
+				st->key   = kv.first;
+				st->found = true;
 				const std::string lbl = hx_inst_lower (kv.second.label);
 				if (lbl.find ("sf2") != std::string::npos || lbl.find ("soundfont") != std::string::npos) {
 					break;
@@ -10297,21 +10301,25 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 			}
 		}
 
-		if (!found_prop) {
-			setup_err = "Plugin does not expose a writable soundfont file property.";
+		if (!st->found) {
+			st->err = "Plugin does not expose a writable soundfont file property.";
 			return "";
 		}
 
-		target_plugin->set_property (prop_key, ARDOUR::Variant (ARDOUR::Variant::PATH, path_in));
+		st->plugin->set_property (st->key, ARDOUR::Variant (ARDOUR::Variant::PATH, path_in));
 		return "OK";
 	});
 
 	if (set_resp != "OK") {
-		if (!setup_err.empty ()) {
-			return jsonrpc_error (id, -32602, setup_err);
+		if (!st->err.empty ()) {
+			return jsonrpc_error (id, -32602, st->err);
 		}
 		return set_resp;
 	}
+
+	std::shared_ptr<ARDOUR::PluginInsert> target_pi     = st->pi;
+	ARDOUR::PluginPtr                     target_plugin = st->plugin;
+	const uint32_t                        prop_key      = st->key;
 
 	/* Step 2: wait briefly for the audio thread + LV2 worker to load the SF2 and update midnam/property. */
 	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (2500);
