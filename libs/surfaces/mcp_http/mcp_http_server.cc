@@ -5947,19 +5947,8 @@ hx_region_set_follow_tempo (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 		}
 		const std::string old_id = ar->id ().to_s ();
 		ARDOUR::WarpSpec  spec;
-		std::shared_ptr<ARDOUR::WarpSpec const> cur = ar->live_warp ();
-		if (!cur && ar->has_warp_map ()) {
-			/* a rendered warp: follow from what it plays now */
-			ARDOUR::WarpSpec base;
-			base.anchors = ar->warp_map ().anchors ();
-			if (!on) {
-				return jsonrpc_error (id, -32602, "the region does not follow the tempo");
-			}
-			std::shared_ptr<ARDOUR::AudioRegion> lr = ARDOUR::RegionWarp::set_live (ar, base, "warp region", err);
-			if (!lr) {
-				return jsonrpc_error (id, -32602, std::string ("Follow not set: ") + err);
-			}
-			ar = lr;
+		if (!ar->live_warp () && ar->has_warp_map () && !on) {
+			return jsonrpc_error (id, -32602, "the region does not follow the tempo");
 		}
 		if (!ARDOUR::RegionWarp::follow_spec (ar, on, bpm ? *bpm : 0, spec, err)) {
 			return jsonrpc_error (id, -32602, std::string ("Follow not set: ") + err);
@@ -6064,7 +6053,7 @@ hx_warp_status_json (ARDOUR::Session& s)
 	   << ",\"queued\":" << st.queued << ",\"rendering\":" << st.in_flight << ",\"hits\":" << st.hits << ",\"misses\":" << st.misses
 	   << ",\"evictions\":" << st.evictions << "}"
 	   << ",\"renders\":{\"total\":" << st.renders << ",\"prefetch\":" << st.prefetch_renders << ",\"inline\":" << st.inline_renders
-	   << ",\"inlineWhileRolling\":" << st.inline_renders_rolling << ",\"failed\":" << st.failures << ",\"cancelled\":" << st.cancelled
+	   << ",\"inlineWhileRolling\":" << st.inline_renders_rolling << ",\"waitedWhileRolling\":" << st.waits_rolling << ",\"failed\":" << st.failures << ",\"cancelled\":" << st.cancelled
 	   << ",\"renderSeconds\":" << st.render_seconds << ",\"worstRenderMs\":" << st.worst_render_ms << "}"
 	   << ",\"prefetchSeconds\":" << ARDOUR::WarpCache::instance ().prefetch_seconds ()
 	   << ",\"defaultEngine\":\"" << (ARDOUR::RegionWarp::default_live () ? "live" : "render") << "\""

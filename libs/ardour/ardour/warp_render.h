@@ -158,6 +158,7 @@ public:
 		uint64_t prefetch_renders;
 		uint64_t inline_renders;
 		uint64_t inline_renders_rolling;
+		uint64_t waits_rolling; /* reads that waited for a unit another thread was rendering, while rolling */
 		uint64_t hits;
 		uint64_t misses;
 		uint64_t evictions;

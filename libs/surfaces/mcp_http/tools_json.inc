@@ -4278,7 +4278,7 @@ R"mcp({
     {
       "name": "warp_status",
       "title": "Warp Engine Status",
-      "description": "The live warp engine: how many regions are live-warped or follow the tempo, the RAM cache (units, MB, budget), renders (total, prefetch, inline, inlineWhileRolling: units rendered on the disk thread while the transport rolled, which should stay 0; failed, cancelled, renderSeconds, worstRenderMs), prefetchSeconds, defaultEngine, dspLoad, xruns and idle. wait_idle_ms waits until nothing is queued or rendering. Read only (reset clears the counters).",
+      "description": "The live warp engine: how many regions are live-warped or follow the tempo, the RAM cache (units, MB, budget), renders (total, prefetch, inline, inlineWhileRolling: units rendered on the disk thread while the transport rolled, and waitedWhileRolling: reads that waited there for a unit still rendering, both of which should stay 0; failed, cancelled, renderSeconds, worstRenderMs), prefetchSeconds, defaultEngine, dspLoad, xruns and idle. wait_idle_ms waits until nothing is queued or rendering. Read only (reset clears the counters).",
       "inputSchema": {
         "type": "object",
         "properties": {

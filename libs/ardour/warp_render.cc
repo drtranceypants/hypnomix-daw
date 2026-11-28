@@ -921,6 +921,7 @@ WarpUnitData
 WarpCache::get_or_render (uint64_t key, RenderFn const& render, bool rolling)
 {
 	std::unique_lock<std::mutex> lm (_lock);
+	bool                         waited = false;
 	for (;;) {
 		std::map<uint64_t, Entry>::iterator e = _entries.find (key);
 		if (e != _entries.end ()) {
@@ -931,6 +932,11 @@ WarpCache::get_or_render (uint64_t key, RenderFn const& render, bool rolling)
 		if (_in_flight.find (key) == _in_flight.end ()) {
 			break;
 		}
+		if (!waited && rolling) {
+			/* the disk thread waits for a prefetch that has not finished: as late as an inline render */
+			++_stats.waits_rolling;
+		}
+		waited = true;
 		_cond.wait (lm);
 	}
 	++_stats.misses;

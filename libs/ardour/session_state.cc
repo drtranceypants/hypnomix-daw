@@ -435,6 +435,16 @@ Session::session_loaded ()
 		save_state ("");
 	}
 
+	/* Hypnomix live warp: plan every live-warped region on a track now, so the prefetch
+	 * threads render its stretched units before the transport gets there (otherwise the
+	 * first read, perhaps while rolling, plans it and the disk thread waits for a unit) */
+	for (auto const& r : RegionFactory::all_regions ()) {
+		std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion> (r.second);
+		if (ar && ar->has_live_warp () && ar->playlist ()) {
+			ar->warp_plan ();
+		}
+	}
+
 	/* Now, finally, we can fill the playback buffers */
 
 	BootMessage (_("Filling playback buffers"));

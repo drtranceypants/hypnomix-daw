@@ -770,6 +770,11 @@ RegionWarp::follow_spec (std::shared_ptr<AudioRegion> region, bool on, double cl
 {
 	std::shared_ptr<WarpSpec const> cur = region->live_warp ();
 	out                                  = cur ? *cur : WarpSpec ();
+	if (!cur && region->has_warp_map ()) {
+		/* a rendered warp: follow from what it plays now (set_live then swaps it for a region on
+		 * the original files in one undo step) */
+		out.anchors = region->warp_map ().anchors ();
+	}
 	Temporal::TempoMap::SharedPtr tm     = Temporal::TempoMap::fetch ();
 	const samplecnt_t             rate   = region->session ().sample_rate ();
 	const samplepos_t             P      = region->position_sample ();

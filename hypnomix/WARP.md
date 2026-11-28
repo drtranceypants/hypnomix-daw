@@ -68,9 +68,11 @@ on the process thread.
 
 **Prefetch.** Two background threads (below the audio threads and the GUI in priority) render units ahead of time:
 when a warp is set, every unit if they fit in half the cache, else those within `prefetch_seconds` (10 s) of the
-region start; and while playing, each read queues the units within 10 s ahead of what it read. A unit the read path
+region start, nearest the playhead first; again for every live region when a session opens and after a tempo
+change moves a following region; and while playing, each read queues the units within 10 s ahead of what it read. A unit the read path
 needs that is not ready yet is rendered on the reading thread (counted in `warp_status` as `inline`, and as
-`inlineWhileRolling` when the transport rolls; it should stay 0, the tests check it).
+`inlineWhileRolling` when the transport rolls); a read that waits for a unit a prefetch thread is still rendering
+is counted as `waitedWhileRolling` when the transport rolls. Both should stay 0, the tests check them.
 
 **Locate, loop, export.** Nothing is stateful in the read path (no stretcher per region), so a locate into the
 middle of a unit, a loop over a warp and an export read exactly the same samples as straight playback. The tests
