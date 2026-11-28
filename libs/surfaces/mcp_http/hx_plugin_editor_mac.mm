@@ -7,10 +7,14 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreAudioKit/CoreAudioKit.h>
 
+#include <glib.h>
+
 #include <algorithm>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 
+#include "pbd/event_loop.h"
 #include "pbd/signals.h"
 
 #include "ardour/plugin.h"
@@ -28,17 +32,57 @@
 namespace {
 
 struct EditorRecord {
-	NSPanel*                      panel   = nullptr;
+	NSPanel*                      panel           = nullptr;
+	id                            close_observer  = nullptr;
 	std::string                   title;
-	int                           width   = 0;
-	int                           height  = 0;
-	bool                          is_vst3 = false;
+	int                           width           = 0;
+	int                           height          = 0;
+	bool                          is_vst3         = false;
 	std::weak_ptr<ARDOUR::Plugin> weak_plugin;
 	PBD::ScopedConnection         drop_conn;
+	PBD::ScopedConnection         resize_conn;
 };
 
 static std::mutex                                    g_ed_mu;
 static std::map<ARDOUR::PluginInsert*, EditorRecord> g_editors;
+static PBD::EventLoop*                               g_event_loop = nullptr;
+static guint                                         g_cocoa_pump_id = 0;
+
+static void
+stop_cocoa_pump_locked ()
+{
+	if (g_cocoa_pump_id != 0 && g_editors.empty ()) {
+		g_source_remove (g_cocoa_pump_id);
+		g_cocoa_pump_id = 0;
+	}
+}
+
+static gboolean
+hx_cocoa_pump_cb (gpointer)
+{
+	if (NSApp == nullptr || [NSApp isRunning]) {
+		return G_SOURCE_CONTINUE;
+	}
+	@autoreleasepool {
+		while (NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+		                                        untilDate:nullptr
+		                                           inMode:NSDefaultRunLoopMode
+		                                          dequeue:YES]) {
+			[NSApp sendEvent:ev];
+		}
+		[NSApp updateWindows];
+		CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0, true);
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+static void
+ensure_cocoa_pump_locked ()
+{
+	if (g_cocoa_pump_id == 0 && !g_editors.empty ()) {
+		g_cocoa_pump_id = g_timeout_add (16, hx_cocoa_pump_cb, nullptr);
+	}
+}
 
 static void
 ensure_nsapp ()
@@ -52,6 +96,12 @@ ensure_nsapp ()
 static void
 teardown_record (EditorRecord& rec)
 {
+	rec.drop_conn.disconnect ();
+	rec.resize_conn.disconnect ();
+	if (rec.close_observer != nullptr) {
+		[[NSNotificationCenter defaultCenter] removeObserver:rec.close_observer];
+		rec.close_observer = nullptr;
+	}
 #ifdef VST3_SUPPORT
 	if (rec.is_vst3) {
 		if (auto p = rec.weak_plugin.lock ()) {
@@ -65,7 +115,22 @@ teardown_record (EditorRecord& rec)
 		[rec.panel orderOut:nullptr];
 		[rec.panel setContentView:nullptr];
 		[rec.panel close];
+		[rec.panel release];
 		rec.panel = nullptr;
+	}
+}
+
+static void
+teardown_by_key_on_main (ARDOUR::PluginInsert* key)
+{
+	std::lock_guard<std::mutex> lk (g_ed_mu);
+	auto                        it = g_editors.find (key);
+	if (it != g_editors.end ()) {
+		@autoreleasepool {
+			teardown_record (it->second);
+		}
+		g_editors.erase (it);
+		stop_cocoa_pump_locked ();
 	}
 }
 
@@ -80,6 +145,7 @@ create_au_cocoa_view (AudioUnit au)
 		AudioUnitCocoaViewInfo* info = (AudioUnitCocoaViewInfo*)malloc (dataSize);
 		if (info) {
 			err = AudioUnitGetProperty (au, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, info, &dataSize);
+			NSView* view = nullptr;
 			if (err == noErr && info->mCocoaAUViewBundleLocation != NULL) {
 				NSURL*    bundleURL = (__bridge NSURL*)info->mCocoaAUViewBundleLocation;
 				NSBundle* bundle    = [NSBundle bundleWithURL:bundleURL];
@@ -89,16 +155,23 @@ create_au_cocoa_view (AudioUnit au)
 					if (cls && [cls conformsToProtocol:@protocol (AUCocoaUIBase)]) {
 						id<AUCocoaUIBase> factory = [[cls alloc] init];
 						if (factory) {
-							NSView* view = [factory uiViewForAudioUnit:au withSize:NSMakeSize (600, 400)];
-							if (view) {
-								free (info);
-								return view;
-							}
+							view = [[factory uiViewForAudioUnit:au withSize:NSMakeSize (600, 400)] retain];
+							[(NSObject*)factory release];
 						}
+					}
+				}
+				CFRelease (info->mCocoaAUViewBundleLocation);
+				UInt32 nClasses = (dataSize - sizeof (CFURLRef)) / sizeof (CFStringRef);
+				for (UInt32 i = 0; i < nClasses; ++i) {
+					if (info->mCocoaAUViewClass[i] != NULL) {
+						CFRelease (info->mCocoaAUViewClass[i]);
 					}
 				}
 			}
 			free (info);
+			if (view) {
+				return view;
+			}
 		}
 	}
 
@@ -113,6 +186,12 @@ create_au_cocoa_view (AudioUnit au)
 #endif
 
 } // namespace
+
+void
+hx_plugin_editor_set_event_loop (PBD::EventLoop* loop)
+{
+	g_event_loop = loop;
+}
 
 bool
 hx_plugin_editor_open (
@@ -173,6 +252,7 @@ hx_plugin_editor_open (
 #endif
 
 #ifdef VST3_SUPPORT
+		std::shared_ptr<ARDOUR::VST3Plugin> vst3_plug;
 		if (!host_view) {
 			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (plugin)) {
 				Steinberg::IPlugView* view = vst3->view ();
@@ -187,10 +267,12 @@ hx_plugin_editor_open (
 					}
 					host_view = [[NSView alloc] initWithFrame:NSMakeRect (0, 0, w, h)];
 					if (view->attached ((__bridge void*)host_view, Steinberg::kPlatformTypeNSView) != Steinberg::kResultOk) {
-						vst3->close_view ();
+						view->release ();
+						[host_view release];
 						host_view = nullptr;
 					} else {
-						is_vst3 = true;
+						is_vst3   = true;
+						vst3_plug = vst3;
 					}
 				}
 			}
@@ -212,6 +294,7 @@ hx_plugin_editor_open (
 		[panel setFloatingPanel:YES];
 		[panel setReleasedWhenClosed:NO];
 		[panel setContentView:host_view];
+		[host_view release];
 		[panel orderFront:nullptr];
 
 		std::lock_guard<std::mutex> lk (g_ed_mu);
@@ -222,16 +305,49 @@ hx_plugin_editor_open (
 		rec.height                      = h;
 		rec.is_vst3                     = is_vst3;
 		rec.weak_plugin                 = plugin;
-		insert->DropReferences.connect_same_thread (rec.drop_conn, [key] () {
-			std::lock_guard<std::mutex> lk2 (g_ed_mu);
-			auto                        it = g_editors.find (key);
-			if (it != g_editors.end ()) {
-				@autoreleasepool {
-					teardown_record (it->second);
+
+		rec.close_observer = [[NSNotificationCenter defaultCenter]
+		    addObserverForName:NSWindowWillCloseNotification
+		                object:panel
+		                 queue:nullptr
+		            usingBlock:^ (NSNotification*) {
+			            teardown_by_key_on_main (key);
+		            }];
+
+#ifdef VST3_SUPPORT
+		if (vst3_plug) {
+			vst3_plug->OnResizeView.connect_same_thread (rec.resize_conn, [key] (int nw, int nh) {
+				auto do_resize = [key, nw, nh] () {
+					std::lock_guard<std::mutex> lk2 (g_ed_mu);
+					auto                        it = g_editors.find (key);
+					if (it != g_editors.end () && it->second.panel != nullptr) {
+						const int cw = std::max (240, nw);
+						const int ch = std::max (140, nh);
+						@autoreleasepool {
+							[it->second.panel setContentSize:NSMakeSize (cw, ch)];
+						}
+						it->second.width  = cw;
+						it->second.height = ch;
+					}
+				};
+				if ([NSThread isMainThread]) {
+					do_resize ();
+				} else if (g_event_loop) {
+					g_event_loop->call_slot (MISSING_INVALIDATOR, do_resize);
 				}
-				g_editors.erase (it);
+			});
+		}
+#endif
+
+		insert->DropReferences.connect_same_thread (rec.drop_conn, [key] () {
+			if ([NSThread isMainThread]) {
+				teardown_by_key_on_main (key);
+			} else if (g_event_loop) {
+				g_event_loop->call_slot (MISSING_INVALIDATOR, [key] () { teardown_by_key_on_main (key); });
 			}
 		});
+
+		ensure_cocoa_pump_locked ();
 
 		out_state.open   = true;
 		out_state.title  = title;
@@ -256,6 +372,7 @@ hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
 		teardown_record (it->second);
 	}
 	g_editors.erase (it);
+	stop_cocoa_pump_locked ();
 	return true;
 }
 
@@ -281,13 +398,32 @@ hx_plugin_editor_state (std::shared_ptr<ARDOUR::PluginInsert> insert)
 void
 hx_plugin_editor_close_all ()
 {
-	std::lock_guard<std::mutex> lk (g_ed_mu);
-	@autoreleasepool {
-		for (auto& kv : g_editors) {
-			teardown_record (kv.second);
+	auto do_close_all = [] () {
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		@autoreleasepool {
+			for (auto& kv : g_editors) {
+				teardown_record (kv.second);
+			}
 		}
+		g_editors.clear ();
+		stop_cocoa_pump_locked ();
+	};
+
+	if ([NSThread isMainThread]) {
+		do_close_all ();
+	} else if (g_event_loop) {
+		std::mutex              done_mu;
+		std::condition_variable done_cv;
+		bool                    done = false;
+		g_event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
+			do_close_all ();
+			std::lock_guard<std::mutex> lk (done_mu);
+			done = true;
+			done_cv.notify_one ();
+		});
+		std::unique_lock<std::mutex> lk (done_mu);
+		done_cv.wait_for (lk, std::chrono::seconds (5), [&] () { return done; });
 	}
-	g_editors.clear ();
 }
 
 #endif

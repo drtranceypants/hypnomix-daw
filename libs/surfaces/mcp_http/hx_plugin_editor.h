@@ -3,9 +3,15 @@
 #include <memory>
 #include <string>
 
+namespace PBD {
+class EventLoop;
+}
+
 namespace ARDOUR {
 class PluginInsert;
 }
+
+void hx_plugin_editor_set_event_loop (PBD::EventLoop* loop);
 
 struct HxPluginEditorState {
 	bool        open   = false;

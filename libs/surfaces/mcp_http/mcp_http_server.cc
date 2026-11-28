@@ -10992,8 +10992,8 @@ dispatch_hx_plugin_editor_tool_call (ARDOUR::Session& session, PBD::EventLoop* e
 
 MCPHttpServer::~MCPHttpServer ()
 {
-	hx_plugin_editor_close_all ();
 	stop ();
+	hx_plugin_editor_close_all ();
 }
 
 int
