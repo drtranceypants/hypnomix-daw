@@ -4387,7 +4387,7 @@ Route::set_track_delay_ms (double ms)
 	_track_delay_ms = ms;
 	_session.set_dirty ();
 	if (_disk_reader) {
-		_session.request_locate (_session.transport_sample (), false, MustStop);
+		_session.request_locate (_session.transport_sample (), false, RollIfAppropriate);
 	}
 }
 
