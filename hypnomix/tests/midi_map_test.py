@@ -70,7 +70,7 @@ def build_cc_smf(path):
         cc(13 + i * 0.05, 22, v)  # fast-step sweep (step 10)
     cc(14.5, 22, 127)          # fast jump to max
     cc(16, 21, 100)            # learn transport:stop (rolling must continue)
-    cc(20, 21, 100)            # dispatch: transport must stop here
+    cc(20, 21, 64)             # dispatch: transport must stop here (a new value: a repeated one may be thinned away)
     # segment for min/max (played from beat 22)
     cc(24, 20, 127)
     cc(25, 20, 1)
@@ -124,13 +124,28 @@ def main():
     open(snap, "w").write(x)
 
     pending = []
+    def wait_beat(beat, timeout=20.0):
+        """Poll until the transport has rolled to `beat` (or stopped), so a loaded machine cannot cut a segment short."""
+        target = int(beat * BEAT * SR)
+        t0 = time.time()
+        s = {}
+        while time.time() - t0 < timeout:
+            s = eng.call("transport_get_state")
+            if s.get("sample", 0) >= target:
+                break
+            if not s.get("rolling") and time.time() - t0 > 2.0:
+                break
+            time.sleep(0.05)
+        time.sleep(0.2)  # let the looped-back MIDI reach the surface
+        return s
+
     def play_until(beat_from, beat_to):
         eng.call("transport_locate_sample", {"sample": int(beat_from * BEAT * SR)})
         time.sleep(0.6)
         while pending:
             pending.pop(0)()
         eng.call("transport_play")
-        time.sleep((beat_to - beat_from) * BEAT + 0.2)
+        wait_beat(beat_to)
 
     def fader(tid):
         return eng.call("track_get_fader", {"id": tid})
@@ -224,16 +239,16 @@ def main():
 
         # 7. Transport learn (stop) while rolling: learn CC must NOT stop, next CC MUST stop
         eng.call("transport_locate_sample", {"sample": int(15 * BEAT * SR)}); time.sleep(0.6)
-        eng.call("transport_play"); time.sleep(0.25)
+        eng.call("transport_play")
+        wait_beat(15.25)  # roll-start chase has settled; the learn CC comes at beat 16
         st_tr = eng.call("midi_map_learn_start", {"target": {"kind": "transport", "action": "stop"}, "port": LOOP_PORT})
         check("learn_start_transport_stop", st_tr.get("learning") is True, st_tr)
-        time.sleep((17.5 - 15) * BEAT - 0.25)
-        s1 = eng.call("transport_get_state")
+        s1 = wait_beat(17.5)
         lst = eng.call("midi_map_list")
         tm = [m for m in lst.get("mappings", []) if m.get("target") == "transport:stop"]
         check("learned_transport_stop", bool(tm) and tm[0]["number"] == 21, tm)
         check("learn_does_not_fire_action", bool(s1.get("rolling") or s1.get("isRolling") or s1.get("state") == "playing"), s1)
-        time.sleep((21.5 - 17.5) * BEAT)
+        wait_beat(23.5)  # the stop CC comes at beat 20; nothing else until 24
         s2 = eng.call("transport_get_state")
         check("transport_mapping_dispatches", not (s2.get("rolling") or s2.get("isRolling")), s2)
         eng.call("transport_stop"); time.sleep(0.3)
@@ -266,7 +281,7 @@ def main():
                   any(":plugin:" in m["target"] for m in lst.get("mappings", [])), lst)
 
         # After reopen: CC 5 then fast jump to 127 -> must reach max (0.5 interface)
-        play_until(27, 29)
+        play_until(27, 30.5)  # the stop CC comes at beat 28.9; nothing else until 32
         s3 = eng.call("transport_get_state")
         check("reopen_transport_mapping_dispatches", not (s3.get("rolling") or s3.get("isRolling")), s3)
         eng.call("transport_stop"); time.sleep(0.3)
