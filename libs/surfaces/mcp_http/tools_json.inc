@@ -4873,7 +4873,7 @@ R"mcp(
         "properties": {
           "route": {
             "type": "string",
-            "description": "Route ID or name (e.g. track ID or 'Master')."
+            "description": "Route ID, as tracks_list gives it."
           },
           "device": {
             "type": "integer",
@@ -4925,7 +4925,7 @@ R"mcp(
         "properties": {
           "route": {
             "type": "string",
-            "description": "Route ID or name."
+            "description": "Route ID, as tracks_list gives it."
           },
           "device": {
             "type": "integer",
@@ -4965,7 +4965,7 @@ R"mcp(
         "properties": {
           "route": {
             "type": "string",
-            "description": "Route ID or name."
+            "description": "Route ID, as tracks_list gives it."
           },
           "device": {
             "type": "integer",

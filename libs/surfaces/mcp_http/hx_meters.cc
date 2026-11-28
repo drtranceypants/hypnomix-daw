@@ -249,8 +249,6 @@ struct WatchedDevice {
 	double                                dyn_out_sq = 0.0;
 	double                                dyn_out_pk = 0.0;
 	std::vector<DynBlock>                 pending_blocks;
-	DynBlock                              last_block;
-	bool                                  has_last_block = false;
 
 	WatchedDevice ()
 	{
@@ -1053,8 +1051,6 @@ HxMeterServer::measure_devices (double sr, uint32_t block_len)
 							w.pending_blocks.erase (w.pending_blocks.begin ());
 						}
 						w.pending_blocks.push_back (blk);
-						w.last_block     = blk;
-						w.has_last_block = true;
 						w.dyn_fill       = 0;
 						w.dyn_in_sq      = 0.0;
 						w.dyn_in_pk      = 0.0;
@@ -1253,14 +1249,11 @@ HxMeterServer::build_frame (uint64_t seq, bool devices_due)
 						          comma ? "," : "", blk.in_rms, blk.in_peak, blk.out_rms, blk.out_peak, blk.gr);
 						o << b;
 					};
-					if (!w.pending_blocks.empty ()) {
-						for (size_t k = 0; k < w.pending_blocks.size (); ++k) {
-							emit_blk (w.pending_blocks[k], k > 0);
-						}
-						w.pending_blocks.clear ();
-					} else if (w.has_last_block) {
-						emit_blk (w.last_block, false);
+					/* only the blocks finished since the last frame (an empty list when none): never repeat one */
+					for (size_t k = 0; k < w.pending_blocks.size (); ++k) {
+						emit_blk (w.pending_blocks[k], k > 0);
 					}
+					w.pending_blocks.clear ();
 					o << "]";
 				}
 				o << "}";
