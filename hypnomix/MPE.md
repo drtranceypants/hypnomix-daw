@@ -193,7 +193,8 @@ at about 0.75x real time on a loaded machine (about 36 000 samples a second in a
 played yet; the check now waits for the transport position. "glide_take" took the setup bursts out before the stop
 messages, but a burst the engine sends at a stop shares one buffer with the stop's CC 64 / CC 123 and arrives
 interleaved with them channel by channel, so it was not found whole and counted as 68 extra events; the stop
-messages now go first.
+messages now go first. On an MPE track that includes the stop's bend centre, pressure 0 and CC 74 64, taken out
+only when they arrive at the same transport position as the stop's CC 123s, never elsewhere in the take.
 
 ## The loopback harness
 
