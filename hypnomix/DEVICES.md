@@ -14,7 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
-| Live's Simpler (one-shot / classic) | ReaSamplOmatic5000 | **HypnoMix Sampler** LV2 `urn:hypnomix:sampler` (`libs/plugins/hx-sampler.lv2`), 8 fixed voices, worker-decoded `atom:Path` | done, tested offline |
+| Live's Simpler (one-shot / classic) | ReaSamplOmatic5000 | **HypnoMix Sampler** LV2 `urn:hypnomix:sampler` (`libs/plugins/hx-sampler.lv2`), 8 fixed voices, worker-decoded `atom:Path` | done, tested offline and in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
