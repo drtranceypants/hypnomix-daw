@@ -18,6 +18,8 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Chorus-Ensemble | — | **Hypnomix Chorus** LV2 `urn:hypnomix:chorus` (`libs/plugins/hx-chorus.lv2`), 2/3-voice cubic delay | done, tested offline |
 | Live's Phaser-Flanger | — | **Hypnomix Phaser** LV2 `urn:hypnomix:phaser` (`libs/plugins/hx-phaser.lv2`), 2-12 all-pass stages + flanger | done, tested offline |
 | Live's Multiband Dynamics (3-band upward/downward) | JS / ReaXcomp | **HypnoMix Multiband** LV2 `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`), 3-band LR4 | done, tested offline |
+| Live's Redux (bit depth, downsample, soft/hard, pre/post filter) | JS bitcrusher | **Hypnomix Redux** LV2 `urn:hypnomix:redux` (`libs/plugins/hx-redux.lv2`), zero latency | done, tested offline |
+| Live's Overdrive / Pedal / Erosion-style grit | JS overdrive/distortion | **Hypnomix Drive** LV2 `urn:hypnomix:drive` (`libs/plugins/hx-drive.lv2`), 4x oversampled | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -135,6 +137,28 @@ exist with the original controls at their old numbers. In the engine by `hypnomi
 saturator reports 48 samples, `hypnomix_devices_mcp.py build` builds the chain (Glue with Range 3 dB and Auto
 Release, Warmth switched off), it all comes back after a reopen, and a session file without the new controls
 (as one saved before) loads with them at their defaults.
+
+## Hypnomix Redux and Hypnomix Drive (LV2, `libs/plugins/hx-redux.lv2`, `libs/plugins/hx-drive.lv2`)
+
+Plain C, no GUI, no libraries beyond LV2; built and installed via the top `wscript`.
+
+**Hypnomix Redux** (`urn:hypnomix:redux`, zero latency, GPLv2+). Controls: Bit Depth (1–16 bits, default 16), Dither
+(TPDF on/off), DC Shift (half-LSB mid-riser shift on/off), Downsample (factor 1–200, default 1), Mode (Hard =
+sample-and-hold, Soft = sample-and-hold followed by a 2-pole Butterworth low-pass at 0.45 * rate / factor), Pre
+Filter (20–20000 Hz 2-pole LPF), Post Filter (20–20000 Hz 2-pole LPF), Dry/Wet (0–100 %), Enable. Dry/Wet 0 % or
+Enable off passes the input through bit for bit.
+
+**Hypnomix Drive** (`urn:hypnomix:drive`, 4x oversampled, 48 samples reported latency, GPLv2+). Controls: Drive
+(0–48 dB), Tone (-12..+12 dB tilt around 1 kHz), Band Low (20–2000 Hz input HPF), Band High (500–20000 Hz input LPF),
+Type (Overdrive, Distortion, Fuzz — three asymmetric waveshapers that produce even and odd harmonics), Dynamics
+(0–100 % post-shaper 4:1 compression), Output (-36..+12 dB), Dry/Wet (0–100 %), Enable; output Signal Latency.
+Reuses the 193-tap linear-phase Kaiser (beta 7.5) polyphase FIR 4x oversampler, 3 Hz DC blocker, and safety knee from
+Hypnomix Saturator so output stays under 0 dBFS at max drive and Dry/Wet 0 % equals the delayed input bit for bit.
+
+A filter that is off (Pre/Post Filter at 20000 Hz, Band High at 20000 Hz) keeps the state it would settle to, so
+switching it on mid-signal does not click.
+
+Tested offline by `hypnomix/tests/test_redux_drive_plugins.py` (run_all `redux_drive_plugins`).
 
 ## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)
 

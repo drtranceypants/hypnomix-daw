@@ -112,6 +112,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `hypnomix/tests/test_multiband_plugin.py` wired into `run_all.sh`. Wiring Tame into `hypnomix_master_chain.lua`
   is a follow-up.
 
+- **Redux and Drive plug-ins** (branch `r16-hx-redux-drive`, 2026-11-28): new LV2s **Hypnomix Redux**
+  `urn:hypnomix:redux` (bit depth, TPDF dither, DC shift, downsample Hard/Soft, pre/post filter; zero latency) and
+  **Hypnomix Drive** `urn:hypnomix:drive` (Overdrive / Distortion / Fuzz, tone, band, dynamics; 4x oversampled,
+  48 samples latency). Tested offline by `test_redux_drive_plugins.py`; not yet loaded in the engine. A target
+  sample rate for Redux is not built; carriers are a follow-up.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
