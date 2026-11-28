@@ -74,6 +74,10 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Tempo sync proposal** (research only, r22; LIVE_GAPS #26): `hypnomix/LINK_PROPOSAL.md` covers Link (licence,
+  threads, where a `Link_TransportMaster` plugs in) and MIDI clock send/follow over MCP, with test plans and sizes.
+  Nothing is built or downloaded; the owner's question at the end of that file comes first.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

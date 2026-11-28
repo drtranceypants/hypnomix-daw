@@ -19,8 +19,8 @@
 
 The engine already has a clean external-sync abstraction:
 
-- **`libs/ardour/ardour/types.h` (lines 657–668):** `enum SyncSource` currently defines `JACK/Engine`, `MTC`, `MIDIClock`, `LTC`, `WallClock`. We would add `Link` (and `TRS_Link` in `enum TransportRequestSource`, lines 670–675).
-- **`libs/ardour/ardour/transport_master.h` (lines 146, 701–776):** `TransportMaster` is the base class, and `MIDIClock_TransportMaster` is the closest template (beat/tempo-based rather than SMPTE timecode-based). We would add a `Link_TransportMaster : public TransportMaster` in `libs/ardour/ardour/transport_master.h` and `libs/ardour/transport_master.cc`, registered in `TransportMasterManager` (`libs/ardour/ardour/transport_master_manager.h`, `libs/ardour/transport_master_manager.cc`).
+- **`libs/ardour/ardour/types.h` (lines 657–668):** `enum SyncSource` currently defines `JACK/Engine`, `MTC`, `MIDIClock`, `LTC`, `WallClock`. We would add `Link` (and `TRS_Link` in `enum TransportRequestSource`, lines 670–678), plus a `REGISTER_ENUM (Link)` next to the existing `SyncSource` entries in `libs/ardour/enums.cc` (line 467) so sessions and preferences can save the new name.
+- **`libs/ardour/ardour/transport_master.h` (lines 146, 701–776):** `TransportMaster` is the base class, and `MIDIClock_TransportMaster` is the closest template (beat/tempo-based rather than SMPTE timecode-based). We would declare a `Link_TransportMaster : public TransportMaster` in `libs/ardour/ardour/transport_master.h` and implement it in its own file (e.g. `libs/ardour/link_transport.cc`), the way each existing master has one (`midi_clock_slave.cc`, `mtc_slave.cc`, `ltc_slave.cc`, `wallclock_transport.cc`). It is created by `TransportMaster::factory (SyncSource, ...)` (`libs/ardour/transport_master.cc:368`) and registered in `TransportMasterManager` (`libs/ardour/ardour/transport_master_manager.h`: `add (SyncSource, name)`, `set_current (SyncSource)`; the built-in masters are added in `libs/ardour/transport_master_manager.cc`, e.g. MIDI Clock at line 87).
 - **`pre_process(pframes_t nframes, samplepos_t now, std::optional<samplepos_t>)`:** Called once per audio cycle. `Link_TransportMaster` would:
   1. Capture the Link audio session state at `now_micros + output_latency_micros`.
   2. Read Link's BPM and beat/phase for the current bar quantum (`meter.divisions_per_bar()`, typically 4.0).
@@ -34,19 +34,49 @@ The engine already has a clean external-sync abstraction:
 ## 3. What Already Works for MIDI Clock (Send & Follow)
 
 ### Existing Engine Support
-- **MIDI Clock Follow:** `MIDIClock_TransportMaster` (`libs/ardour/ardour/transport_master.h:701`, `libs/ardour/transport_master.cc`) already parses 24 PPQN MIDI Clock (`0xF8`), Start (`0xFA`), Continue (`0xFB`), Stop (`0xFC`), and Song Position Pointer (`0xF2`) through a dedicated MIDI input port, tracking tempo via a DLL (`_bpm`, `_speed`, `_running`).
-- **MIDI Clock Send:** `Session::midi_clock_output_port()` (`libs/ardour/session_midi.cc:725`), the `send_midi_clock` config variable (`libs/ardour/ardour/rc_configuration_vars.inc.h`) and the clock ticker (`libs/ardour/ticker.cc`) already exist in `libardour` to emit 24 PPQN clock + Start/Stop/SPP on the MIDI clock output port.
+- **MIDI Clock Follow:** `MIDIClock_TransportMaster` (`libs/ardour/ardour/transport_master.h:701`, implemented in `libs/ardour/midi_clock_slave.cc`; signal hookup at lines 107–111, DLL at line 182) already parses (via the MIDI parser's `timing`/`start`/`contineu`/`stop`/`position` signals) 24 PPQN MIDI Clock (`0xF8`), Start (`0xFA`), Continue (`0xFB`), Stop (`0xFC`), and Song Position Pointer (`0xF2`) through a dedicated MIDI input port, tracking tempo via a DLL (`_bpm`, `_speed`, `_running`). Whether the followed clock also rewrites the tempo map is the `midi_clock_sets_tempo` config variable (`rc_configuration_vars.inc.h:61`, default on).
+- **MIDI Clock Send:** `Session::midi_clock_output_port()` (`libs/ardour/session_midi.cc:725`, the `MIDI Clock out` port registered in `libs/ardour/midiport_manager.cc:84`), the `send_midi_clock` config variable (`libs/ardour/ardour/rc_configuration_vars.inc.h:69`, default off) and the clock ticker `MidiClockTicker` (`libs/ardour/ticker.cc`, created in `session_state.cc:272`) already exist in `libardour` to emit 24 PPQN clock + Start/Stop/SPP on the MIDI clock output port.
 
 ### MCP Tools Needed
 Neither MIDI clock send nor transport sync source selection is currently exposed over MCP. We would add:
 1. `transport_set_sync_source {source: "internal" | "midi_clock" | "mtc" | "ltc" | "link", enabled?: bool}` and include `syncSource` / `externalSync` in `transport_get_state`.
-2. `midi_clock_send {enabled: bool, port?: string}` (toggles `Config->set_send_midi_clock(enabled)` and optionally connects `midi_clock_out` to a target MIDI port).
+2. `midi_clock_send {enabled: bool, port?: string}` (toggles `Config->set_send_midi_clock(enabled)` and optionally connects the `MIDI Clock out` port to a target MIDI port). `send_midi_clock` is an app preference (RC config), not session state, so this tool changes no session and needs no undo step; the tool description must say so.
 
-### 30-Line Test Plan (MIDI Clock & Link)
-1. **MIDI Clock Send (Dummy loopback):** Start engine with `--midi "8 in, 8 out, Loopback"`. Enable `midi_clock_send {enabled: true, port: "system:midi_playback_dummy_1"}`. Connect a MIDI track to `system:midi_capture_dummy_1`, set tempo to 120 BPM, play for 1 second, stop. Verify `0xFA` (Start), ~48 `0xF8` clock ticks (24 PPQN × 2 beats), and `0xFC` (Stop) arrived.
-2. **MIDI Clock Follow (Dummy loopback):** Switch `transport_set_sync_source {source: "midi_clock", enabled: true}`. Drive 24 PPQN clock ticks at 100 BPM + `0xFA` into `MIDIClock_TransportMaster`'s port via loopback. Verify `transport_get_state` reports rolling, locked, and BPM ≈ 100. Send `0xFC` and verify transport stops.
-3. **Refusals & Persistence:** Verify unknown sync source returns a plain refusal; save and reopen session and verify sync source and `midi_clock_send` state round-trip.
-4. **Ableton Link (when vendored):** Run two local engine instances (or one engine + a small headless Link peer binary) on loopback. Enable Link on both; change BPM on peer A to 132 BPM and verify peer B's `transport_get_state` updates to 132 BPM within 500 ms. Toggle Start/Stop Sync and verify play/stop propagates.
+### Test Plans (about 30 lines in all)
+Every test runs on the Dummy backend with `8 in, 8 out, Loopback` MIDI, on its own port, in a new session "Demo" in a scratch folder, and is wired into `hypnomix/tests/run_all.sh` with one line. The Dummy MIDI ports are `system:midi_capture_dummy_1..8` and `system:midi_playback_dummy_1..8` (`libs/backends/dummy/dummy_audiobackend.cc:691`, `717`); in Loopback mode what is played out on playback N comes back on capture N one cycle later.
+
+**A. MIDI clock send (`midi_clock_send`)**
+1. Start the engine, create "Demo", `tempo_set_points` to a single 120 BPM tempo.
+2. Call `midi_clock_send {enabled: true, port: "system:midi_playback_dummy_1"}`; check the reply says enabled and connected.
+3. Add a MIDI track recording from `system:midi_capture_dummy_1` (or read that port with a small capture helper).
+4. `transport_play`, wait 1.0 s of engine time, `transport_stop`.
+5. Check exactly one `0xFA` (Start) before the first `0xF8`, and one `0xFC` (Stop) after the last.
+6. Check 48 ± 2 `0xF8` ticks (24 PPQN × 2 beats) and tick spacing of 20.8 ms ± 1 cycle.
+7. Locate to bar 3, play again: check a Song Position Pointer (`0xF2`) of 32 sixteenths and `0xFB` (Continue) as the ticker sends them.
+8. `midi_clock_send {enabled: false}`, play 1 s: check no `0xF8` arrives.
+9. Refusals: `enabled` missing or not a boolean, and an unknown `port`, each give one plain sentence and change nothing.
+10. Check the session undo history is unchanged (the tool edits a preference, not the session).
+
+**B. MIDI clock follow (`transport_set_sync_source`)**
+1. In "Demo", connect `system:midi_playback_dummy_2` → the MIDI Clock master's input port (loopback via capture 2).
+2. `transport_set_sync_source {source: "midi_clock", enabled: true}`; `transport_get_state` reports `syncSource: "midi_clock"`, `externalSync: true`.
+3. From a test helper port, send `0xFA` then 24 PPQN `0xF8` at 100 BPM for 4 s.
+4. Check `transport_get_state` reports rolling and locked within 1 s, and BPM 100 ± 0.5.
+5. Change the helper to 110 BPM: check BPM follows within 1 s (and the tempo map changes only if `midi_clock_sets_tempo` is on).
+6. Send `0xFC`: check the transport stops within 2 cycles.
+7. Send SPP 16 sixteenths then `0xFB`: check the playhead resumes at bar 2 beat 1.
+8. `transport_set_sync_source {source: "internal"}`: check `externalSync: false` and local play works.
+9. Refusals: `source: "smpte"` (unknown), `source: "link"` before Link exists, each a plain sentence; state unchanged.
+10. Save, close, reopen "Demo": check the chosen sync source round-trips.
+
+**C. Link (only after the owner approves the download)**
+1. Two engine instances on two ports (or one engine plus a headless Link peer helper) on loopback.
+2. `transport_set_sync_source {source: "link", enabled: true}` on both; check each sees 1 peer within 2 s.
+3. Set 132 BPM on A: check B reports 132 ± 0.1 BPM within 500 ms; set 90 on B, check A follows.
+4. Start/Stop Sync off (default): play on A, check B does not start.
+5. Start/Stop Sync on: play on A, check B starts and both report the same bar phase (quantum 4) within 2 ms.
+6. Change the meter to 3/4: check the quantum becomes 3 and downbeats still line up.
+7. Disable Link on B: check A sees 0 peers and keeps its tempo; also run upstream Link's own manual test plan (the repo ships one, unverified) before any release.
 
 ## 4. Scope, Risks, and Owner Decision Required
 
