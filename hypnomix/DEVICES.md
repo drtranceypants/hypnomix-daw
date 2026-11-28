@@ -185,7 +185,7 @@ device or fix chain onto it is a follow-up.
 
 Tested offline (`hypnomix/tests/test_deess_plugin.py`, run_all `deess_plugin`): bit-exact bypass and below-threshold
 passthrough, >= 4 dB sibilance reduction on 7 kHz bursts capped within Range + 0.5 dB while a 1 kHz tone moves
-< 0.2 dB, Wide attenuates the full signal, Listen isolates the detector band (> 30 dB attenuation below 2 kHz),
+< 0.2 dB (< 1 dB at Range 24 with Frequency 4 or 6.5 kHz; 2 kHz drops < 2 dB at 6.5 kHz / Range 24), Wide attenuates the full signal, Listen isolates the detector band (> 30 dB attenuation below 2 kHz),
 Gain Reduction meter within 1 dB of measured band drop, zero latency, bit-identical 1- vs 1024-sample blocks,
 60 s noise stability at 44.1 / 48 / 96 kHz, CPU well under real time; optional `--engine` smoke checks catalog
 discovery and insertion on an audio track.

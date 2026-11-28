@@ -124,6 +124,17 @@ class Deesser(unittest.TestCase):
             drop_1k = in_1k - out_1k
             self.assertLess(abs(drop_1k), 1.0, f"Split-band at {freq} Hz / Range 24 moved 1 kHz by {drop_1k:.2f} dB")
 
+    def test_split_band_extreme_range_keeps_2khz_at_default_freq(self):
+        sr = self.SR
+        x, bursts = make_test_signal(sr, 1.0)
+        t = np.arange(x.shape[0]) / sr
+        x = (x + (0.02 * np.sin(2.0 * math.pi * 2000.0 * t))[:, None]).astype(np.float32)
+        a, b = int((bursts[0][0] + 0.04) * sr), int((bursts[0][1] - 0.02) * sr)
+        y = self.plug(freq=6500, threshold=-50, range=24, wide=0).process(x)
+        drop_2k = band_db(x[a:b], sr, 1850, 2150) - band_db(y[a:b], sr, 1850, 2150)
+        self.assertGreaterEqual(drop_2k, -0.05, f"2 kHz boosted by {-drop_2k:.2f} dB")
+        self.assertLess(drop_2k, 2.0, f"Split-band at 6500 Hz / Range 24 cut 2 kHz by {drop_2k:.2f} dB")
+
     def test_zero_latency(self):
         n = 4096
         x = np.zeros((n, 2), np.float32)

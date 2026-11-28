@@ -126,7 +126,7 @@
     rdfs:comment """
 Split-band de-esser with zero latency. A stereo-linked sidechain band-pass (0.8x to 1.6x Frequency) feeds a 1 ms
 attack / adjustable release detector with a 4:1 ratio above Threshold, capped at Range dB. In split-band mode only
-the sibilant high band (above 0.75x Frequency) is attenuated, leaving the input bit-for-bit untouched when no
+the sibilant high band is attenuated (a dynamic high shelf from about 0.65x Frequency that never boosts), leaving the input bit-for-bit untouched when no
 reduction is active. Wide attenuates the full signal instead; Listen solos the detector band.
 """ ;
 
