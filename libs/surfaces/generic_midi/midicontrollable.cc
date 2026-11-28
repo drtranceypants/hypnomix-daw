@@ -56,6 +56,7 @@ MIDIControllable::MIDIControllable (GenericMidiControlProtocol* s, MIDI::Parser&
 	, _min_range (0.0f)
 	, _max_range (1.0f)
 	, _has_incoming (false)
+	, _picked_up (false)
 {
 	_learned = false; /* from URI */
 	_ctltype = Ctl_Momentary;
@@ -78,6 +79,7 @@ MIDIControllable::MIDIControllable (GenericMidiControlProtocol* s, MIDI::Parser&
 	, _min_range (0.0f)
 	, _max_range (1.0f)
 	, _has_incoming (false)
+	, _picked_up (false)
 {
 	set_controllable (c);
 
@@ -209,7 +211,7 @@ MIDIControllable::control_to_midi (float val)
 		}
 		if (norm < 0.f) norm = 0.f;
 		if (norm > 1.f) norm = 1.f;
-		return norm * max_value_for_type ();
+		return (norm <= 0.f) ? 0 : (int) std::lround (1.0f + norm * (max_value_for_type () - 1));
 	}
 
 	float control_min = _controllable->lower ();
@@ -240,7 +242,7 @@ MIDIControllable::control_to_midi (float val)
 	}
 	if (norm < 0.f) norm = 0.f;
 	if (norm > 1.f) norm = 1.f;
-	return norm * (max_value_for_type () - 1);
+	return (norm <= 0.f) ? 0 : (int) std::lround (1.0f + norm * (max_value_for_type () - 1));
 }
 
 float
@@ -375,18 +377,25 @@ MIDIControllable::midi_sense_controller (Parser &, EventTwoBytes *msg)
 			bool in_sync = false;
 			if (_surface->motorised ()) {
 				in_sync = true;
-			} else if (std::fabs (new_value - cur_midi) <= threshold) {
+			} else if (_picked_up && std::fabs (cur_midi - last_controllable_value) <= 2.0f) {
+				/* Already picked up and not moved externally: follow any fast jump. */
 				in_sync = true;
-			} else if (_has_incoming) {
-				/* Pick-up mode: if the controller crossed the current value since last message, pick up. */
-				if ((last_controllable_value <= cur_midi && new_value >= cur_midi) ||
-				    (last_controllable_value >= cur_midi && new_value <= cur_midi)) {
+			} else {
+				_picked_up = false;
+				if (std::fabs (new_value - cur_midi) <= threshold) {
 					in_sync = true;
+				} else if (_has_incoming) {
+					/* Pick-up mode: if the controller crossed the current value since last message, pick up. */
+					if ((last_controllable_value <= cur_midi && new_value >= cur_midi) ||
+					    (last_controllable_value >= cur_midi && new_value <= cur_midi)) {
+						in_sync = true;
+					}
 				}
 			}
 
 			if (in_sync) {
 				_controllable->set_value (midi_to_control (new_value), Controllable::UseGroup);
+				_picked_up = true;
 			}
 			DEBUG_TRACE (DEBUG::GenericMidi, string_compose ("MIDI CC %1 value %2  %3\n", (int) msg->controller_number, (float) midi_to_control(new_value), current_uri() ));
 

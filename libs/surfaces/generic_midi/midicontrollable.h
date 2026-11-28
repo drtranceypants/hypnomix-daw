@@ -96,14 +96,14 @@ public:
 	/* Hypnomix: MIDI Map range, mode and metadata */
 	float min_range () const { return _min_range; }
 	float max_range () const { return _max_range; }
-	void  set_range (float mn, float mx) { _min_range = mn; _max_range = mx; _has_incoming = false; }
+	void  set_range (float mn, float mx) { _min_range = mn; _max_range = mx; _has_incoming = false; _picked_up = false; }
 	const std::string& map_id () const { return _map_id; }
 	void  set_map_id (const std::string& id) { _map_id = id; }
 	const std::string& target_desc () const { return _target_desc; }
 	void  set_target_desc (const std::string& d) { _target_desc = d; }
 	const std::string& port_name () const { return _port_name; }
 	void  set_port_name (const std::string& p) { _port_name = p; }
-	void  reset_pickup () { _has_incoming = false; }
+	void  reset_pickup () { _has_incoming = false; _picked_up = false; }
 
 	MIDI::Parser& get_parser() { return _parser; }
 	void set_controllable (std::shared_ptr<PBD::Controllable>);
@@ -168,6 +168,7 @@ private:
 	std::string     _target_desc;
 	std::string     _port_name;
 	bool            _has_incoming;
+	bool            _picked_up;
 
 	void drop_controllable ();
 	PBD::Mutex controllable_lock;
