@@ -4033,7 +4033,35 @@ LV2PluginInfo::discover (std::function <void (std::string const&, PluginScanLogE
 		const LilvPluginClass* pclass = lilv_plugin_get_class(p);
 		const LilvNode*        label  = lilv_plugin_class_get_label(pclass);
 
-		info->category = lilv_node_as_string(label);
+		info->category = label ? lilv_node_as_string(label) : "";
+
+		/* Hypnomix: when lilv does not have lv2core.ttl loaded (or falls back to the generic
+		 * lv2:Plugin class), extract the specific lv2:*Plugin class from rdf:type directly. */
+		if (info->category.empty () || info->category == "Plugin") {
+			const LilvNode* puri = lilv_plugin_get_uri (p);
+			lilv_world_load_resource (world.world, puri);
+			LilvNodes* types = lilv_world_find_nodes (world.world, puri, world.rdf_type, NULL);
+			if (types) {
+				const std::string prefix (LV2_CORE_PREFIX);
+				LILV_FOREACH (nodes, ti, types) {
+					const LilvNode* tnode = lilv_nodes_get (types, ti);
+					if (tnode && lilv_node_is_uri (tnode)) {
+						const char* turi = lilv_node_as_uri (tnode);
+						if (turi && 0 == strncmp (turi, prefix.c_str (), prefix.size ())) {
+							std::string cls (turi + prefix.size ());
+							if (!cls.empty () && cls != "Plugin") {
+								info->category = cls;
+								info->_is_instrument |= (0 == strcmp (turi, LV2_CORE__InstrumentPlugin));
+								info->_is_utility    |= (0 == strcmp (turi, LV2_CORE__UtilityPlugin));
+								info->_is_analyzer   |= (0 == strcmp (turi, LV2_CORE__AnalyserPlugin));
+								break;
+							}
+						}
+					}
+				}
+				lilv_nodes_free (types);
+			}
+		}
 
 		cb (uri, PluginScanLogEntry::OK, string_compose (_("LV2 Category: '%1'"), info->category), false);
 

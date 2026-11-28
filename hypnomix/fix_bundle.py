@@ -184,7 +184,8 @@ exec "$KIT/lib/hypnomix-engine" "$@"
 
 # Contents/lib entries the engine loads at run time (the rest of lib/ is copied only when something here needs it)
 KIT_MODULE_DIRS = ("surfaces", "panners", "backends", "LV2")
-KIT_EXTRA_LIBS = ("libardourvampplugins.dylib", "libardourvamppyin.dylib", "ardour-exec-wrapper")
+KIT_EXTRA_LIBS = ("libardourvampplugins.dylib", "libardourvamppyin.dylib", "ardour-exec-wrapper",
+                  "ardour-vst-scanner", "ardour-vst3-scanner", "ardour-au-scanner")
 # Contents/Resources entries that only the GUI uses
 GUI_ONLY = {"icons", "resources", "themes", "locale", "media", "hypnomix", "fonts.conf", "appIcon.icns",
             "typeArdour.icns", "InfoPlist.strings", "ArdourMono.ttf", "ArdourSans.ttf", "clearlooks.rc",

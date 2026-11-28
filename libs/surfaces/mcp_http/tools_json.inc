@@ -7567,6 +7567,146 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_rescan",
+      "title": "Rescan Plug-ins",
+      "description": "Scan third-party and built-in plug-ins (VST3, AU, VST, LV2) out of process with a per-plug-in timeout, cache the results in the HypnoMix engine config folder, and return counts per format plus any plug-ins that failed or timed out.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "vst3",
+                "au",
+                "vst",
+                "lv2"
+              ]
+            },
+            "description": "Plug-in formats to scan (default: all supported formats)"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "Clear cached scan results and blacklists for the requested formats before scanning (default: false)"
+          },
+          "timeoutSec": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Per-plug-in scan timeout in seconds (default: 30)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "formats",
+          "counts",
+          "failed",
+          "scanners"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "vst3": { "type": "integer" },
+              "au": { "type": "integer" },
+              "vst": { "type": "integer" },
+              "lv2": { "type": "integer" }
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "format": { "type": "string" },
+                "path": { "type": "string" },
+                "status": { "type": "string" },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "scanners": {
+            "type": "object",
+            "properties": {
+              "vst3": { "type": "boolean" },
+              "au": { "type": "boolean" },
+              "vst": { "type": "boolean" }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_scan_status",
+      "title": "Plug-in Scan Status",
+      "description": "Report whether a HypnoMix plug-in scan is currently running, which format and plug-in it is on, current counts per format, and whether the out-of-process scanner helpers are available.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "scanning",
+          "counts",
+          "failedCount",
+          "scanners"
+        ],
+        "properties": {
+          "scanning": { "type": "boolean" },
+          "currentFormat": { "type": "string" },
+          "currentPlugin": { "type": "string" },
+          "counts": {
+            "type": "object",
+            "properties": {
+              "vst3": { "type": "integer" },
+              "au": { "type": "integer" },
+              "vst": { "type": "integer" },
+              "lv2": { "type": "integer" }
+            }
+          },
+          "failedCount": { "type": "integer" },
+          "scanners": {
+            "type": "object",
+            "properties": {
+              "vst3": { "type": "boolean" },
+              "au": { "type": "boolean" },
+              "vst": { "type": "boolean" }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

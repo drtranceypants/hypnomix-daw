@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Tests for out-of-process plug-in scanner helpers, plugin_rescan / plugin_scan_status,
+and LV2 plug-in categories.
+
+Never scans or loads the user's real ~/Library or /Library plug-in folders:
+uses isolated HOME / HYPNOMIX_HOME / HYPNOMIX_APP_HOME and HYPNOMIX_VST3_PATH / HYPNOMIX_VST2_PATH
+pointing at scratch directories.
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOP = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, os.path.join(TOP, "hypnomix"))
+import fix_bundle  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
+ap.add_argument("--port", type=int, default=5071)
+ap.add_argument("--scratch", default=None)
+a = ap.parse_args()
+
+FAILS, PASSES = [], []
+
+
+def check(what, ok, detail=""):
+    (PASSES if ok else FAILS).append(what)
+    print(("ok   - " if ok else "FAIL - ") + what + (f"  ({detail})" if detail else ""), flush=True)
+    return ok
+
+
+# 1. Scanner helpers in build output and engine kit packaging list
+eng_dir = os.path.join(TOP, "build", "hypnomix", "engine")
+expected_scanners = ["ardour-vst3-scanner", "ardour-vst-scanner", "ardour-au-scanner"]
+missing_build = [n for n in expected_scanners if not os.path.isfile(os.path.join(eng_dir, n))]
+check("scanner helpers exist next to hypnomix-engine in build output", not missing_build,
+      f"missing: {missing_build}" if missing_build else ", ".join(expected_scanners))
+
+missing_kit_cfg = [n for n in expected_scanners if n not in fix_bundle.KIT_EXTRA_LIBS]
+check("fix_bundle.py KIT_EXTRA_LIBS includes all scanner helpers", not missing_kit_cfg,
+      f"missing: {missing_kit_cfg}" if missing_kit_cfg else "all present")
+
+kit_dir = os.path.join(TOP, "tools", "osx_packaging", "HypnomixEngine", "lib")
+if os.path.isdir(kit_dir):
+    missing_kit = [n for n in expected_scanners if not os.path.isfile(os.path.join(kit_dir, n))]
+    check("scanner helpers exist in packaged HypnomixEngine/lib", not missing_kit,
+          f"missing: {missing_kit}" if missing_kit else "all present")
+
+# 2. Isolated scratch environment
+scratch = os.path.abspath(a.scratch or tempfile.mkdtemp(prefix="plugin-scan-"))
+os.makedirs(scratch, exist_ok=True)
+home_dir = os.path.join(scratch, "home")
+hx_home = os.path.join(scratch, "hx_home")
+hx_app = os.path.join(scratch, "hx_app")
+vst3_dir = os.path.join(scratch, "vst3")
+vst2_dir = os.path.join(scratch, "vst2")
+session_dir = os.path.join(scratch, "Demo")
+for d in (home_dir, hx_home, hx_app, vst3_dir, vst2_dir):
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+shutil.rmtree(session_dir, ignore_errors=True)
+
+env = dict(os.environ)
+env.update({
+    "HOME": home_dir,
+    "HYPNOMIX_HOME": hx_home,
+    "HYPNOMIX_APP_HOME": hx_app,
+    "HYPNOMIX_DISKCARE": "off",
+    "HYPNOMIX_VST3_PATH": vst3_dir,
+    "HYPNOMIX_VST2_PATH": vst2_dir,
+    "LV2_PATH": os.path.join(TOP, "build", "libs", "LV2"),
+})
+
+out_path = os.path.join(scratch, "engine.out")
+err_path = os.path.join(scratch, "engine.err")
+cmd = [a.engine, "--new", "--backend", "None (Dummy)", "--port", str(a.port), "--no-websockets", session_dir, "Demo"]
+proc = subprocess.Popen(cmd, env=env, cwd=scratch, stdout=open(out_path, "w"), stderr=open(err_path, "w"))
+
+N = [0]
+
+
+def tool(name, arguments=None, timeout=60):
+    N[0] += 1
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": N[0],
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments or {}},
+    }).encode()
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{a.port}/mcp",
+        data=body,
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+    )
+    r = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+    if "error" in r:
+        return None, r["error"].get("message", str(r["error"]))
+    res = r.get("result", {})
+    if res.get("isError"):
+        return None, json.dumps(res)[:400]
+    return res.get("structuredContent", res), None
+
+
+def wait_ready():
+    t0 = time.time()
+    while time.time() - t0 < 120:
+        if os.path.exists(out_path) and "HYPNOMIX-ENGINE READY" in open(out_path).read():
+            return True
+        if proc.poll() is not None:
+            return False
+        time.sleep(0.2)
+    return False
+
+
+try:
+    ready = wait_ready()
+    check("engine starts with isolated scratch environment", ready,
+          (open(out_path).read() + open(err_path).read())[-400:] if not ready else "")
+
+    if ready:
+        # 3. plugin_scan_status reports idle and scanners available
+        st, err = tool("plugin_scan_status")
+        check("plugin_scan_status reports idle and scanners available",
+              err is None and st and st.get("scanning") is False and st.get("scanners", {}).get("vst3") is True,
+              err or json.dumps(st))
+
+        # 4. plugin_rescan on empty VST3 folder returns zero count quickly
+        t0 = time.time()
+        res, err = tool("plugin_rescan", {"formats": ["vst3"], "force": True})
+        dt = time.time() - t0
+        check("plugin_rescan on empty VST3 folder returns 0 quickly",
+              err is None and res and res.get("ok") is True and res.get("counts", {}).get("vst3") == 0
+              and len(res.get("failed", [])) == 0 and dt < 15.0,
+              err or f"dt={dt:.2f}s res={json.dumps(res)}")
+
+        # 5. Deliberately broken fake VST3 bundle in scratch folder: scan fails, engine stays up
+        broken_bundle = os.path.join(vst3_dir, "BrokenDemo.vst3")
+        macos_dir = os.path.join(broken_bundle, "Contents", "MacOS")
+        os.makedirs(macos_dir, exist_ok=True)
+        with open(os.path.join(broken_bundle, "Contents", "Info.plist"), "w") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                    '<plist version="1.0"><dict>'
+                    '<key>CFBundleExecutable</key><string>BrokenDemo</string>'
+                    '<key>CFBundleIdentifier</key><string>org.hypnomix.test.brokendemo</string>'
+                    '<key>CFBundleName</key><string>BrokenDemo</string>'
+                    '<key>CFBundlePackageType</key><string>BNDL</string>'
+                    '</dict></plist>\n')
+        broken_bin = os.path.join(macos_dir, "BrokenDemo")
+        with open(broken_bin, "wb") as f:
+            f.write(b"NOT_A_VALID_MACHO_BINARY_FOR_TEST\x00" * 16)
+        os.chmod(broken_bin, 0o755)
+
+        res2, err2 = tool("plugin_rescan", {"formats": ["vst3"], "force": True})
+        failed_list = (res2 or {}).get("failed", [])
+        matched = [x for x in failed_list if "BrokenDemo.vst3" in x.get("path", "") and x.get("reason")]
+        check("broken fake VST3 bundle reported in failed list with reason",
+              err2 is None and res2 and res2.get("ok") is True and len(matched) >= 1,
+              err2 or json.dumps(res2))
+
+        info, err_info = tool("session_get_info")
+        check("engine stays up after broken VST3 scan", err_info is None and info is not None, err_info or "")
+
+        # 6. LV2 categories for ACE / HypnoMix LV2s are not empty and not generic "Plugin"
+        lv2_res, lv2_err = tool("plugin_list_available", {"type": "lv2"})
+        lv2s = (lv2_res or {}).get("plugins", [])
+        targets = {}
+        for p in lv2s:
+            uid = p.get("uniqueId", "")
+            if uid in ("urn:ardour:a-reverb", "urn:ardour:a-delay", "urn:ardour:a-comp",
+                       "urn:ardour:a-eq", "urn:hypnomix:limiter", "urn:hypnomix:utility"):
+                targets[uid] = p.get("category", "")
+        bad = {k: v for k, v in targets.items() if not v or v == "Plugin"}
+        check("ACE and HypnoMix LV2 categories are non-empty and specific",
+              lv2_err is None and len(targets) >= 4 and not bad,
+              lv2_err or f"found={targets}")
+finally:
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+print(f"\n{len(PASSES)} passed, {len(FAILS)} failed  (scratch {scratch})")
+sys.exit(len(FAILS))

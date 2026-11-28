@@ -84,6 +84,7 @@ public:
 	const ARDOUR::PluginInfoList& vst3_plugin_info ();
 
 	void refresh (bool cache_only = false);
+	void refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au);
 
 	void cancel_scan_all ();
 	void cancel_scan_one ();

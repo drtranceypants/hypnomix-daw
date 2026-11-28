@@ -45,3 +45,18 @@ def build(bld):
 
     if bld.is_defined('NEED_INTL'):
         obj.linkflags.append ('-lintl')
+
+    # Place out-of-process plug-in scanner helpers next to hypnomix-engine in the build output
+    scanners = []
+    if bld.is_defined('VST3_SUPPORT'):
+        scanners.append(('libs/fst/ardour-vst3-scanner', 'ardour-vst3-scanner'))
+    if bld.is_defined('MACVST_SUPPORT') or bld.is_defined('LXVST_SUPPORT') or bld.is_defined('WINDOWS_VST_SUPPORT'):
+        scanners.append(('libs/fst/ardour-vst-scanner', 'ardour-vst-scanner'))
+    if bld.is_defined('AUDIOUNIT_SUPPORT'):
+        scanners.append(('libs/auscan/ardour-au-scanner', 'ardour-au-scanner'))
+    for rel, name in scanners:
+        bld(rule='cp ${SRC} ${TGT}',
+            source=bld.bldnode.find_or_declare(rel),
+            target=name,
+            name='engine-' + name,
+            after=[name])

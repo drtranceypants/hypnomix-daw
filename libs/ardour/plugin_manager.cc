@@ -181,6 +181,33 @@ PluginManager::instance()
 	return *_instance;
 }
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+static std::string
+executable_directory ()
+{
+#ifdef __APPLE__
+	uint32_t size = 0;
+	_NSGetExecutablePath (nullptr, &size);
+	if (size > 0) {
+		std::string buf (size, '\0');
+		if (_NSGetExecutablePath (&buf[0], &size) == 0) {
+			return Glib::path_get_dirname (std::string (buf.c_str ()));
+		}
+	}
+#elif defined(__linux__)
+	char    buf[4096];
+	ssize_t n = readlink ("/proc/self/exe", buf, sizeof (buf) - 1);
+	if (n > 0) {
+		buf[n] = '\0';
+		return Glib::path_get_dirname (std::string (buf));
+	}
+#endif
+	return std::string ();
+}
+
 PluginManager::PluginManager ()
 	: _windows_vst_plugin_info(0)
 	, _lxvst_plugin_info(0)
@@ -209,6 +236,10 @@ PluginManager::PluginManager ()
 	// on Unices additional internal-use binaries are deployed to $libdir
 	vstsp += ARDOUR::ardour_dll_directory();
 #endif
+	const std::string exe_dir = executable_directory ();
+	if (!exe_dir.empty ()) {
+		vstsp += exe_dir;
+	}
 
 #if defined WINDOWS_VST_SUPPORT || defined LXVST_SUPPORT || defined MACVST_SUPPORT
 	if (!PBD::find_file (vstsp,
@@ -254,6 +285,9 @@ PluginManager::PluginManager ()
 #ifdef AUDIOUNIT_SUPPORT
 	PBD::Searchpath ausp (Glib::build_filename(ARDOUR::ardour_dll_directory(), "auscan"));
 	ausp += ARDOUR::ardour_dll_directory();
+	if (!exe_dir.empty ()) {
+		ausp += exe_dir;
+	}
 	if (!PBD::find_file (ausp, "ardour-au-scanner" , auv2_scanner_bin_path)) {
 		PBD::warning << "AUv2 scanner app (ardour-au-scanner) not found in path " << ausp.to_string() << endmsg;
 	}
@@ -608,6 +642,60 @@ PluginManager::refresh (bool cache_only)
 	PluginScanMessage(X_("closeme"), "", false);
 
 	BootMessage (_("Indexing Plugins..."));
+	detect_ambiguities ();
+}
+
+void
+PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au)
+{
+	PBD::Mutex::Lock lm (_lock, PBD::Mutex::TryLock);
+
+	if (!lm.locked()) {
+		return;
+	}
+
+	load_scanlog ();
+	reset_scan_cancel_state ();
+
+	if (do_lv2) {
+		lv2_refresh ();
+	}
+
+#ifdef WINDOWS_VST_SUPPORT
+	if (do_vst2 && Config->get_use_windows_vst()) {
+		windows_vst_refresh (cache_only);
+	}
+#endif
+#ifdef LXVST_SUPPORT
+	if (do_vst2 && Config->get_use_lxvst()) {
+		lxvst_refresh (cache_only);
+	}
+#endif
+#ifdef MACVST_SUPPORT
+	if (do_vst2 && Config->get_use_macvst()) {
+		mac_vst_refresh (cache_only);
+	}
+#endif
+
+#ifdef VST3_SUPPORT
+	if (do_vst3 && Config->get_use_vst3()) {
+		vst3_refresh (cache_only);
+	}
+#endif
+
+#ifdef AUDIOUNIT_SUPPORT
+	if (do_au && Config->get_use_audio_units()) {
+		au_refresh (cache_only);
+	}
+#endif
+
+	if (!cache_only && !cache_valid () && !cancelled ()) {
+		Config->set_plugin_cache_version (cache_version ());
+		Config->save_state();
+	}
+
+	reset_scan_cancel_state ();
+	PluginScanMessage (X_("closeme"), "", false);
 	detect_ambiguities ();
 }
 
@@ -1810,7 +1898,13 @@ PluginManager::mac_vst_refresh (bool cache_only)
 		_mac_vst_plugin_info = new ARDOUR::PluginInfoList();
 	}
 
-	mac_vst_discover_from_path ("~/Library/Audio/Plug-Ins/VST:/Library/Audio/Plug-Ins/VST", scanned_paths, cache_only);
+	if (const char* ov = getenv ("HYPNOMIX_VST2_PATH")) {
+		if (*ov) {
+			mac_vst_discover_from_path (ov, scanned_paths, cache_only);
+		}
+	} else {
+		mac_vst_discover_from_path ("~/Library/Audio/Plug-Ins/VST:/Library/Audio/Plug-Ins/VST", scanned_paths, cache_only);
+	}
 	if (!cache_only) {
 		/* ensure that VST path is flushed to disk */
 		Config->save_state();
@@ -2056,6 +2150,12 @@ PluginManager::vst3_refresh (bool cache_only)
 		_vst3_plugin_info = new ARDOUR::PluginInfoList();
 	}
 
+	if (const char* ov = getenv ("HYPNOMIX_VST3_PATH")) {
+		if (*ov) {
+			vst3_discover_from_path (ov, cache_only);
+		}
+		return;
+	}
 #ifdef __APPLE__
 	vst3_discover_from_path ("~/Library/Audio/Plug-Ins/VST3:/Library/Audio/Plug-Ins/VST3:/Network/Library/Audio/Plug-ins/VST3", cache_only);
 #elif defined PLATFORM_WINDOWS

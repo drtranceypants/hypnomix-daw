@@ -239,6 +239,11 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- **Plug-in scanning & LV2 categories** (branch `neon/r16-eng-plugin-scan`): built. Out-of-process scanner helpers
+  (`ardour-vst3-scanner`, `ardour-vst-scanner`, `ardour-au-scanner`) are placed next to `hypnomix-engine` in the build
+  output and engine kit (`hypnomix/fix_bundle.py`), and `PluginManager` searches next to the running binary; MCP
+  `plugin_rescan` and `plugin_scan_status` run scans off the GUI/audio threads with per-plug-in timeouts and failure
+  reporting; LV2 plug-ins report their specific `lv2:*Plugin` class as `category`. Test: `hypnomix/tests/plugin_scan_test.py`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
