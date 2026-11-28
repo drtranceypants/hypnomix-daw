@@ -73,6 +73,8 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   waiter after releasing the lock, so the waiter could destroy the condition variable first; the engine crashed
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
+  Plug-in file properties **built** (`plugin_get_files`, `plugin_set_file` over MCP for LV2 `atom:Path` properties,
+  tested in `hypnomix/tests/plugin_file_test.py`).
 
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.

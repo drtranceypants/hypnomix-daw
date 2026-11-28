@@ -7567,6 +7567,86 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_get_files",
+      "title": "Get Plugin File Properties",
+      "description": "Hypnomix: list an LV2 plug-in's writable and read-only file-path properties (patch:writable / patch:readable, atom:Path) with their current reported paths. Sends patch:Get and waits up to timeoutMs for the plug-in to report. Non-LV2 plug-ins or plug-ins without file-path properties return an empty list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Route ID"
+          },
+          "pluginIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based plug-in index on the route"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "Milliseconds to wait for the plug-in to report current values (default 500, max 5000)"
+          }
+        },
+        "required": [
+          "id",
+          "pluginIndex"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_set_file",
+      "title": "Set Plugin File Property",
+      "description": "Hypnomix: set an LV2 plug-in's writable file-path property (patch:writable, atom:Path) by URI (for example on HypnoMix Sampler in HypnoMix Studio), and wait until the plug-in confirms the loaded path via PropertyChanged or patch:Get read-back.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Route ID"
+          },
+          "pluginIndex": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based plug-in index on the route"
+          },
+          "property": {
+            "type": "string",
+            "description": "Writable atom:Path property URI (from plugin_get_files)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path to an existing readable file"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000,
+            "description": "Milliseconds to wait for the plug-in to confirm the file (default 10000, max 60000)"
+          }
+        },
+        "required": [
+          "id",
+          "pluginIndex",
+          "property",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

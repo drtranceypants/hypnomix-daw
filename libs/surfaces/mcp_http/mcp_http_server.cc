@@ -98,6 +98,9 @@
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
+#ifdef LV2_SUPPORT
+#include "ardour/uri_map.h"
+#endif
 #include "ardour/plugin_manager.h"
 #include "ardour/presentation_info.h"
 #include "ardour/processor.h"
@@ -9858,6 +9861,329 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 /* ---- end of Hypnomix tempo map ---- */
 
 
+/* ==== Hypnomix: plug-in files (plugin_get_files, plugin_set_file) ====
+ * Sets and lists an LV2 plug-in's patch:writable / patch:readable atom:Path
+ * properties by URI.
+ *
+ * Audio-thread safety: LV2Plugin::handle_property_change runs on the audio
+ * thread (inside connect_and_run) and emits Plugin::PropertyChanged there.
+ * The waiter connects a PBD::ScopedConnection BEFORE sending patch:Get /
+ * patch:Set; the slot ONLY increments a std::atomic<uint32_t> counter (no
+ * mutex, no allocation, no logging, no blocking). The service thread polls
+ * the atomic counter with short sleeps and calls get_property_value() only
+ * after an echo is observed. The ScopedConnection is disconnected before
+ * returning (and on any exception).
+ *
+ * Multi-instance inserts: set_property is sent to pi->plugin () (instance 0);
+ * when instance 0 echoes PropertyChanged, PluginInsert::property_changed_externally
+ * forwards set_property to all slave instances.
+ * ==== */
+
+static std::string
+hx_plugfile_uri_for_key (uint32_t key)
+{
+#ifdef LV2_SUPPORT
+	const char* u = ARDOUR::URIMap::instance ().id_to_uri (key);
+	if (u) {
+		return std::string (u);
+	}
+#endif
+	return std::string ();
+}
+
+static bool
+hx_plugfile_lookup_plugin (ARDOUR::Session& session,
+                           const std::string& route_id,
+                           int plugin_index,
+                           const std::string& id,
+                           std::shared_ptr<ARDOUR::Plugin>& out_plugin,
+                           std::string& err_json)
+{
+	if (route_id.empty ()) {
+		err_json = jsonrpc_error (id, -32602, "Missing route id");
+		return false;
+	}
+	if (plugin_index < 0) {
+		err_json = jsonrpc_error (id, -32602, "Invalid pluginIndex (expected >= 0)");
+		return false;
+	}
+	std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (session, route_id);
+	if (!route) {
+		err_json = jsonrpc_error (id, -32602, "Route not found");
+		return false;
+	}
+	std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
+	if (!proc) {
+		err_json = jsonrpc_error (id, -32602, "Plugin not found");
+		return false;
+	}
+	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+	if (!pi) {
+		err_json = jsonrpc_error (id, -32602, "Processor is not a plugin");
+		return false;
+	}
+	out_plugin = pi->plugin ();
+	if (!out_plugin) {
+		err_json = jsonrpc_error (id, -32602, "Plugin instance unavailable");
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_plugin_get_files (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string route_id     = root.get<std::string> ("params.arguments.id", "");
+	const int         plugin_index = root.get<int> ("params.arguments.pluginIndex", -1);
+	int               timeout_ms   = root.get<int> ("params.arguments.timeoutMs", 500);
+	if (timeout_ms < 0) {
+		timeout_ms = 0;
+	} else if (timeout_ms > 5000) {
+		timeout_ms = 5000;
+	}
+
+	std::shared_ptr<ARDOUR::Plugin> pip;
+	std::string err_json;
+	if (!hx_plugfile_lookup_plugin (session, route_id, plugin_index, id, pip, err_json)) {
+		return err_json;
+	}
+
+	struct PathProp {
+		uint32_t    key;
+		std::string uri;
+		std::string label;
+		bool        writable;
+	};
+	std::vector<PathProp> props;
+
+	const ARDOUR::Plugin::PropertyDescriptors& rw = pip->get_supported_properties (false);
+	for (const auto& kv : rw) {
+		if (kv.second.datatype == ARDOUR::Variant::PATH) {
+			std::string u = hx_plugfile_uri_for_key (kv.first);
+			if (!u.empty ()) {
+				props.push_back ({ kv.first, u, kv.second.label, true });
+			}
+		}
+	}
+	const ARDOUR::Plugin::PropertyDescriptors& ro = pip->get_supported_properties (true);
+	for (const auto& kv : ro) {
+		if (kv.second.datatype == ARDOUR::Variant::PATH) {
+			std::string u = hx_plugfile_uri_for_key (kv.first);
+			if (!u.empty ()) {
+				props.push_back ({ kv.first, u, kv.second.label, false });
+			}
+		}
+	}
+
+	if (!props.empty () && timeout_ms > 0) {
+		auto seen = std::make_shared<std::atomic<uint32_t>> (0);
+		PBD::ScopedConnection conn;
+		pip->PropertyChanged.connect_same_thread (
+			conn,
+			[seen] (uint32_t, ARDOUR::Variant const&) {
+				/* Audio thread: lock-free atomic increment only. */
+				seen->fetch_add (1, std::memory_order_release);
+			});
+
+		hx_run_on_ui (loop, id, 5000, [pip] () -> std::string {
+			pip->announce_property_values ();
+			return std::string ();
+		});
+
+		const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
+		const uint32_t target = static_cast<uint32_t> (props.size ());
+		while (!hx_stopping.load (std::memory_order_acquire) && std::chrono::steady_clock::now () < deadline) {
+			if (seen->load (std::memory_order_acquire) >= target) {
+				break;
+			}
+			std::this_thread::sleep_for (std::chrono::milliseconds (5));
+		}
+		conn.disconnect ();
+	}
+
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (route_id) << "\""
+	   << ",\"pluginIndex\":" << plugin_index
+	   << ",\"files\":[";
+	for (size_t i = 0; i < props.size (); ++i) {
+		if (i > 0) {
+			ss << ",";
+		}
+		const ARDOUR::Variant v = pip->get_property_value (props[i].key);
+		ss << "{\"uri\":\"" << json_escape (props[i].uri) << "\""
+		   << ",\"label\":\"" << json_escape (props[i].label) << "\""
+		   << ",\"writable\":" << (props[i].writable ? "true" : "false")
+		   << ",\"value\":";
+		if (v.type () == ARDOUR::Variant::PATH && !v.get_path ().empty ()) {
+			ss << "\"" << json_escape (v.get_path ()) << "\"";
+		} else {
+			ss << "null";
+		}
+		ss << "}";
+	}
+	ss << "]}";
+	return jsonrpc_result (id, ss.str ());
+}
+
+static std::string
+hx_plugin_set_file (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string route_id     = root.get<std::string> ("params.arguments.id", "");
+	const int         plugin_index = root.get<int> ("params.arguments.pluginIndex", -1);
+	const std::string prop_uri     = root.get<std::string> ("params.arguments.property", "");
+	const std::string path         = root.get<std::string> ("params.arguments.path", "");
+	int               timeout_ms   = root.get<int> ("params.arguments.timeoutMs", 10000);
+	if (timeout_ms < 1) {
+		timeout_ms = 1;
+	} else if (timeout_ms > 60000) {
+		timeout_ms = 60000;
+	}
+
+	std::shared_ptr<ARDOUR::Plugin> pip;
+	std::string err_json;
+	if (!hx_plugfile_lookup_plugin (session, route_id, plugin_index, id, pip, err_json)) {
+		return err_json;
+	}
+
+	if (prop_uri.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing property URI");
+	}
+	if (path.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing file path");
+	}
+	if (!Glib::path_is_absolute (path)) {
+		return jsonrpc_error (id, -32602, "File path must be absolute");
+	}
+	/* LV2Plugin::set_property forges patch:Set into a PATH_MAX stack buffer; leave headroom for atom headers. */
+	const size_t max_path_len = (PATH_MAX > 256) ? static_cast<size_t> (PATH_MAX - 256) : 256;
+	if (path.size () >= max_path_len) {
+		return jsonrpc_error (id, -32602, "File path exceeds maximum supported length");
+	}
+	if (!Glib::file_test (path, Glib::FILE_TEST_EXISTS) || Glib::file_test (path, Glib::FILE_TEST_IS_DIR) || g_access (path.c_str (), R_OK) != 0) {
+		return jsonrpc_error (id, -32602, "File does not exist or is not readable: " + path);
+	}
+
+	const ARDOUR::Plugin::PropertyDescriptors& rw = pip->get_supported_properties (false);
+	uint32_t target_key = 0;
+	bool     found_prop = false;
+	std::vector<std::string> available_uris;
+	for (const auto& kv : rw) {
+		if (kv.second.datatype == ARDOUR::Variant::PATH) {
+			std::string u = hx_plugfile_uri_for_key (kv.first);
+			if (!u.empty ()) {
+				available_uris.push_back (u);
+				if (u == prop_uri) {
+					target_key = kv.first;
+					found_prop = true;
+				}
+			}
+		}
+	}
+	if (!found_prop) {
+		std::ostringstream msg;
+		msg << "Property '" << prop_uri << "' is not a writable path property on this plug-in (available: ";
+		if (available_uris.empty ()) {
+			msg << "none";
+		} else {
+			for (size_t i = 0; i < available_uris.size (); ++i) {
+				if (i > 0) {
+					msg << ", ";
+				}
+				msg << available_uris[i];
+			}
+		}
+		msg << ")";
+		return jsonrpc_error (id, -32602, msg.str ());
+	}
+
+	const auto t0       = std::chrono::steady_clock::now ();
+	const auto deadline = t0 + std::chrono::milliseconds (timeout_ms);
+	auto       echoes   = std::make_shared<std::atomic<uint32_t>> (0);
+
+	PBD::ScopedConnection conn;
+	pip->PropertyChanged.connect_same_thread (
+		conn,
+		[echoes, target_key] (uint32_t k, ARDOUR::Variant const&) {
+			/* Audio thread: lock-free atomic increment only. */
+			if (k == target_key) {
+				echoes->fetch_add (1, std::memory_order_release);
+			}
+		});
+
+	hx_run_on_ui (loop, id, 5000, [pip, target_key, path] () -> std::string {
+		pip->set_property (target_key, ARDOUR::Variant (ARDOUR::Variant::PATH, path));
+		return std::string ();
+	});
+
+	uint32_t    last_seen      = 0;
+	bool        confirmed      = false;
+	bool        announced_once = false;
+	std::string reported_value;
+
+	while (!hx_stopping.load (std::memory_order_acquire)) {
+		const uint32_t cur = echoes->load (std::memory_order_acquire);
+		if (cur != last_seen) {
+			last_seen = cur;
+			const ARDOUR::Variant v = pip->get_property_value (target_key);
+			if (v.type () == ARDOUR::Variant::PATH && v.get_path () == path) {
+				reported_value = v.get_path ();
+				confirmed      = true;
+				break;
+			}
+		}
+		const auto now = std::chrono::steady_clock::now ();
+		if (now >= deadline) {
+			break;
+		}
+		/* Fallback for plug-ins that only answer patch:Get rather than echoing patch:Set. */
+		if (!announced_once && cur == 0 && (now - t0) >= std::chrono::milliseconds (200)) {
+			announced_once = true;
+			hx_run_on_ui (loop, id, 2000, [pip] () -> std::string {
+				pip->announce_property_values ();
+				return std::string ();
+			});
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (5));
+	}
+
+	conn.disconnect ();
+
+	if (!confirmed) {
+		std::ostringstream msg;
+		msg << "plug-in did not confirm the file in " << timeout_ms << " ms";
+		return jsonrpc_error (id, -32001, msg.str ());
+	}
+
+	const long long waited_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+		std::chrono::steady_clock::now () - t0).count ();
+
+	std::ostringstream ss;
+	ss << "{\"id\":\"" << json_escape (route_id) << "\""
+	   << ",\"pluginIndex\":" << plugin_index
+	   << ",\"property\":\"" << json_escape (prop_uri) << "\""
+	   << ",\"path\":\"" << json_escape (path) << "\""
+	   << ",\"confirmed\":true"
+	   << ",\"value\":\"" << json_escape (reported_value) << "\""
+	   << ",\"waitedMs\":" << waited_ms << "}";
+	return jsonrpc_result (id, ss.str ());
+}
+
+static bool
+dispatch_hx_plugfile_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/get_files") {
+		response = hx_guarded (id, [&] () { return hx_plugin_get_files (session, loop, root, id); });
+	} else if (tool_name == "plugin/set_file") {
+		response = hx_guarded (id, [&] () { return hx_plugin_set_file (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix plug-in files ---- */
+
+
 } // namespace
 
 MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug_level, PBD::EventLoop* event_loop)
@@ -15090,6 +15416,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_plugfile_tool_response; /* Hypnomix: plug-in files */
+		if (dispatch_hx_plugfile_tool_call (_session, _event_loop, tool_name, root, id, hx_plugfile_tool_response)) {
+			return hx_plugfile_tool_response;
 		}
 
 		std::string midi_region_tool_response;
