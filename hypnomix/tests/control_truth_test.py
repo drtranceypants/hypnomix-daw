@@ -247,6 +247,41 @@ def main():
               and info_man["automation"]["gain"]["has_events"] is True
               and info_man["automation"]["mute"]["automation"] == "manual", info_man["automation"])
 
+        # Touch/Latch: the fader is free while stopped and refused while the transport rolls (not touched).
+        mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "touch"})
+        t_stop = mcp.error("track/set_fader", {"id": lead_id, "db": -10.0})
+        check("fader_touch_stopped_works", t_stop == "", t_stop)
+        mcp.call("transport_loop_location_samples", {"startSample": 0, "endSample": 48000 * 30})
+        mcp.call("transport_loop_toggle", {"enabled": True})
+        mcp.call("transport_play")
+        t0 = time.time()
+        while time.time() - t0 < 10 and not mcp.call("transport_get_state").get("rolling"):
+            time.sleep(0.1)
+        err_touch = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
+        check("fader_blocked_in_touch_rolling", "touch" in err_touch.lower() and "manual" in err_touch.lower(), err_touch)
+        mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "latch"})
+        err_latch = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
+        check("fader_blocked_in_latch_rolling", "latch" in err_latch.lower() and "manual" in err_latch.lower(), err_latch)
+        mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "manual"})
+        m_roll = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
+        check("fader_manual_rolling_works", m_roll == "", m_roll)
+        mcp.call("transport_stop")
+
+        # A plug-in parameter with a lane shows its state in track/get_info and in the plug-in entry.
+        pl_lane = next((c for c in mcp.call("automation_list", {"track_id": lead_id}).get("controls", [])
+                        if c.get("kind") == "plugin" and c.get("name", "").endswith(": Gain")), None)
+        check("found_plugin_gain_lane", pl_lane is not None)
+        if pl_lane:
+            mcp.call("automation_write", {"track_id": lead_id, "control": pl_lane["control"], "state": "play",
+                                          "force": True, "points": [[0.0, 0.0], [4.0, -6.0]]})
+            info_pl = mcp.call("track/get_info", {"id": lead_id})
+            want = {"label": "Gain", "automation": "play", "has_events": True}
+            in_map = [p for p in info_pl["automation"]["plugins"] if p.get("pluginIndex") == 0]
+            in_entry = info_pl["plugins"][0].get("parameterAutomation", [])
+            check("track_info_plugin_lane_play",
+                  any(all(p.get(k) == v for k, v in want.items()) for p in in_map)
+                  and any(all(p.get(k) == v for k, v in want.items()) for p in in_entry), (in_map, in_entry))
+
     finally:
         stop(eng)
         if not a.keep and fail == 0:
