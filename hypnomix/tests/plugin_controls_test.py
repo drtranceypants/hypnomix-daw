@@ -12,7 +12,8 @@ A new session "Demo" with an audio track "Lead". Checks:
                for ACE EQ (and ACE Compressor).
   inline_none  plugin_inline_display refuses with a clear message for a plug-in with no inline display
                (ACE Amplifier).
-  inline_lua   a Lua plug-in's render_inline script (ACE Inline Scope) is drawn into a valid PNG.
+  inline_lua   a Lua plug-in's render_inline script (ACE Inline Scope) is drawn into a valid PNG, and so is one
+               that draws text with Cairo.PangoLayout (ACE DTMF Phone).
   rate_limit   more than 10 rapid calls/s to plugin_inline_display on one plug-in are rate-limited.
 Exit status: number of failed checks.
 """
@@ -222,6 +223,20 @@ def main():
                   and lua_bytes.startswith(PNG_SIG)
                   and png_size(lua_bytes) == (lua_img["width"], lua_img["height"]),
                   f"w={lua_img.get('width')} h={lua_img.get('height')} sig={lua_bytes[:8]!r}")
+
+        # 4c. A Lua inline display that draws text (Cairo.PangoLayout: ACE DTMF Phone) renders too
+        dtmf_p = find_plugin(avail, "ACE DTMF Phone")
+        if check("lua_dtmf_found", bool(dtmf_p)):
+            mcp.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": dtmf_p.get("pluginId") or dtmf_p["uniqueId"]})
+            try:
+                txt_img = mcp.call("plugin_inline_display", {
+                    "track_id": tid, "processor_id": "4", "width": 200, "height": 100
+                })
+                txt_bytes = base64.b64decode(txt_img["pngBase64"])
+                txt_ok = txt_bytes.startswith(PNG_SIG) and png_size(txt_bytes) == (txt_img["width"], txt_img["height"])
+            except Exception as e:  # the engine going away here was a Pango crash
+                txt_ok, txt_img = False, {"error": str(e)}
+            check("inline_display_lua_pango_png", txt_ok, f"{str(txt_img)[:200]}")
 
         # 5. Rate limit: >10 calls/s on ACE EQ is refused
         rate_err = ""
