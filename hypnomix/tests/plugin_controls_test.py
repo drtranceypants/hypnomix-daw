@@ -12,6 +12,7 @@ A new session "Demo" with an audio track "Lead". Checks:
                for ACE EQ (and ACE Compressor).
   inline_none  plugin_inline_display refuses with a clear message for a plug-in with no inline display
                (ACE Amplifier).
+  inline_lua   a Lua plug-in's render_inline script (ACE Inline Scope) is drawn into a valid PNG.
   rate_limit   more than 10 rapid calls/s to plugin_inline_display on one plug-in are rate-limited.
 Exit status: number of failed checks.
 """
@@ -209,7 +210,7 @@ def main():
 
         # 4b. A Lua plug-in with an inline display (ACE Inline Scope) renders a valid PNG
         scope_p = find_plugin(avail, "ACE Inline Scope")
-        if scope_p:
+        if check("lua_scope_found", bool(scope_p)):
             mcp.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": scope_p.get("pluginId") or scope_p["uniqueId"]})
             lua_img = mcp.call("plugin_inline_display", {
                 "track_id": tid, "processor_id": "3", "width": 200, "height": 100
