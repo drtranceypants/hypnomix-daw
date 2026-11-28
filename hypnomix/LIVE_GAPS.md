@@ -123,6 +123,9 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),
   `tempo_set_meter`. Test `hypnomix/tests/tempo_test.py`. Still open: hypnomix reading ramps exactly and
   `tempomap`/`breathe` writing Ardour tempo maps (app side), and audio following the map (#2).
+- Metronome click and count-in (branch `neon/r11-metronome-countin`): built (MCP side). `transport_set_click`
+  (`enabled`, `gain_db` -40..+6, `record_only`, `emphasis`), `transport_set_count_in` (`bars` 0/1/2/4, saved per
+  session), and click/count-in fields on `transport_get_state`. Test `hypnomix/tests/click_test.py`.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

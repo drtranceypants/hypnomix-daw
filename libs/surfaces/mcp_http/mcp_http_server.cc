@@ -480,13 +480,34 @@ transport_state_string (ARDOUR::Session& session)
 }
 
 static std::string
+hx_click_state_fields_json (ARDOUR::Session& session)
+{
+	const bool     enabled     = ARDOUR::Config->get_clicking ();
+	const ARDOUR::gain_t gain_lin = session.click_gain () ? session.click_gain ()->gain_control ()->get_value () : ARDOUR::Config->get_click_gain ();
+	const double   gain_db     = gain_lin > 0.0 ? accurate_coefficient_to_dB (gain_lin) : -40.0;
+	const bool     record_only = ARDOUR::Config->get_click_record_only ();
+	const bool     emphasis    = ARDOUR::Config->get_use_click_emphasis ();
+	const uint32_t ci_bars     = session.config.get_count_in ()
+	                                 ? (session.config.get_count_in_bars () > 0 ? session.config.get_count_in_bars () : 2)
+	                                 : 0;
+	std::ostringstream ss;
+	ss << ",\"clickEnabled\":" << (enabled ? "true" : "false")
+	   << ",\"clickGainDb\":" << std::fixed << std::setprecision (2) << gain_db
+	   << ",\"clickRecordOnly\":" << (record_only ? "true" : "false")
+	   << ",\"clickEmphasis\":" << (emphasis ? "true" : "false")
+	   << ",\"countInBars\":" << ci_bars;
+	return ss.str ();
+}
+
+static std::string
 transport_state_json (ARDOUR::Session& session)
 {
 	std::ostringstream ss;
 	ss << "{\"rolling\":" << (session.transport_rolling () ? "true" : "false")
 	   << ",\"speed\":" << session.transport_speed ()
 	   << ",\"sample\":" << session.transport_sample ()
-	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
+	   << ",\"state\":\"" << transport_state_string (session) << "\""
+	   << hx_click_state_fields_json (session) << "}";
 	return ss.str ();
 }
 
@@ -9857,6 +9878,123 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix click: transport_set_click, transport_set_count_in. One block with its own dispatcher
+ * (dispatch_hx_click_tool_call). Click settings live in RC Config (clicking, click-gain, click-record-only,
+ * use-click-emphasis); count-in (count-in, count-in-bars) lives in session config and is saved per session. ==== */
+
+static std::string
+hx_click_state_json (ARDOUR::Session& session)
+{
+	std::string f = hx_click_state_fields_json (session);
+	/* hx_click_state_fields_json starts with ',' */
+	return "{" + (f.empty () ? std::string () : f.substr (1)) + "}";
+}
+
+static bool
+hx_click_arg_bool_opt (const pt::ptree& root, const char* key, std::optional<bool>& out)
+{
+	auto args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return true;
+	}
+	auto it = args->find (key);
+	if (it == args->not_found ()) {
+		return true;
+	}
+	const std::string raw = it->second.get_value<std::string> ();
+	if (raw == "true") {
+		out = true;
+		return true;
+	}
+	if (raw == "false") {
+		out = false;
+		return true;
+	}
+	return false;
+}
+
+static std::string
+hx_transport_set_click (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "enabled", "gain_db", "record_only", "emphasis" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<bool>   enabled, record_only, emphasis;
+	std::optional<double> gain_db;
+	if (!hx_click_arg_bool_opt (root, "enabled", enabled) ||
+	    !hx_click_arg_bool_opt (root, "record_only", record_only) ||
+	    !hx_click_arg_bool_opt (root, "emphasis", emphasis)) {
+		return jsonrpc_error (id, -32602, "enabled, record_only, and emphasis must be booleans");
+	}
+	if (!hx_arg_number (root, { "gain_db" }, gain_db)) {
+		return jsonrpc_error (id, -32602, "gain_db must be a number");
+	}
+	if (gain_db && (*gain_db < -40.0 || *gain_db > 6.0)) {
+		return jsonrpc_error (id, -32602, "gain_db must be between -40 and +6 dB");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [=] () -> std::string {
+		if (enabled) {
+			ARDOUR::Config->set_clicking (*enabled);
+		}
+		if (gain_db) {
+			const ARDOUR::gain_t lin = dB_to_coefficient (*gain_db);
+			ARDOUR::Config->set_click_gain (lin);
+			if (sess->click_gain ()) {
+				sess->click_gain ()->gain_control ()->set_value (lin, PBD::Controllable::NoGroup);
+			}
+		}
+		if (record_only) {
+			ARDOUR::Config->set_click_record_only (*record_only);
+		}
+		if (emphasis) {
+			ARDOUR::Config->set_use_click_emphasis (*emphasis);
+		}
+		return hx_result (id, "Metronome click updated", hx_click_state_json (*sess));
+	});
+}
+
+static std::string
+hx_transport_set_count_in (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "bars" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> bars_num;
+	if (!hx_arg_number (root, { "bars" }, bars_num) || !bars_num) {
+		return jsonrpc_error (id, -32602, "bars is required (0, 1, 2, or 4)");
+	}
+	const int bars = (int)*bars_num;
+	if ((double)bars != *bars_num || (bars != 0 && bars != 1 && bars != 2 && bars != 4)) {
+		return jsonrpc_error (id, -32602, "bars must be 0, 1, 2, or 4");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [=] () -> std::string {
+		sess->config.set_count_in_bars ((uint32_t)bars);
+		sess->config.set_count_in (bars > 0);
+		return hx_result (id, string_compose ("Count-in set to %1 bar(s)", bars), hx_click_state_json (*sess));
+	});
+}
+
+static bool
+dispatch_hx_click_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "transport/set_click") {
+		response = hx_guarded (id, [&] () { return hx_transport_set_click (session, loop, root, id); });
+	} else if (tool_name == "transport/set_count_in") {
+		response = hx_guarded (id, [&] () { return hx_transport_set_count_in (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix click ---- */
+
 
 } // namespace
 
@@ -15090,6 +15228,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_click_tool_response; /* Hypnomix: metronome click and count-in */
+		if (dispatch_hx_click_tool_call (_session, _event_loop, tool_name, root, id, hx_click_tool_response)) {
+			return hx_click_tool_response;
 		}
 
 		std::string midi_region_tool_response;

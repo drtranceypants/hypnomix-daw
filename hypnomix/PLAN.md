@@ -58,6 +58,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **Metronome click and count-in over MCP** (branch `neon/r11-metronome-countin`): `transport_set_click` (`enabled`,
+  `gain_db` -40..+6, `record_only`, `emphasis`), `transport_set_count_in` (`bars` 0/1/2/4, saved per session via
+  `count-in-bars`), and `clickEnabled` / `clickGainDb` / `clickRecordOnly` / `clickEmphasis` / `countInBars` on
+  `transport_get_state`. Test `hypnomix/tests/click_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
