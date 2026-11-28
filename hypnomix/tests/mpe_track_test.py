@@ -22,6 +22,8 @@ Checks, by name:
   lua         MidiTrack:set_playback_channel_mode / set_capture_channel_mode refuse filter and force while MPE is
               on (Ardour's Lua interpreter, this tree's build; skipped when it is not built)
   plugin      adding an instrument sends the setup again; track_get_mpe names it and its MPE hint
+  midnote_chase  starting playback inside held MPE notes sends each channel's chased bend, channel pressure and CC 74
+                 ahead of its chased note-on (once per note); a plain track with MPE off gets just its note-on
 
 Exit status: number of failed checks. No audio device, no MIDI device, no microphone. See hypnomix/MPE.md.
 """
@@ -288,7 +290,7 @@ def tap_events(eng, since=0):
         f.seek(since)
         txt = f.read().decode("utf-8", "replace")
     out = []
-    for m in re.finditer(r"MPETAP \d+ (-?\d+) (\d+) ([0-9a-f]+)", txt):
+    for m in re.finditer(r"MPETAP \d+ (-?\d+) (-?\d+) ([0-9a-f]+)", txt):
         out.append((int(m.group(1)), int(m.group(2)), bytes.fromhex(m.group(3))))
     return out
 
@@ -641,12 +643,94 @@ def t_plugin(eng, base, scratch, C):
          "pressure and CC 74 on all 16 channels", "sources %s, with all 48: %s" % ([n for n, _ in made], ok))
 
 
+def t_midnote_chase(eng, base, scratch, C):
+    # (a) MPE on: one held note per member channel (ch 2, 3, 4), each with non-zero bend, pressure and CC 74
+    notes = [
+        note(2, 60, PPQ, 6 * PPQ, -1.0, slide=42, pressure=45),
+        note(3, 64, PPQ, 6 * PPQ,  2.0, slide=68, pressure=70),
+        note(4, 67, PPQ, 6 * PPQ, -3.5, slide=100, pressure=95),
+    ]
+    spec = dict(ZONE, setup_tick=None, end=3 * BAR, notes=notes)
+    d, _ = prepared(base, scratch, "midnote_chase", spec, BAR, True)
+    # hand-add a Controllable for ch 2's bend so the locate replay also runs (harmless duplicate at end of cycle)
+    edit(d, lambda x: add_route_child(x, "Src",
+         '<Controllable name="midi-pitch-bender-1" id="990310" flags="" value="8192"/>'))
+    eng.start(["--verbose", snap(d)])
+    try:
+        ids = mpe_engine.tracks(eng)
+        sid = ids["Src"]
+        add_tap(eng, sid)
+        set_mpe(eng, sid, zone="lower")
+        time.sleep(0.4)
+        # locate inside the held notes (region at BAR=96000, notes at BAR+PPQ=120000 .. BAR+6*PPQ=240000)
+        eng.call("transport_locate_sample", {"sample": 156000})
+        time.sleep(0.5)
+        mk = log_mark(eng)
+        eng.call("transport_play")
+        wait_rolled_to(eng, 180000)
+        eng.call("transport_stop")
+        time.sleep(0.3)
+        tev = tap_events(eng, mk)
+    finally:
+        eng.stop()
+    ms = [m for _, _, m in tev]
+    all_ok, bad = True, []
+    for n in notes:
+        ch0 = n["ch"] - 1
+        note_on = bytes([0x90 | ch0, n["key"], n["vel"]])
+        w = mpe_smf.bend14(n["bend"], 48)
+        bend = bytes([0xE0 | ch0, w & 0x7F, w >> 7])
+        pres = bytes([0xD0 | ch0, n["pressure"]])
+        cc74 = bytes([0xB0 | ch0, 74, n["slide"]])
+        nidxs = [i for i, m in enumerate(ms) if m == note_on]
+        if len(nidxs) != 1:
+            all_ok = False
+            bad.append("ch%d: note-on count=%d" % (n["ch"], len(nidxs)))
+            continue
+        ni = nidxs[0]
+        pre = ms[:ni]
+        miss = [lbl for lbl, msg in (("bend", bend), ("pressure", pres), ("cc74", cc74)) if msg not in pre]
+        if miss:
+            all_ok = False
+            bad.append("ch%d: missing before note-on: %s" % (n["ch"], ",".join(miss)))
+    C.ok(all_ok, "midnote_chase: MPE on: every member channel gets bend, pressure and CC 74 before its chased note-on, "
+         "and no chased note twice", "; ".join(bad) if bad else "%d channels verified, %d tap events" % (len(notes), len(ms)))
+
+    # (b) MPE off: an ordinary note (no controllers) gets just its note-on
+    d2 = os.path.join(scratch, "midnote_chase_plain", NAME)
+    mid2 = os.path.join(scratch, "midnote_chase_plain.mid")
+    plain_note = bytes([0x90, 60, 90])
+    open(mid2, "wb").write(mpe_smf.smf_bytes([(PPQ, plain_note), (6 * PPQ, bytes([0x80, 60, 64]))], 3 * BAR))
+    mpe_engine.prepare(base, d2, mid2, 3 * BAR, BAR, True)
+    eng.start(["--verbose", snap(d2)])
+    try:
+        ids = mpe_engine.tracks(eng)
+        sid = ids["Src"]
+        add_tap(eng, sid)
+        time.sleep(0.3)
+        eng.call("transport_locate_sample", {"sample": 156000})
+        time.sleep(0.5)
+        mk = log_mark(eng)
+        eng.call("transport_play")
+        wait_rolled_to(eng, 180000)
+        eng.call("transport_stop")
+        time.sleep(0.3)
+        tev2 = tap_events(eng, mk)
+    finally:
+        eng.stop()
+    ms2 = [m for _, _, m in tev2]
+    nidxs2 = [i for i, m in enumerate(ms2) if m == plain_note]
+    pre2 = ms2[:nidxs2[0]] if nidxs2 else ms2
+    C.ok(len(nidxs2) == 1 and not pre2, "midnote_chase: MPE off: ordinary note with no controllers gets just its "
+         "chased note-on once", "note-on count=%d, before=%s" % (len(nidxs2), [m.hex() for m in pre2[:6]]))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
     ap.add_argument("--port", type=int, default=4946)
     ap.add_argument("--scratch", required=True)
-    ap.add_argument("--only", help="tap,capture,refuse,lua,plugin")
+    ap.add_argument("--only", help="tap,capture,refuse,lua,plugin,midnote_chase")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     only = set(a.only.split(",")) if a.only else None
@@ -664,7 +748,8 @@ def main():
         for name, fn in (("tap", lambda: t_tap(eng, base, scratch, C)),
                          ("capture", lambda: t_capture_and_glide(eng, base, scratch, C)),
                          ("refuse", lambda: t_refuse(eng, base, scratch, C)),
-                         ("plugin", lambda: t_plugin(eng, base, scratch, C))):
+                         ("plugin", lambda: t_plugin(eng, base, scratch, C)),
+                         ("midnote_chase", lambda: t_midnote_chase(eng, base, scratch, C))):
             if only and name not in only and not (name == "refuse" and "lua" in only):
                 continue
             print("== " + name, flush=True)

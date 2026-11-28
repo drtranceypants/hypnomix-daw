@@ -231,7 +231,8 @@ DiskReader::midi_chase (samplepos_t spos)
 				break;
 			}
 			uint8_t const * buf = rtmb->bytes (item, sz);
-			if (sz == 3) {
+			/* HypnoMix MPE: also chase 2-byte channel messages (channel pressure, program change) */
+			if (sz == 2 || sz == 3) {
 				if (item.timestamp == spos && (buf[0] & 0xF0) != MIDI_CMD_NOTE_OFF) {
 					/* Don't chase events other than note offs located at the playhead,
 					 * these will play normally during playback. We need to chase note offs
@@ -1549,6 +1550,10 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 			 * beginning of the buffer and don't end up played after events located
 			 * exactly at the playhead's position
 			 */
+			/* HypnoMix MPE: flush chased bend, channel pressure, program and CCs
+			 * before the chased note-ons so held notes start at their chased state
+			 */
+			_locate_tracker.flush_non_notes (dst, -1, true);
 			_locate_tracker.flush_notes (dst, -1, true);
 		}
 

@@ -272,7 +272,9 @@ the same updater and the same virus-scanned release process. The full download c
   `midi_port_set_flags`, `midi_track_connect_input`, `midi_track_disconnect_input`, `midi_monitor_stop`,
   `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Open: the transport-start
   setup burst lands after the clip's first events and its reset can release a sustain held at the very start;
-  undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect.
+  undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect. Built:
+  mid-note chase (`DiskReader::midi_chase` tracks 2-byte pressure/program messages and `get_midi_playback` flushes
+  chased bend, pressure and controllers ahead of chased note-ons; tested in `mpe_track_test.py` `midnote_chase`).
 - Generic MIDI surface vs MPE (verified, no C++ fix needed): `hypnomix/tests/mpe_surface_test.py` confirms that with
   the Generic MIDI surface active and connected to the same loopback input port, pitch bend, channel pressure and CC 74
   on global channel 1 and member channels 2-16 still reach the track 1:1 (monitor ring and recording match the baseline).
