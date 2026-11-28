@@ -8,10 +8,10 @@
 @prefix rsz:   <http://lv2plug.in/ns/ext/resize-port#> .
 @prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
 
-<http://hypnomix.audio/>
+<https://hypnomix.bradfieldenterprises.org/>
 	a foaf:Person ;
 	foaf:name "HypnoMix" ;
-	foaf:homepage <http://hypnomix.audio/> .
+	foaf:homepage <https://hypnomix.bradfieldenterprises.org/> .
 
 <urn:hypnomix:phaser>
     a lv2:Plugin, doap:Project, lv2:PhaserPlugin ;
@@ -206,7 +206,7 @@ Zero latency, smoothed controls.
 
     doap:name "Hypnomix Phaser" ;
     doap:license "GPL v2+" ;
-    doap:maintainer <http://hypnomix.audio/> ;
+    doap:maintainer <https://hypnomix.bradfieldenterprises.org/> ;
 
     lv2:microVersion 0 ;
     lv2:minorVersion 1 .

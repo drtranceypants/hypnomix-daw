@@ -103,6 +103,16 @@ typedef struct {
 	float enable_s;
 	bool primed;
 
+	/* Mode change: crossfade prev_mode -> cur_mode (mode_x 0 -> 1); both modes always run, so either is warm.
+	 * Stages change: duck the phaser's wet to 0, switch with cleared states, then bring it back. No clicks. */
+	int cur_mode;
+	int prev_mode;
+	float mode_x;
+	int cur_stages;
+	float duck;
+	float fade_inc;
+	uint32_t coef_ctr;
+
 	/* LFO phase [0, 1) */
 	double lfo_phase;
 
@@ -113,6 +123,8 @@ typedef struct {
 	float ap_yr[MAX_STAGES];
 	float ap_fb_l;
 	float ap_fb_r;
+	float ap_al[MAX_STAGES];
+	float ap_ar[MAX_STAGES];
 
 	/* Flanger delay lines */
 	float buf_l[FLANGE_BUF];
@@ -139,6 +151,13 @@ smooth_step(float cur, float target, float a)
 		return target;
 	}
 	return next;
+}
+
+/* S-curve for crossfades: no kink at either end */
+static inline float
+ease(float x)
+{
+	return x * x * (3.0f - 2.0f * x);
 }
 
 static inline float
@@ -247,6 +266,8 @@ instantiate(const LV2_Descriptor* descriptor,
 	self->srate = rate > 0.0 ? rate : 48000.0;
 	self->bpm = 120.0f;
 	self->smooth_a = (float)(1.0 - exp(-1.0 / (0.010 * self->srate)));
+	/* 10 ms Mode crossfade, 5 ms each way for the Stages duck */
+	self->fade_inc = (float)(1.0 / (0.005 * self->srate));
 
 	return (LV2_Handle)self;
 }
@@ -295,7 +316,19 @@ activate(LV2_Handle instance)
 	self->fl_fb_r = 0.0f;
 
 	self->lfo_phase = 0.0;
+	self->coef_ctr = 0;
 	self->primed = false;
+}
+
+static void
+clear_allpass(HxPhaser* self)
+{
+	memset(self->ap_xl, 0, sizeof(self->ap_xl));
+	memset(self->ap_yl, 0, sizeof(self->ap_yl));
+	memset(self->ap_xr, 0, sizeof(self->ap_xr));
+	memset(self->ap_yr, 0, sizeof(self->ap_yr));
+	self->ap_fb_l = 0.0f;
+	self->ap_fb_r = 0.0f;
 }
 
 static void
@@ -342,6 +375,12 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->stereo_s   = stereo_t;
 		self->mix_s      = mix_t;
 		self->enable_s   = enable_t;
+		self->cur_mode   = mode;
+		self->prev_mode  = mode;
+		self->mode_x     = 1.0f;
+		self->cur_stages = stages;
+		self->duck       = 1.0f;
+		self->coef_ctr   = 0;
 		self->primed     = true;
 	}
 
@@ -361,8 +400,8 @@ run(LV2_Handle instance, uint32_t n_samples)
 	float* out_l = self->out_l;
 	float* out_r = self->out_r;
 
-	float ap_al[MAX_STAGES];
-	float ap_ar[MAX_STAGES];
+	float* ap_al = self->ap_al;
+	float* ap_ar = self->ap_ar;
 
 	for (uint32_t n = 0; n < n_samples; ++n) {
 		self->center_s   = smooth_step(self->center_s, center_t, a);
@@ -374,6 +413,26 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->mix_s      = smooth_step(self->mix_s, mix_t, a);
 		self->enable_s   = smooth_step(self->enable_s, enable_t, a);
 
+		if (self->mode_x >= 1.0f && mode != self->cur_mode) {
+			self->prev_mode = self->cur_mode;
+			self->cur_mode  = mode;
+			self->mode_x    = 0.0f;
+		}
+		const bool fading = self->mode_x < 1.0f;
+		if (stages != self->cur_stages) {
+			const bool phaser_heard = self->cur_mode == 0 || (fading && self->prev_mode == 0);
+			self->duck = phaser_heard ? self->duck - self->fade_inc : 0.0f;
+			if (self->duck <= 0.0f) {
+				self->duck = 0.0f;
+				self->cur_stages = stages;
+				clear_allpass(self);
+				self->coef_ctr = 0;
+			}
+		} else if (self->duck < 1.0f) {
+			self->duck = fminf(1.0f, self->duck + self->fade_inc);
+		}
+		const int nst = self->cur_stages;
+
 		const float dry_l = in_l[n];
 		const float dry_r = in_r[n];
 
@@ -384,20 +443,20 @@ run(LV2_Handle instance, uint32_t n_samples)
 		float wet_l = 0.0f;
 		float wet_r = 0.0f;
 
-		if (mode == 0) {
+		{
 			/* Phaser: N first-order all-pass stages (update coeffs every 16 samples) */
-			if ((n & 15u) == 0u) {
+			if (self->coef_ctr == 0u) {
 				float base_l = self->center_s * powf(2.0f, self->amount_s * 2.0f * lfo_l);
 				float base_r = self->center_s * powf(2.0f, self->amount_s * 2.0f * lfo_r);
 				float start_mult = 1.0f;
 				float step_mult = 1.0f;
-				if (self->spread_s > 0.0f && stages > 1) {
+				if (self->spread_s > 0.0f && nst > 1) {
 					start_mult = powf(2.0f, -2.0f * self->spread_s);
-					step_mult  = powf(2.0f, (4.0f * self->spread_s) / (float)(stages - 1));
+					step_mult  = powf(2.0f, (4.0f * self->spread_s) / (float)(nst - 1));
 				}
 				float fl = base_l * start_mult;
 				float fr = base_r * start_mult;
-				for (int k = 0; k < stages; ++k) {
+				for (int k = 0; k < nst; ++k) {
 					float fcl = clampf(fl, 10.0f, max_fc);
 					float gl = tanf(pi_over_sr * fcl);
 					ap_al[k] = (1.0f - gl) / (1.0f + gl);
@@ -410,11 +469,12 @@ run(LV2_Handle instance, uint32_t n_samples)
 					fr *= step_mult;
 				}
 			}
+			self->coef_ctr = (self->coef_ctr + 1u) & 15u;
 
 			float xl = soft_limit_fb(dry_l + self->fb_s * self->ap_fb_l);
 			float xr = soft_limit_fb(dry_r + self->fb_s * self->ap_fb_r);
 
-			for (int k = 0; k < stages; ++k) {
+			for (int k = 0; k < nst; ++k) {
 				float al = ap_al[k];
 				float yl = -al * xl + self->ap_xl[k] + al * self->ap_yl[k];
 				self->ap_xl[k] = flush_denorm(xl);
@@ -428,11 +488,14 @@ run(LV2_Handle instance, uint32_t n_samples)
 				xr = yr;
 			}
 
-			self->ap_fb_l = xl;
-			self->ap_fb_r = xr;
-			wet_l = xl;
-			wet_r = xr;
-		} else {
+			self->ap_fb_l = flush_denorm(xl);
+			self->ap_fb_r = flush_denorm(xr);
+		}
+		const float dk = ease(self->duck);
+		const float ph_l = self->ap_fb_l * dk;
+		const float ph_r = self->ap_fb_r * dk;
+
+		{
 			/* Flanger: modulated short delay 0.1 - 10 ms with feedback */
 			const uint32_t wp = self->write_pos;
 			self->buf_l[wp] = flush_denorm(soft_limit_fb(dry_l + self->fb_s * self->fl_fb_l));
@@ -443,12 +506,20 @@ run(LV2_Handle instance, uint32_t n_samples)
 			float dl = clampf(base_ms + depth_ms * lfo_l, 0.05f, 15.0f) * sr_ms;
 			float dr = clampf(base_ms + depth_ms * lfo_r, 0.05f, 15.0f) * sr_ms;
 
-			wet_l = delay_read_cubic(self->buf_l, wp, dl);
-			wet_r = delay_read_cubic(self->buf_r, wp, dr);
-
-			self->fl_fb_l = wet_l;
-			self->fl_fb_r = wet_r;
+			self->fl_fb_l = delay_read_cubic(self->buf_l, wp, dl);
+			self->fl_fb_r = delay_read_cubic(self->buf_r, wp, dr);
 			self->write_pos = (wp + 1) & FLANGE_MASK;
+		}
+
+		wet_l = self->cur_mode == 0 ? ph_l : self->fl_fb_l;
+		wet_r = self->cur_mode == 0 ? ph_r : self->fl_fb_r;
+		if (fading) {
+			const float old_l = self->prev_mode == 0 ? ph_l : self->fl_fb_l;
+			const float old_r = self->prev_mode == 0 ? ph_r : self->fl_fb_r;
+			const float x = ease(self->mode_x);
+			wet_l = old_l + x * (wet_l - old_l);
+			wet_r = old_r + x * (wet_r - old_r);
+			self->mode_x = fminf(1.0f, self->mode_x + 0.5f * self->fade_inc);
 		}
 
 		self->lfo_phase += phase_inc;

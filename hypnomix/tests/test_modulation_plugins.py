@@ -244,11 +244,12 @@ def test_flanger_comb_spacing():
 
 
 def test_tempo_sync_120bpm():
-    # At 120 BPM: 1/4 note (div=4) -> 2.0 Hz (period 0.5 s); 1/8 note (div=8) -> 4.0 Hz (period 0.25 s)
+    # At 120 BPM: 1/4 note (div=4) -> 2.0 Hz (period 0.5 s); 1/8 note (div=8) -> 4.0 Hz (period 0.25 s).
+    # 90 BPM 1/4 -> 1.5 Hz proves the time:Position atom is read (the plug-ins start at 120 BPM).
     for name in ("hx-chorus", "hx-phaser"):
-        for div_val, expected_hz in ((4, 2.0), (8, 4.0)):
+        for bpm, div_val, expected_hz in ((120.0, 4, 2.0), (120.0, 8, 4.0), (90.0, 4, 1.5)):
             p = SyncPlugin(name, SR)
-            p.set_bpm(120.0)
+            p.set_bpm(bpm)
             p.set("sync", 1.0)
             p.set("div", float(div_val))
             p.set("amount", 100.0)
@@ -282,8 +283,8 @@ def test_tempo_sync_120bpm():
             # Restrict to LFO band (0.5 - 20 Hz)
             band = (efreqs >= 0.5) & (efreqs <= 20.0)
             dom_f = float(efreqs[band][int(np.argmax(spec[band]))])
-            ok = abs(dom_f - expected_hz) <= 0.6
-            assert ok, f"{name} sync div={div_val} at 120 BPM: dom_f={dom_f:.2f} Hz vs {expected_hz} Hz"
+            ok = abs(dom_f - expected_hz) <= 0.25
+            assert ok, f"{name} sync div={div_val} at {bpm} BPM: dom_f={dom_f:.2f} Hz vs {expected_hz} Hz"
             p.close()
     print("PASS test_tempo_sync_120bpm")
 
@@ -326,6 +327,53 @@ def test_max_feedback_stability():
     print("PASS test_max_feedback_stability")
 
 
+def test_no_click_on_mode_or_stages_change():
+    # A switch of Mode (both plug-ins) or Stages (phaser) mid-sine must not jump: the largest second difference
+    # around the change stays within 3x the steady-state one (before the fix: 150x to 800x).
+    def worst(name, sym, v0, v1):
+        p = lv2host.Plugin(name, SR)
+        p.set("rate", 0.5)
+        p.set(sym, v0)
+        t = np.arange(SR) / SR
+        s = (0.5 * np.sin(2 * np.pi * 220.0 * t)).astype(np.float32)
+        x = np.column_stack([s, s])
+
+        def ob(_i, st):
+            if st >= SR // 2:
+                p.set(sym, v1)
+        y = p.process(x, block=256, on_block=ob)
+        p.close()
+        d2 = np.abs(np.diff(y, 2, axis=0))
+        steady = max(d2[SR // 4 : SR // 2 - 512].max(), d2[SR // 2 + 4096 :].max())
+        return d2[SR // 2 - 4 : SR // 2 + 4096].max() / steady
+    cases = [("hx-chorus", "mode", a, b) for a in (0, 1, 2) for b in (0, 1, 2) if a != b]
+    cases += [("hx-phaser", "mode", 0, 1), ("hx-phaser", "mode", 1, 0),
+              ("hx-phaser", "stages", 2, 12), ("hx-phaser", "stages", 12, 2)]
+    for name, sym, a, b in cases:
+        r = worst(name, sym, a, b)
+        print(f"  {name} {sym} {a}->{b}: {r:.2f}x")
+        assert r < 3.0, f"{name} {sym} {a}->{b} clicks: {r:.1f}x the steady second difference"
+    print("PASS test_no_click_on_mode_or_stages_change")
+
+
+def test_no_denormal_tail():
+    # An impulse into max feedback, then silence: the tail decays to exact zero, never to subnormal floats.
+    tiny = np.finfo(np.float32).tiny
+    for name, modes in (("hx-chorus", (0, 1, 2)), ("hx-phaser", (0, 1))):
+        for mode in modes:
+            p = lv2host.Plugin(name, SR)
+            p.set("mode", mode)
+            p.set("feedback", 95.0)
+            p.set("mix", 100.0)
+            x = np.zeros((4 * SR, 2), np.float32)
+            x[0, :] = 1.0
+            y = p.process(x)
+            p.close()
+            sub = int(np.sum((y != 0) & (np.abs(y) < tiny)))
+            assert sub == 0, f"{name} mode={mode}: {sub} subnormal output samples"
+    print("PASS test_no_denormal_tail")
+
+
 def test_cpu_bound():
     rng = np.random.default_rng(7)
     x = rng.uniform(-0.5, 0.5, size=(SR, 2)).astype(np.float32)  # 1 second of 48 kHz stereo
@@ -353,5 +401,7 @@ if __name__ == "__main__":
     test_tempo_sync_120bpm()
     test_dry_wet_zero_and_bypass_bit_identical()
     test_max_feedback_stability()
+    test_no_click_on_mode_or_stages_change()
+    test_no_denormal_tail()
     test_cpu_bound()
     print("ALL MODULATION PLUGIN TESTS PASSED")

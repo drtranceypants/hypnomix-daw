@@ -97,6 +97,12 @@ typedef struct {
 	float enable_s;
 	bool primed;
 
+	/* Mode change: crossfade from prev_mode to cur_mode (mode_x 0 -> 1) so a switch never clicks */
+	int cur_mode;
+	int prev_mode;
+	float mode_x;
+	float mode_inc;
+
 	/* LFO phase [0, 1) */
 	double lfo_phase;
 
@@ -129,6 +135,13 @@ smooth_step(float cur, float target, float a)
 		return target;
 	}
 	return next;
+}
+
+/* S-curve for crossfades: no kink at either end */
+static inline float
+ease(float x)
+{
+	return x * x * (3.0f - 2.0f * x);
 }
 
 static inline float
@@ -181,6 +194,53 @@ delay_read_cubic(const float* buf, uint32_t wpos, float delay_samples)
 	float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
 
 	return ((c3 * t + c2) * t + c1) * t + c0;
+}
+
+/* The wet signal of one Mode's voices (Chorus 2, Ensemble 3, Vibrato 1 per side) */
+static inline void
+chorus_wet(const HxChorus* self, int mode, uint32_t wp, float base_ms, float depth_ms, double ph, float sr_ms,
+           float* wet_l, float* wet_r)
+{
+	const float* buf_l = self->buf_l;
+	const float* buf_r = self->buf_r;
+	if (mode == 0) {
+		/* Chorus: 2 modulated delay voices */
+		float m0 = sinf((float)ph);
+		float m1 = sinf((float)(ph + M_PI));
+		float d0_l = (base_ms + depth_ms * m0) * sr_ms;
+		float d1_l = (base_ms + depth_ms * m1) * sr_ms;
+		float d0_r = (base_ms - depth_ms * m0) * sr_ms;
+		float d1_r = (base_ms - depth_ms * m1) * sr_ms;
+		*wet_l = 0.5f * (delay_read_cubic(buf_l, wp, d0_l) +
+		                delay_read_cubic(buf_l, wp, d1_l));
+		*wet_r = 0.5f * (delay_read_cubic(buf_r, wp, d0_r) +
+		                delay_read_cubic(buf_r, wp, d1_r));
+	} else if (mode == 1) {
+		/* Ensemble: 3 modulated delay voices (120 deg apart) */
+		const double s120 = 2.0 * M_PI / 3.0;
+		float m0 = sinf((float)ph);
+		float m1 = sinf((float)(ph + s120));
+		float m2 = sinf((float)(ph + 2.0 * s120));
+		float d0_l = (base_ms + depth_ms * m0) * sr_ms;
+		float d1_l = (base_ms + depth_ms * m1) * sr_ms;
+		float d2_l = (base_ms + depth_ms * m2) * sr_ms;
+		float d0_r = (base_ms - depth_ms * m0) * sr_ms;
+		float d1_r = (base_ms - depth_ms * m1) * sr_ms;
+		float d2_r = (base_ms - depth_ms * m2) * sr_ms;
+		*wet_l = (1.0f / 3.0f) * (delay_read_cubic(buf_l, wp, d0_l) +
+		                         delay_read_cubic(buf_l, wp, d1_l) +
+		                         delay_read_cubic(buf_l, wp, d2_l));
+		*wet_r = (1.0f / 3.0f) * (delay_read_cubic(buf_r, wp, d0_r) +
+		                         delay_read_cubic(buf_r, wp, d1_r) +
+		                         delay_read_cubic(buf_r, wp, d2_r));
+	} else {
+		/* Vibrato: wet only, single modulated delay voice per side */
+		float m0 = sinf((float)ph);
+		float d_l = (base_ms + depth_ms * m0) * sr_ms;
+		float d_r = (base_ms - depth_ms * m0) * sr_ms;
+		*wet_l = delay_read_cubic(buf_l, wp, d_l);
+		*wet_r = delay_read_cubic(buf_r, wp, d_r);
+	}
 }
 
 static void
@@ -238,6 +298,8 @@ instantiate(const LV2_Descriptor* descriptor,
 	self->bpm = 120.0f;
 	/* 10 ms one-pole smoothing */
 	self->smooth_a = (float)(1.0 - exp(-1.0 / (0.010 * self->srate)));
+	/* 10 ms linear crossfade on a Mode change */
+	self->mode_inc = (float)(1.0 / (0.010 * self->srate));
 
 	return (LV2_Handle)self;
 }
@@ -318,6 +380,9 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->warmth_s   = warmth_t;
 		self->mix_s      = mix_t;
 		self->enable_s   = enable_t;
+		self->cur_mode   = mode;
+		self->prev_mode  = mode;
+		self->mode_x     = 1.0f;
 		self->primed     = true;
 	}
 
@@ -344,6 +409,12 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->mix_s      = smooth_step(self->mix_s, mix_t, a);
 		self->enable_s   = smooth_step(self->enable_s, enable_t, a);
 
+		if (self->mode_x >= 1.0f && mode != self->cur_mode) {
+			self->prev_mode = self->cur_mode;
+			self->cur_mode  = mode;
+			self->mode_x    = 0.0f;
+		}
+
 		const float dry_l = in_l[n];
 		const float dry_r = in_r[n];
 
@@ -360,43 +431,13 @@ run(LV2_Handle instance, uint32_t n_samples)
 		float wet_l = 0.0f;
 		float wet_r = 0.0f;
 
-		if (mode == 0) {
-			/* Chorus: 2 modulated delay voices */
-			float m0 = sinf((float)ph);
-			float m1 = sinf((float)(ph + M_PI));
-			float d0_l = (base_ms + depth_ms * m0) * sr_ms;
-			float d1_l = (base_ms + depth_ms * m1) * sr_ms;
-			float d0_r = (base_ms - depth_ms * m0) * sr_ms;
-			float d1_r = (base_ms - depth_ms * m1) * sr_ms;
-			wet_l = 0.5f * (delay_read_cubic(self->buf_l, wp, d0_l) +
-			                delay_read_cubic(self->buf_l, wp, d1_l));
-			wet_r = 0.5f * (delay_read_cubic(self->buf_r, wp, d0_r) +
-			                delay_read_cubic(self->buf_r, wp, d1_r));
-		} else if (mode == 1) {
-			/* Ensemble: 3 modulated delay voices (120 deg apart) */
-			const double s120 = 2.0 * M_PI / 3.0;
-			float m0 = sinf((float)ph);
-			float m1 = sinf((float)(ph + s120));
-			float m2 = sinf((float)(ph + 2.0 * s120));
-			float d0_l = (base_ms + depth_ms * m0) * sr_ms;
-			float d1_l = (base_ms + depth_ms * m1) * sr_ms;
-			float d2_l = (base_ms + depth_ms * m2) * sr_ms;
-			float d0_r = (base_ms - depth_ms * m0) * sr_ms;
-			float d1_r = (base_ms - depth_ms * m1) * sr_ms;
-			float d2_r = (base_ms - depth_ms * m2) * sr_ms;
-			wet_l = (1.0f / 3.0f) * (delay_read_cubic(self->buf_l, wp, d0_l) +
-			                         delay_read_cubic(self->buf_l, wp, d1_l) +
-			                         delay_read_cubic(self->buf_l, wp, d2_l));
-			wet_r = (1.0f / 3.0f) * (delay_read_cubic(self->buf_r, wp, d0_r) +
-			                         delay_read_cubic(self->buf_r, wp, d1_r) +
-			                         delay_read_cubic(self->buf_r, wp, d2_r));
-		} else {
-			/* Vibrato: wet only, single modulated delay voice per side */
-			float m0 = sinf((float)ph);
-			float d_l = (base_ms + depth_ms * m0) * sr_ms;
-			float d_r = (base_ms - depth_ms * m0) * sr_ms;
-			wet_l = delay_read_cubic(self->buf_l, wp, d_l);
-			wet_r = delay_read_cubic(self->buf_r, wp, d_r);
+		chorus_wet(self, self->cur_mode, wp, base_ms, depth_ms, ph, sr_ms, &wet_l, &wet_r);
+		if (self->mode_x < 1.0f) {
+			float old_l, old_r;
+			chorus_wet(self, self->prev_mode, wp, base_ms, depth_ms, ph, sr_ms, &old_l, &old_r);
+			const float x = ease(self->mode_x);
+			wet_l = old_l + x * (wet_l - old_l);
+			wet_r = old_r + x * (wet_r - old_r);
 		}
 
 		/* Warmth: one-pole low-pass on the wet signal */
@@ -430,20 +471,22 @@ run(LV2_Handle instance, uint32_t n_samples)
 		}
 
 		/* Mix & Enable: exact bit-identical dry when bypassed or mix == 0 (in non-vibrato modes) */
-		if (self->enable_s == 0.0f || (mode != 2 && self->mix_s == 0.0f)) {
+		const bool fading = self->mode_x < 1.0f;
+		const bool vib_on = self->cur_mode == 2 || (fading && self->prev_mode == 2);
+		if (self->enable_s == 0.0f || (!vib_on && self->mix_s == 0.0f)) {
 			out_l[n] = dry_l;
 			out_r[n] = dry_r;
 		} else {
-			float proc_l, proc_r;
-			if (mode == 2) {
-				/* Vibrato = wet only */
-				proc_l = wet_l;
-				proc_r = wet_r;
-			} else {
-				float wm = self->mix_s;
-				float dm = 1.0f - wm;
-				proc_l = dm * dry_l + wm * wet_l;
-				proc_r = dm * dry_r + wm * wet_r;
+			/* Vibrato = wet only; the other modes mix dry and wet */
+			const float wm  = self->mix_s;
+			const float w_new = (self->cur_mode == 2) ? 1.0f : wm;
+			const float w_old = (self->prev_mode == 2) ? 1.0f : wm;
+			const float wgt = fading ? w_old + ease(self->mode_x) * (w_new - w_old) : w_new;
+			float proc_l = wet_l;
+			float proc_r = wet_r;
+			if (wgt != 1.0f) {
+				proc_l = (1.0f - wgt) * dry_l + wgt * wet_l;
+				proc_r = (1.0f - wgt) * dry_r + wgt * wet_r;
 			}
 			if (self->enable_s == 1.0f) {
 				out_l[n] = proc_l;
@@ -452,6 +495,13 @@ run(LV2_Handle instance, uint32_t n_samples)
 				float en = self->enable_s;
 				out_l[n] = (1.0f - en) * dry_l + en * proc_l;
 				out_r[n] = (1.0f - en) * dry_r + en * proc_r;
+			}
+		}
+
+		if (fading) {
+			self->mode_x += self->mode_inc;
+			if (self->mode_x > 1.0f) {
+				self->mode_x = 1.0f;
 			}
 		}
 	}
