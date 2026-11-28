@@ -239,6 +239,9 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+  - Fixed: a MIDI region with Discrete control lists (e.g. the right half of a split or a front-trimmed region) now
+    starts with the CC, pitch bend and channel pressure values in force at `read_start` (`MidiRegion::render_range`,
+    `hypnomix/tests/mpe_region_start_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

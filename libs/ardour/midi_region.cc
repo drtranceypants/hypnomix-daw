@@ -40,6 +40,7 @@
 
 #include "ardour/file_source.h"
 #include "ardour/automation_control.h"
+#include "ardour/midi_channel_filter.h"
 #include "ardour/midi_cursor.h"
 #include "ardour/midi_model.h"
 #include "ardour/midi_region.h"
@@ -307,6 +308,126 @@ MidiRegion::render (Evoral::EventSink<samplepos_t>& dst,
 	return render_range (dst, chan_n, mode, this->start(), _length, filter);
 }
 
+/* HypnoMix MPE: emit the controller values in force at read_start for
+ * Discrete CC, pitch bend, and channel pressure lists that have a point
+ * strictly before read_start and no point at read_start.  Linear lists
+ * already emit an interpolated value at read_start via Sequence's
+ * iterator; Discrete lists only start at the first point >= read_start,
+ * leaving a split or front-trimmed region unbent / at default pressure
+ * and slide until the next point.
+ *
+ * Program change, poly pressure, and patch changes are intentionally
+ * left alone (program/patch changes are discrete state transitions that
+ * should not re-fire on a split, and poly pressure addresses a specific
+ * sounding note).
+ */
+static void
+emit_discrete_region_start_controls (Evoral::EventSink<samplepos_t>&    dst,
+                                     std::shared_ptr<MidiSource> const& src,
+                                     timepos_t const&                   source_pos,
+                                     timepos_t const&                   read_start,
+                                     MidiChannelFilter*                 filter,
+                                     std::set<Evoral::Parameter> const& filtered_parameters)
+{
+	std::shared_ptr<const MidiModel> m = src->model ();
+	if (!m) {
+		return;
+	}
+
+	const Temporal::Beats start_beats = read_start.beats ();
+	const timepos_t start_pos (start_beats);
+	const samplepos_t start_sample = timepos_t (source_pos.beats () + start_beats).samples ();
+
+	Evoral::Sequence<Temporal::Beats>::ReadLock mlock (m->read_lock ());
+	const Evoral::TypeMap& type_map = m->type_map ();
+
+	for (Evoral::ControlSet::Controls::const_iterator ci = m->controls ().begin ();
+	     ci != m->controls ().end (); ++ci) {
+		const Evoral::Parameter& param = ci->first;
+		if (filtered_parameters.find (param) != filtered_parameters.end ()) {
+			continue;
+		}
+
+		const uint8_t midi_type = type_map.parameter_midi_type (param);
+		if (midi_type != MIDI_CMD_CONTROL &&
+		    midi_type != MIDI_CMD_BENDER &&
+		    midi_type != MIDI_CMD_CHANNEL_PRESSURE) {
+			continue;
+		}
+
+		std::shared_ptr<const Evoral::ControlList> list = ci->second->list ();
+		if (!list || list->interpolation () != Evoral::ControlList::Discrete) {
+			continue;
+		}
+
+		double val = 0.0;
+		{
+			PBD::RWLock::ReaderLock ll (list->lock ());
+			if (list->empty () || list->front ()->when >= start_pos) {
+				continue;
+			}
+			timepos_t earliest_x (Temporal::BeatTime);
+			double earliest_y = 0.0;
+			if (list->rt_safe_earliest_event_discrete_unlocked (start_pos, earliest_x, earliest_y, true) &&
+			    earliest_x == start_pos) {
+				continue;
+			}
+			val = list->unlocked_eval (start_pos);
+		}
+
+		const Evoral::ParameterDescriptor& desc = type_map.descriptor (param);
+		if (val < desc.lower || val > desc.upper) {
+			continue;
+		}
+
+		const uint8_t ch = param.channel ();
+		if (ch >= 16) {
+			continue;
+		}
+
+		uint8_t buf[3];
+		uint32_t size = 0;
+		switch (midi_type) {
+		case MIDI_CMD_CONTROL:
+			if (param.id () > INT8_MAX || val > INT8_MAX) {
+				continue;
+			}
+			buf[0] = MIDI_CMD_CONTROL + ch;
+			buf[1] = (uint8_t) param.id ();
+			buf[2] = (uint8_t) val;
+			size = 3;
+			break;
+		case MIDI_CMD_BENDER:
+			if (val >= (1 << 14)) {
+				continue;
+			}
+			buf[0] = MIDI_CMD_BENDER + ch;
+			buf[1] = uint16_t (val) & 0x7F;
+			buf[2] = (uint16_t (val) >> 7) & 0x7F;
+			size = 3;
+			break;
+		case MIDI_CMD_CHANNEL_PRESSURE:
+			if (val > INT8_MAX) {
+				continue;
+			}
+			buf[0] = MIDI_CMD_CHANNEL_PRESSURE + ch;
+			buf[1] = (uint8_t) val;
+			size = 2;
+			break;
+		default:
+			continue;
+		}
+
+		if (filter) {
+			if (!filter->filter (buf, size)) {
+				dst.write (start_sample, Evoral::MIDI_EVENT, size, buf);
+			}
+		} else {
+			dst.write (start_sample, Evoral::MIDI_EVENT, size, buf);
+		}
+	}
+}
+
 int
 MidiRegion::render_range (Evoral::EventSink<samplepos_t>& dst,
                           uint32_t                        chan_n,
@@ -346,6 +467,8 @@ MidiRegion::render_range (Evoral::EventSink<samplepos_t>& dst,
 	/* This call reads events from a source and writes them to `dst' timed in session samples */
 
 	Source::ReaderLock lm (src->mutex());
+
+	emit_discrete_region_start_controls (dst, src, source_position (), read_start, filter, _filtered_parameters);
 
 	src->midi_read (
 		lm, // source lock
