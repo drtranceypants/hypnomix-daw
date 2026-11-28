@@ -131,6 +131,8 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   pre-delay, stereo width, lossless Freeze, Dry/Wet, Enable, zero latency. Tested offline by
   `hypnomix/tests/test_reverb_plugin.py` (`run_all.sh` entry `reverb_plugin`).
 
+- **Region source paths over MCP** (built): `region_get_info` and `track_get_regions` now include `sourceFiles`, `sourceStartSamples`, `sourceLengthSamples`, `sourceChannels`, and `sourceFileLengthSamples` (session-rate samples) for audio regions so the sampler can load the exact section. Test: `hypnomix/tests/region_source_test.py`.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

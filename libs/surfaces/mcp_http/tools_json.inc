@@ -981,7 +981,7 @@ R"mcp(
     {
       "name": "track_get_regions",
       "title": "Get Track Regions",
-      "description": "List regions in one track playlist. includeHidden=true includes hidden regions.",
+      "description": "List regions in one track playlist. includeHidden=true includes hidden regions. Audio regions include sourceFiles, sourceStartSamples, sourceLengthSamples, sourceChannels, and sourceFileLengthSamples (session-rate samples).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1008,7 +1008,31 @@ R"mcp(
             "type": "string"
           },
           "regions": {
-            "type": "array"
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sourceFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "sourceStartSamples": {
+                  "type": "integer"
+                },
+                "sourceLengthSamples": {
+                  "type": "integer"
+                },
+                "sourceChannels": {
+                  "type": "integer"
+                },
+                "sourceFileLengthSamples": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": true
+            }
           }
         },
         "additionalProperties": true
@@ -1017,7 +1041,7 @@ R"mcp(
     {
       "name": "region_get_info",
       "title": "Get Region Info",
-      "description": "Get one region info. If regionId is omitted, resolves to selected track's top region at playhead. includeAnalysis=true adds audio peak/RMS analysis.",
+      "description": "Get one region info. If regionId is omitted, resolves to selected track's top region at playhead. includeAnalysis=true adds audio peak/RMS analysis. Audio regions include sourceFiles, sourceStartSamples, sourceLengthSamples, sourceChannels, and sourceFileLengthSamples (session-rate samples).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1057,6 +1081,24 @@ R"mcp(
               "object",
               "null"
             ]
+          },
+          "sourceFiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceStartSamples": {
+            "type": "integer"
+          },
+          "sourceLengthSamples": {
+            "type": "integer"
+          },
+          "sourceChannels": {
+            "type": "integer"
+          },
+          "sourceFileLengthSamples": {
+            "type": "integer"
           }
         },
         "additionalProperties": true
