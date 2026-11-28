@@ -242,3 +242,5 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- Loop recording & record mode over MCP (`r22-eng-loop-record-takes`): `transport_get_record_mode`,
+  `transport_set_record_mode`, and `recordMode` in `transport_get_state` (`hypnomix/tests/loop_record_test.py`).

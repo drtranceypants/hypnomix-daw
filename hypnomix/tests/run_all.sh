@@ -62,6 +62,8 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
+# Loop recording into take lanes (r22-eng-loop-record-takes): record mode tools, persistence, loop takes
+run loop_record "$PY" hypnomix/tests/loop_record_test.py --engine hypnomix/engine/engine-dev --port 5142 --scratch "$SCR/loop-record"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

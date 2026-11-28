@@ -7567,6 +7567,24 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "transport_get_record_mode",
+      "description": "Return the session's recording mode (layered, non_layered, or sound_on_sound).",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "transport_set_record_mode",
+      "description": "Set the session's recording mode: layered (one take per loop pass), non_layered, or sound_on_sound.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["layered", "non_layered", "sound_on_sound"] }
+        },
+        "required": ["mode"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     }
   ]
 }

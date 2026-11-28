@@ -479,6 +479,21 @@ transport_state_string (ARDOUR::Session& session)
 	return "stopped";
 }
 
+static const char*
+record_mode_string (ARDOUR::RecordMode mode)
+{
+	switch (mode) {
+		case ARDOUR::RecLayered:
+			return "layered";
+		case ARDOUR::RecNonLayered:
+			return "non_layered";
+		case ARDOUR::RecSoundOnSound:
+			return "sound_on_sound";
+		default:
+			return "layered";
+	}
+}
+
 static std::string
 transport_state_json (ARDOUR::Session& session)
 {
@@ -486,6 +501,7 @@ transport_state_json (ARDOUR::Session& session)
 	ss << "{\"rolling\":" << (session.transport_rolling () ? "true" : "false")
 	   << ",\"speed\":" << session.transport_speed ()
 	   << ",\"sample\":" << session.transport_sample ()
+	   << ",\"recordMode\":\"" << record_mode_string (session.config.get_record_mode ()) << "\""
 	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
 	return ss.str ();
 }
@@ -11359,6 +11375,42 @@ handle_transport_loop_toggle_tool (ARDOUR::Session& session, const pt::ptree& ro
 }
 
 static std::string
+handle_transport_get_record_mode_tool (ARDOUR::Session& session, const std::string& id)
+{
+	std::string mode = record_mode_string (session.config.get_record_mode ());
+	std::ostringstream st;
+	st << "{\"recordMode\":\"" << mode << "\",\"transport\":" << transport_state_json (session) << "}";
+	return jsonrpc_result (
+	    id,
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Record mode is ") + mode + "\"}],\"structuredContent\":" + st.str () + "}");
+}
+
+static std::string
+handle_transport_set_record_mode_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	std::string mode_s = args_opt ? args_opt->get<std::string> ("mode", "") : "";
+	ARDOUR::RecordMode mode = ARDOUR::RecLayered;
+	if (mode_s == "layered") {
+		mode = ARDOUR::RecLayered;
+	} else if (mode_s == "non_layered") {
+		mode = ARDOUR::RecNonLayered;
+	} else if (mode_s == "sound_on_sound") {
+		mode = ARDOUR::RecSoundOnSound;
+	} else {
+		return jsonrpc_error (id, -32602, "mode must be one of: layered, non_layered, sound_on_sound.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, mode, mode_s, id] () -> std::string {
+		sess->config.set_record_mode (mode);
+		sess->set_dirty ();
+		std::ostringstream st;
+		st << "{\"recordMode\":\"" << mode_s << "\",\"transport\":" << transport_state_json (*sess) << "}";
+		return hx_result (id, "Record mode set to " + mode_s, st.str ());
+	});
+}
+
+static std::string
 handle_transport_set_record_enable_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
 	const bool                requested_enabled = root.get<bool> ("params.arguments.enabled");
@@ -11482,6 +11534,14 @@ dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_
 	}
 	if (tool_name == "transport/set_record_enable") {
 		response = handle_transport_set_record_enable_tool (session, root, id);
+		return true;
+	}
+	if (tool_name == "transport/get_record_mode") {
+		response = handle_transport_get_record_mode_tool (session, id);
+		return true;
+	}
+	if (tool_name == "transport/set_record_mode") {
+		response = handle_transport_set_record_mode_tool (session, loop, root, id);
 		return true;
 	}
 	if (tool_name == "transport/set_speed") {
