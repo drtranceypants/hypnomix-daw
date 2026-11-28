@@ -9921,7 +9921,7 @@ hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt:
 	samplepos_t start_sample = 0;
 	samplepos_t end_sample   = 0;
 	if (!hx_parse_consolidate_pos (args, "start", start_sample) || !hx_parse_consolidate_pos (args, "end", end_sample)) {
-		return jsonrpc_error (id, -32602, "start and end (in samples, or start_bar/end_bar, or start_bbt/end_bbt) are required for region_consolidate.");
+		return jsonrpc_error (id, -32602, "start and end are required, in samples or as bars from bar 1 (start_bar/end_bar or start_bbt/end_bbt).");
 	}
 	if (start_sample < 0 || end_sample <= start_sample) {
 		return jsonrpc_error (id, -32602, "end must be greater than start and start must be non-negative.");
@@ -9980,7 +9980,36 @@ hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt:
 			pl->freeze ();
 			std::list<ARDOUR::TimelineRange> ranges;
 			ranges.push_back (ARDOUR::TimelineRange (Temporal::timepos_t (start_sample), Temporal::timepos_t (end_sample), 0));
+			/* The pieces the cut leaves outside the range (new regions, or touched ones trimmed in place)
+			 * were continuous audio: no fade at the cut edge. Untouched neighbours keep theirs. */
+			std::shared_ptr<ARDOUR::RegionList> const before_list = pl->region_list ();
+			std::map<std::shared_ptr<ARDOUR::Region>, std::pair<samplepos_t, samplepos_t> > before_cut;
+			for (auto const& r : *before_list) {
+				before_cut[r] = std::make_pair (r->position_sample (), r->position_sample () + r->length_samples ());
+			}
 			pl->cut (ranges);
+			std::shared_ptr<ARDOUR::RegionList> const after_list = pl->region_list ();
+			for (auto const& r : *after_list) {
+				auto ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+				if (!ar) {
+					continue;
+				}
+				auto const       was     = before_cut.find (r);
+				const bool       is_new  = (was == before_cut.end ());
+				samplepos_t const pos    = ar->position_sample ();
+				samplepos_t const r_end  = pos + ar->length_samples ();
+				/* Playlist::cut trims the piece before the range one sample short (Region::modify_end_unchecked):
+				 * give that sample back. */
+				if ((r_end == start_sample || r_end + 1 == start_sample) && (is_new || was->second.second > start_sample)) {
+					if (r_end != start_sample) {
+						ar->set_length (Temporal::timecnt_t (start_sample - pos));
+					}
+					ar->set_fade_out_active (false);
+				}
+				if (pos == end_sample && (is_new || was->second.first < end_sample)) {
+					ar->set_fade_in_active (false);
+				}
+			}
 			PBD::PropertyList plist;
 			plist.add (ARDOUR::Properties::whole_file, false);
 			if (!is_midi) {
@@ -9997,22 +10026,26 @@ hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt:
 					if (auto dst_model = mr->model (); dst_model && dst_model->notes ().empty ()) {
 						const Temporal::Beats range_start_b = Temporal::TempoMap::use ()->quarters_at (Temporal::timepos_t (start_sample));
 						const Temporal::Beats range_end_b   = Temporal::TempoMap::use ()->quarters_at (Temporal::timepos_t (end_sample));
-						const Temporal::Beats range_len_b   = range_end_b - range_start_b;
 						ARDOUR::MidiModel::NoteDiffCommand* cmd = dst_model->new_note_diff_command ("consolidate notes");
 						for (auto const& r : *in_range) {
 							auto smr = std::dynamic_pointer_cast<ARDOUR::MidiRegion> (r);
-							if (!smr || !smr->model ()) {
+							if (!smr || !smr->model () || smr->muted ()) {
 								continue;
 							}
 							const Temporal::Beats r_pos_b = Temporal::TempoMap::use ()->quarters_at (smr->position ());
+							const Temporal::Beats r_end_b = Temporal::TempoMap::use ()->quarters_at (smr->end_position ());
 							const Temporal::Beats r_off_b = smr->start ().beats ();
+							const Temporal::Beats lim_b   = std::min (range_end_b, r_end_b);
 							for (auto const& n : smr->model ()->notes ()) {
+								if (n->time () < r_off_b) {
+									continue; /* trimmed off the region's start: not heard */
+								}
 								const Temporal::Beats abs_t = r_pos_b + (n->time () - r_off_b);
-								if (abs_t >= range_start_b && abs_t < range_end_b) {
+								if (abs_t >= range_start_b && abs_t < lim_b) {
 									const Temporal::Beats rel_t = abs_t - range_start_b;
 									Temporal::Beats       len   = n->length ();
-									if (rel_t + len > range_len_b) {
-										len = range_len_b - rel_t;
+									if (abs_t + len > lim_b) {
+										len = lim_b - abs_t;
 									}
 									if (len > Temporal::Beats ()) {
 										cmd->add (std::make_shared<Evoral::Note<Temporal::Beats> > (n->channel (), rel_t, len, n->note (), n->velocity ()));

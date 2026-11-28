@@ -8,8 +8,9 @@ Checks:
   original track_bounce to -90 dB; partial-overlap audio outside [start, end] preserved;
   undo restores the 3 regions and their playback.
 - Audio combine + region_unconsolidate round-trip, each step one undo.
-- MIDI consolidation: merges notes across regions at exact times (checked with midi_note_list)
-  and undo restores.
+- Refuses while the track is recording.
+- MIDI consolidation: merges notes across regions at exact times (checked with midi_note_list),
+  clips a note at its region's end, leaves out a note trimmed off a region's start; undo restores.
 """
 import argparse, json, math, os, shutil, subprocess, sys, tempfile, time, urllib.request
 import numpy as np
@@ -188,8 +189,12 @@ def main():
             # Partial overlap [0.5s, 3.5s] preserves audio outside the range
             mcp.call("region_consolidate", {"track_id": tid, "start": int(0.5 * sr), "end": int(3.5 * sr), "mode": "render"})
             part_regs = track_regions(mcp, tid)
-            check("partial_overlap_preserved", len(part_regs) == 3, f"count={len(part_regs)}")
+            part_b = bounce(mcp, tid, os.path.join(scratch, "part.wav"), sr, 4.5)
+            p_db = diff_db(orig_b, part_b)
+            check("partial_overlap_preserved", len(part_regs) == 3 and p_db < -90.0, f"count={len(part_regs)} diff={p_db:.1f} dB")
             mcp.call("session_undo")
+            pu_db = diff_db(orig_b, bounce(mcp, tid, os.path.join(scratch, "part_undo.wav"), sr, 4.5))
+            check("partial_overlap_undo_restores", len(track_regions(mcp, tid)) == 3 and pu_db < -90.0, f"diff={pu_db:.1f} dB")
 
             # 4. Combine + unconsolidate round-trip, each one undo
             comb = mcp.call("region_consolidate", {"track_id": tid, "start": 0, "end": 4 * sr, "mode": "combine"})
@@ -206,6 +211,18 @@ def main():
             mcp.call("session_undo")
             check("undo_combine_restores_originals", len(track_regions(mcp, tid)) == 3, f"count={len(track_regions(mcp, tid))}")
 
+            # Refused while the track records (after the audio checks: recording adds a region)
+            mcp.call("track_set_rec_enable", {"id": tid, "value": True})
+            mcp.call("transport_set_record_enable", {"enabled": True})
+            mcp.call("transport_play", {})
+            time.sleep(1.0)
+            e = err_msg(mcp.call_raw("region_consolidate", {"track_id": tid, "start": 0, "end": 4 * sr}))
+            check("refuse_while_recording", "recording" in e.lower(), e)
+            mcp.call("transport_stop", {})
+            time.sleep(1.0)
+            mcp.call("transport_set_record_enable", {"enabled": False})
+            mcp.call("track_set_rec_enable", {"id": tid, "value": False})
+
         # 5. MIDI consolidation: merges notes at exact times, refuses unconsolidate, undo restores
         mcp.call("tracks_add", {"type": "midi", "name": "Synth", "count": 1})
         tl2 = mcp.call("tracks_list", {"includeHidden": True})
@@ -219,6 +236,8 @@ def main():
             r2_id = str(m_init[1].get("regionId") or m_init[1].get("id"))
             mcp.call("midi_note_add_region_beat", {"regionId": r1_id, "note": 60, "regionBeat": 0.0, "lengthBeats": 1.0, "velocity": 100})
             mcp.call("midi_note_add_region_beat", {"regionId": r2_id, "note": 64, "regionBeat": 1.0, "lengthBeats": 1.0, "velocity": 90})
+            # Plays past the region's end: heard only up to the end (beat 8)
+            mcp.call("midi_note_add_region_beat", {"regionId": r2_id, "note": 67, "regionBeat": 3.5, "lengthBeats": 1.0, "velocity": 80})
 
             e = err_msg(mcp.call_raw("region_unconsolidate", {"region_id": r1_id}))
             check("refuse_midi_unconsolidate", "midi" in e.lower(), e)
@@ -227,11 +246,21 @@ def main():
             mc_id = str(mcons.get("regionId") or "")
             mregs = track_regions(mcp, mtid)
             notes = mcp.call("midi_note_list", {"regionId": mc_id}).get("notes", [])
-            pitches = sorted(n.get("note", n.get("pitch")) for n in notes)
-            check("midi_consolidate_merges_notes", len(mregs) == 1 and pitches == [60, 64], f"regs={len(mregs)} pitches={pitches}")
+            got = sorted((n.get("note"), float(n.get("startRegionBeats")), float(n.get("lengthBeats"))) for n in notes)
+            want = [(60, 0.0, 1.0), (64, 5.0, 1.0), (67, 7.5, 0.5)]
+            check("midi_consolidate_merges_notes_exact_times", len(mregs) == 1 and got == want, f"regs={len(mregs)} notes={got}")
 
             mcp.call("session_undo")
             check("midi_consolidate_undo_restores", len(track_regions(mcp, mtid)) == 2, f"regs={len(track_regions(mcp, mtid))}")
+
+            # A note trimmed off a region's start is not heard, so it is not merged
+            mcp.call("midi_note_add_region_beat", {"regionId": r1_id, "note": 52, "regionBeat": 2.0, "lengthBeats": 0.5, "velocity": 70})
+            mcp.call("region_resize_bbt", {"regionId": r1_id, "startBar": 1, "startBeat": 2, "endBar": 2, "endBeat": 1})
+            mcons = mcp.call("region_consolidate", {"track_id": mtid, "start_bar": 1, "end_bar": 3})
+            notes = mcp.call("midi_note_list", {"regionId": str(mcons.get("regionId"))}).get("notes", [])
+            got = sorted((n.get("note"), float(n.get("startRegionBeats"))) for n in notes)
+            want = [(52, 2.0), (64, 5.0), (67, 7.5)]
+            check("midi_consolidate_skips_trimmed_notes", got == want, f"notes={got}")
 
     finally:
         if proc and proc.poll() is None:
