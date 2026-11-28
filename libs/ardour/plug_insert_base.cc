@@ -316,6 +316,14 @@ PlugInsertBase::PluginControl::actually_set_value (double user_val, PBD::Control
 }
 
 void
+PlugInsertBase::PluginControl::set_parameter_rt (double user_val)
+{
+	for (uint32_t i = 0; i < _pib->get_count (); ++i) {
+		_pib->plugin (i)->set_parameter (parameter ().id (), user_val, 0);
+	}
+}
+
+void
 PlugInsertBase::PluginControl::catch_up_with_external_value (double user_val)
 {
 	AutomationControl::actually_set_value (user_val, Controllable::NoGroup);

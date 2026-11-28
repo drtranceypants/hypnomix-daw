@@ -312,6 +312,7 @@ the same updater and the same virus-scanned release process. The full download c
   - `plugin/set_enabled` now calls `PluginInsert::enable(bool)` (driving `_bypass_port` when present) and reads back `enabled()`.
   - `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return an error (-32010) when the control is following automation (`Play`, or `Touch`/`Latch` while rolling and not touched).
   - `track/get_info`, `track/get_fader`, and send/plugin JSON now report `{automation, has_events}` per control.
+- Track macro controls (LIVE_GAPS #18): `MacroBankProcessor`, `MacroControl`, and `MacroBankCommand` in `libs/ardour/ardour/macro_bank.h` and `libs/ardour/macro_bank.cc` provide 8 normalized (`0..1`) macro knobs per track with `linear`/`log`/`exp` curves, inverted ranges, `MacroAutomation` (`macro:<n>`) playback, automatic pruning on plug-in removal, and one-step undo/redo via MCP `macro_list`, `macro_set`, `macro_map`, and `macro_unmap` (`hypnomix/tests/macros_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

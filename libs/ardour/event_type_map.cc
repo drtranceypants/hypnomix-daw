@@ -197,6 +197,9 @@ EventTypeMap::from_symbol(const string& str) const
 	} else if (str.length() > 10 && str.substr(0, 10) == "parameter-") {
 		p_type = PluginAutomation;
 		p_id = atoi(str.c_str()+10);
+	} else if (str.length() > 6 && str.substr(0, 6) == "macro-") {
+		p_type = MacroAutomation;
+		p_id = atoi(str.c_str()+6);
 	} else if (str.length() > 9 && str.substr(0, 9) == "property-") {
 		p_type = PluginPropertyAutomation;
 		const char* name = str.c_str() + 9;
@@ -322,6 +325,8 @@ EventTypeMap::to_symbol(const Evoral::Parameter& param) const
 		return "rec-safe";
 	} else if (t == PluginAutomation) {
 		return std::string("parameter-") + PBD::to_string(param.id());
+	} else if (t == MacroAutomation) {
+		return std::string("macro-") + PBD::to_string(param.id());
 	} else if (t == PluginPropertyAutomation) {
 		const char* uri = _uri_map->id_to_uri(param.id());
 		if (uri) {

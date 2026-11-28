@@ -8994,6 +8994,171 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": false
       }
+    },
+    {
+      "name": "macro_list",
+      "title": "List Track Macros",
+      "description": "List the 8 macro controls on a track, their values, names, automation state, and mapped plug-in parameter targets.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID or name"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_set",
+      "title": "Set Track Macro",
+      "description": "Set a track macro knob's normalized value (0..1) and/or display name, pushing mapped values to all target plug-in parameters in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID or name"
+          },
+          "macro_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Macro index (0..7)"
+          },
+          "value": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Normalized macro value (0..1)"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name for the macro"
+          }
+        },
+        "required": [
+          "track_id",
+          "macro_index"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_map",
+      "title": "Map Macro to Plug-in Parameter",
+      "description": "Map a track macro knob (0..7) to a writable plug-in input parameter with optional min/max range (min > max inverts) and response curve (linear, log, exp) in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID or name"
+          },
+          "macro_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Macro index (0..7)"
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          },
+          "parameter_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in parameter index"
+          },
+          "control_id": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Raw plug-in parameter control ID (alternative to parameter_index)"
+          },
+          "min": {
+            "type": "number",
+            "description": "Target value at macro 0.0 (defaults to parameter lower bound; min > max inverts)"
+          },
+          "max": {
+            "type": "number",
+            "description": "Target value at macro 1.0 (defaults to parameter upper bound)"
+          },
+          "curve": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "log",
+              "exp"
+            ],
+            "description": "Response curve (default: linear)"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Replace existing mapping for the same parameter on this macro"
+          }
+        },
+        "required": [
+          "track_id",
+          "macro_index",
+          "plugin_index"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "macro_unmap",
+      "title": "Unmap Macro Parameter",
+      "description": "Remove a macro-to-parameter mapping by mapping_id in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID or name"
+          },
+          "macro_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Macro index (0..7)"
+          },
+          "mapping_id": {
+            "type": "string",
+            "description": "Mapping ID returned by macro_map or macro_list"
+          }
+        },
+        "required": [
+          "track_id",
+          "macro_index",
+          "mapping_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }

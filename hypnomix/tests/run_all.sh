@@ -89,6 +89,8 @@ run plugin_controls "$PY" hypnomix/tests/plugin_controls_test.py --engine hypnom
 run plugin_remove "$PY" hypnomix/tests/plugin_remove_test.py --engine hypnomix/engine/engine-dev --port 5074 --scratch "$SCR/plugin-remove"
 # Batch stems export over MCP (LIVE_GAPS #22): dry, pre_fader, post_fader, via_master, SRC, dither, tail, refusals
 run stems "$PY" hypnomix/tests/stems_test.py --engine hypnomix/engine/engine-dev --port 5040 --scratch "$SCR/stems"
+# Track macro controls over MCP (LIVE_GAPS #18): macro_list, macro_set, macro_map, macro_unmap, automation, undo, reopen
+run macros "$PY" hypnomix/tests/macros_test.py --engine hypnomix/engine/engine-dev --port 5041 --scratch "$SCR/macros"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
