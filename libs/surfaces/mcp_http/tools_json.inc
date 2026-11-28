@@ -10663,33 +10663,87 @@ R"mcp(
           "target": {
             "type": "object",
             "properties": {
-              "kind": { "type": "string", "enum": ["gain", "pan", "mute", "solo", "rec_arm", "send", "plugin", "transport"] },
-              "track_id": { "type": "string" },
-              "send_index": { "type": "integer" },
-              "plugin_index": { "type": "integer" },
-              "param_index": { "type": "integer" },
-              "action": { "type": "string", "enum": ["play", "stop", "record", "loop"] }
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "gain",
+                  "pan",
+                  "mute",
+                  "solo",
+                  "rec_arm",
+                  "send",
+                  "plugin",
+                  "transport"
+                ]
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "send_index": {
+                "type": "integer"
+              },
+              "plugin_index": {
+                "type": "integer"
+              },
+              "param_index": {
+                "type": "integer"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "play",
+                  "stop",
+                  "record",
+                  "loop"
+                ]
+              }
             },
-            "required": ["kind"]
+            "required": [
+              "kind"
+            ]
           },
-          "port": { "type": "string" },
-          "timeout_ms": { "type": "integer" }
+          "port": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "type": "integer"
+          }
         },
-        "required": ["target"]
+        "required": [
+          "target"
+        ]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     },
     {
       "name": "midi_map_learn_cancel",
       "description": "Cancel any active MIDI learn session.",
-      "inputSchema": { "type": "object", "properties": {} },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "midi_map_list",
       "description": "List all active MIDI controller mappings and current learn status.",
-      "inputSchema": { "type": "object", "properties": {} },
-      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "midi_map_set",
@@ -10697,34 +10751,232 @@ R"mcp(
       "inputSchema": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
-          "min": { "type": "number" },
-          "max": { "type": "number" },
-          "mode": { "type": "string", "enum": ["absolute", "relative"] }
+          "id": {
+            "type": "string"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "absolute",
+              "relative"
+            ]
+          }
         },
-        "required": ["id"]
+        "required": [
+          "id"
+        ]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "midi_map_remove",
       "description": "Remove a MIDI mapping by id. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
-        "properties": { "id": { "type": "string" } },
-        "required": ["id"]
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
     },
     {
       "name": "midi_map_clear",
       "description": "Clear all learned MIDI mappings in the session (a loaded controller binding map is left as it is). Requires confirm: true. Not an undo step: the engine has no undo for controller mappings, so session_undo does not touch it; the session is marked modified and the mapping is saved with it.",
       "inputSchema": {
         "type": "object",
-        "properties": { "confirm": { "type": "boolean" } },
-        "required": ["confirm"]
+        "properties": {
+          "confirm": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "confirm"
+        ]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_editor_open",
+      "title": "Open Plug-in Editor Window",
+      "description": "Open a native macOS floating editor window for a VST3 or AU plug-in on a track, or return an error if the plug-in has no window.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "title",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_editor_close",
+      "title": "Close Plug-in Editor Window",
+      "description": "Close an open native plug-in editor window for a plug-in on a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "closed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_editor_state",
+      "title": "Plug-in Editor Window State",
+      "description": "Report whether a native plug-in editor window is currently open, along with its title and pixel size.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "title",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

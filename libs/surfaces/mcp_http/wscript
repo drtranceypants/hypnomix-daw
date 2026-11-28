@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import os
+import sys
 
 def options(opt):
     pass
@@ -16,11 +17,17 @@ def build(bld):
             mcp_http_server.cc
             hx_meters.cc
     '''
+    if sys.platform == 'darwin':
+        obj.source += ' hx_plugin_editor_mac.mm'
+        obj.framework = ['Cocoa', 'CoreAudioKit', 'AudioToolbox', 'AudioUnit']
+        obj.use_darwin = 'libappleutility'
     obj.defines      = [ 'PACKAGE="ardour_mcp_http"' ]
     obj.defines     += [ 'ARDOURSURFACE_DLL_EXPORTS' ]
-    obj.includes     = ['.', './mcp_http']
+    obj.includes     = ['.', './mcp_http', '../..', '../../vst3']
     obj.name         = 'libardour_mcp_http'
     obj.target       = 'ardour_mcp_http'
     obj.uselib       = 'OSX GLIBMM GIOMM PANGOMM XML WEBSOCKETS OPENSSL LV2'
     obj.use          = 'libardour libardour_cp libgtkmm2ext libpbd libytkmm'
+    if sys.platform == 'darwin':
+        obj.use     += ' libappleutility'
     obj.install_path = os.path.join(bld.env['LIBDIR'], 'surfaces')

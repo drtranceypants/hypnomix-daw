@@ -125,6 +125,8 @@ run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 -
 run freeze "$PY" hypnomix/tests/freeze_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/freeze"
 # MIDI Map / Learn over MCP (r22-eng-midi-learn): learn start/cancel/timeout, list, set, remove, clear, reopen
 run midi_map "$PY" hypnomix/tests/midi_map_test.py --engine hypnomix/engine/engine-dev --port 5141 --scratch "$SCR/midi-map"
+# Native plug-in editor windows over MCP (r24-eng-plugin-editor-windows)
+run plugin_editor "$PY" hypnomix/tests/plugin_editor_test.py --engine hypnomix/engine/engine-dev --port 5162 --scratch "$SCR/plugin-editor"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

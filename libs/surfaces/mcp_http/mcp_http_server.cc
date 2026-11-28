@@ -164,6 +164,7 @@
 #include "ardour/export_channel.h"
 
 #include "hx_meters.h"
+#include "hx_plugin_editor.h"
 #include "mcp_http_server.h"
 
 namespace pt = boost::property_tree;
@@ -17631,6 +17632,441 @@ hx_track_unfreeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 		std::string st = hx_freeze_state_json (track);
 		st.insert (st.size () - 1, ",\"undoable\":false");
 		return hx_result (id, "Track unfrozen (not an undo step)", st);
+/* ==== Hypnomix inline display: plugin_inline_display. Renders a plug-in's inline display off the audio thread
+ * (via hx_run_on_ui), encodes the Cairo ARGB32 surface to PNG + base64, and rate-limits to at most 10 calls/s
+ * per plug-in. ==== */
+
+static std::string
+hx_base64_encode (const unsigned char* data, size_t len)
+{
+	static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string       out;
+	out.reserve (((len + 2) / 3) * 4);
+	for (size_t i = 0; i < len; i += 3) {
+		const uint32_t a = data[i];
+		const uint32_t b = (i + 1 < len) ? data[i + 1] : 0;
+		const uint32_t c = (i + 2 < len) ? data[i + 2] : 0;
+		const uint32_t n = (a << 16) | (b << 8) | c;
+		out.push_back (tbl[(n >> 18) & 63]);
+		out.push_back (tbl[(n >> 12) & 63]);
+		out.push_back ((i + 1 < len) ? tbl[(n >> 6) & 63] : '=');
+		out.push_back ((i + 2 < len) ? tbl[n & 63] : '=');
+	}
+	return out;
+}
+
+static cairo_status_t
+hx_cairo_png_write (void* closure, const unsigned char* data, unsigned int length)
+{
+	std::vector<unsigned char>* buf = static_cast<std::vector<unsigned char>*> (closure);
+	buf->insert (buf->end (), data, data + length);
+	return CAIRO_STATUS_SUCCESS;
+}
+
+static bool
+hx_inline_display_rate_allow (const std::string& key)
+{
+	static std::mutex                                                            mu;
+	static std::map<std::string, std::deque<std::chrono::steady_clock::time_point>> hits;
+	const auto                                                                   now    = std::chrono::steady_clock::now ();
+	const auto                                                                   window = std::chrono::milliseconds (1000);
+	std::lock_guard<std::mutex>                                                  lk (mu);
+	auto&                                                                        q = hits[key];
+	while (!q.empty () && (now - q.front ()) >= window) {
+		q.pop_front ();
+	}
+	if (q.size () >= 10) {
+		return false;
+	}
+	q.push_back (now);
+	return true;
+}
+
+/* GUI-free Cairo/Pango Lua bindings for rendering Lua plug-in inline displays offscreen. */
+namespace HxLuaCairo {
+
+class ImageSurface {
+public:
+	ImageSurface (Cairo::Format format, int width, int height)
+		: _surface (Cairo::ImageSurface::create (format, width, height))
+		, _ctx (Cairo::Context::create (_surface))
+		, ctx (_ctx->cobj ())
+	{}
+	void set_as_source (Cairo::Context* c, int x, int y) { _surface->flush (); c->set_source (_surface, x, y); }
+	Cairo::Context* context () { return &ctx; }
+	int get_stride () const { return _surface->get_stride (); }
+	int get_width () const { return _surface->get_width (); }
+	int get_height () const { return _surface->get_height (); }
+private:
+	Cairo::RefPtr<Cairo::ImageSurface> _surface;
+	Cairo::RefPtr<Cairo::Context>      _ctx;
+	Cairo::Context                     ctx;
+};
+
+class PangoLayout {
+public:
+	PangoLayout (Cairo::Context* c, std::string font_name) {
+		::PangoLayout* pl = pango_cairo_create_layout (c->cobj ());
+		_layout = Glib::wrap (pl);
+		Pango::FontDescription fd (font_name);
+		_layout->set_font_description (fd);
+	}
+	std::string get_text () const { return _layout->get_text (); }
+	void set_text (const std::string& text) { _layout->set_text (text); }
+	void set_markup (const std::string& markup) { _layout->set_markup (markup); }
+	void set_width (float width) { _layout->set_width (width * PANGO_SCALE); }
+	void set_ellipsize (Pango::EllipsizeMode e) { _layout->set_ellipsize (e); }
+	Pango::EllipsizeMode get_ellipsize () const { return _layout->get_ellipsize (); }
+	bool is_ellipsized () const { return _layout->is_ellipsized (); }
+	void set_alignment (Pango::Alignment a) { _layout->set_alignment (a); }
+	Pango::Alignment get_alignment () const { return _layout->get_alignment (); }
+	void set_wrap (Pango::WrapMode w) { _layout->set_wrap (w); }
+	Pango::WrapMode get_wrap () const { return _layout->get_wrap (); }
+	bool is_wrapped () const { return _layout->is_wrapped (); }
+	int get_pixel_size (lua_State* L) {
+		int w = 0, h = 0;
+		_layout->get_pixel_size (w, h);
+		luabridge::Stack<int>::push (L, w);
+		luabridge::Stack<int>::push (L, h);
+		return 2;
+	}
+	void show_in_cairo_context (Cairo::Context* c) { pango_cairo_show_layout (c->cobj (), _layout->gobj ()); }
+	void layout_cairo_path (Cairo::Context* c) { pango_cairo_layout_path (c->cobj (), _layout->gobj ()); }
+private:
+	Glib::RefPtr<Pango::Layout> _layout;
+};
+
+} // namespace HxLuaCairo
+
+static void
+hx_bind_lua_cairo (lua_State* L)
+{
+	luabridge::getGlobalNamespace (L)
+		.beginNamespace ("C")
+		.registerArray <double> ("DoubleArray")
+		.beginStdVector <double> ("DoubleVector")
+		.endClass ()
+		.endNamespace ();
+
+	luabridge::getGlobalNamespace (L)
+		.beginNamespace ("Cairo")
+		.beginClass <Cairo::Context> ("Context")
+		.addFunction ("save", &Cairo::Context::save)
+		.addFunction ("restore", &Cairo::Context::restore)
+		.addFunction ("set_operator", &Cairo::Context::set_operator)
+		.addFunction ("set_source_rgb", &Cairo::Context::set_source_rgb)
+		.addFunction ("set_source_rgba", &Cairo::Context::set_source_rgba)
+		.addFunction ("set_line_width", &Cairo::Context::set_line_width)
+		.addFunction ("set_line_cap", &Cairo::Context::set_line_cap)
+		.addFunction ("set_line_join", &Cairo::Context::set_line_join)
+		.addFunction ("set_dash", (void (Cairo::Context::*)(const std::vector<double>&, double))&Cairo::Context::set_dash)
+		.addFunction ("unset_dash", &Cairo::Context::unset_dash)
+		.addFunction ("translate", &Cairo::Context::translate)
+		.addFunction ("scale", &Cairo::Context::scale)
+		.addFunction ("rotate", &Cairo::Context::rotate)
+		.addFunction ("begin_new_path", &Cairo::Context::begin_new_path)
+		.addFunction ("begin_new_sub_path", &Cairo::Context::begin_new_sub_path)
+		.addFunction ("move_to", &Cairo::Context::move_to)
+		.addFunction ("line_to", &Cairo::Context::line_to)
+		.addFunction ("curve_to", &Cairo::Context::curve_to)
+		.addFunction ("arc", &Cairo::Context::arc)
+		.addFunction ("arc_negative", &Cairo::Context::arc_negative)
+		.addFunction ("rel_move_to", &Cairo::Context::rel_move_to)
+		.addFunction ("rel_line_to", &Cairo::Context::rel_line_to)
+		.addFunction ("rel_curve_to", &Cairo::Context::rel_curve_to)
+		.addFunction ("rectangle", (void (Cairo::Context::*)(double, double, double, double))&Cairo::Context::rectangle)
+		.addFunction ("close_path", &Cairo::Context::close_path)
+		.addFunction ("paint", &Cairo::Context::paint)
+		.addFunction ("paint_with_alpha", &Cairo::Context::paint_with_alpha)
+		.addFunction ("stroke", &Cairo::Context::stroke)
+		.addFunction ("stroke_preserve", &Cairo::Context::stroke_preserve)
+		.addFunction ("fill", &Cairo::Context::fill)
+		.addFunction ("fill_preserve", &Cairo::Context::fill_preserve)
+		.addFunction ("reset_clip", &Cairo::Context::reset_clip)
+		.addFunction ("clip", &Cairo::Context::clip)
+		.addFunction ("clip_preserve", &Cairo::Context::clip_preserve)
+		.addFunction ("set_font_size", &Cairo::Context::set_font_size)
+		.addFunction ("show_text", &Cairo::Context::show_text)
+		.endClass ()
+		.beginNamespace ("LineCap")
+		.addConst ("Butt", CAIRO_LINE_CAP_BUTT)
+		.addConst ("Round", CAIRO_LINE_CAP_ROUND)
+		.addConst ("Square", CAIRO_LINE_CAP_SQUARE)
+		.endNamespace ()
+		.beginNamespace ("LineJoin")
+		.addConst ("Miter", CAIRO_LINE_JOIN_MITER)
+		.addConst ("Round", CAIRO_LINE_JOIN_ROUND)
+		.addConst ("Bevel", CAIRO_LINE_JOIN_BEVEL)
+		.endNamespace ()
+		.beginNamespace ("Operator")
+		.addConst ("Clear", CAIRO_OPERATOR_CLEAR)
+		.addConst ("Source", CAIRO_OPERATOR_SOURCE)
+		.addConst ("Over", CAIRO_OPERATOR_OVER)
+		.addConst ("Add", CAIRO_OPERATOR_ADD)
+		.endNamespace ()
+		.beginNamespace ("Format")
+		.addConst ("ARGB32", CAIRO_FORMAT_ARGB32)
+		.addConst ("RGB24", CAIRO_FORMAT_RGB24)
+		.endNamespace ()
+		.beginClass <HxLuaCairo::ImageSurface> ("ImageSurface")
+		.addConstructor <void (*) (Cairo::Format, int, int)> ()
+		.addFunction ("set_as_source", &HxLuaCairo::ImageSurface::set_as_source)
+		.addFunction ("context", &HxLuaCairo::ImageSurface::context)
+		.addFunction ("get_stride", &HxLuaCairo::ImageSurface::get_stride)
+		.addFunction ("get_width", &HxLuaCairo::ImageSurface::get_width)
+		.addFunction ("get_height", &HxLuaCairo::ImageSurface::get_height)
+		.endClass ()
+		.beginClass <HxLuaCairo::PangoLayout> ("PangoLayout")
+		.addConstructor <void (*) (Cairo::Context*, std::string)> ()
+		.addCFunction ("get_pixel_size", &HxLuaCairo::PangoLayout::get_pixel_size)
+		.addFunction ("get_text", &HxLuaCairo::PangoLayout::get_text)
+		.addFunction ("set_text", &HxLuaCairo::PangoLayout::set_text)
+		.addFunction ("show_in_cairo_context", &HxLuaCairo::PangoLayout::show_in_cairo_context)
+		.addFunction ("layout_cairo_path", &HxLuaCairo::PangoLayout::layout_cairo_path)
+		.addFunction ("set_markup", &HxLuaCairo::PangoLayout::set_markup)
+		.addFunction ("set_width", &HxLuaCairo::PangoLayout::set_width)
+		.addFunction ("set_ellipsize", &HxLuaCairo::PangoLayout::set_ellipsize)
+		.addFunction ("get_ellipsize", &HxLuaCairo::PangoLayout::get_ellipsize)
+		.addFunction ("is_ellipsized", &HxLuaCairo::PangoLayout::is_ellipsized)
+		.addFunction ("set_alignment", &HxLuaCairo::PangoLayout::set_alignment)
+		.addFunction ("get_alignment", &HxLuaCairo::PangoLayout::get_alignment)
+		.addFunction ("set_wrap", &HxLuaCairo::PangoLayout::set_wrap)
+		.addFunction ("get_wrap", &HxLuaCairo::PangoLayout::get_wrap)
+		.addFunction ("is_wrapped", &HxLuaCairo::PangoLayout::is_wrapped)
+		.endClass ()
+		.beginNamespace ("EllipsizeMode")
+		.addConst ("None", Pango::ELLIPSIZE_NONE)
+		.addConst ("Start", Pango::ELLIPSIZE_START)
+		.addConst ("Middle", Pango::ELLIPSIZE_MIDDLE)
+		.addConst ("End", Pango::ELLIPSIZE_END)
+		.endNamespace ()
+		.beginNamespace ("Alignment")
+		.addConst ("Left", Pango::ALIGN_LEFT)
+		.addConst ("Center", Pango::ALIGN_CENTER)
+		.addConst ("Right", Pango::ALIGN_RIGHT)
+		.endNamespace ()
+		.beginNamespace ("WrapMode")
+		.addConst ("Word", Pango::WRAP_WORD)
+		.addConst ("Char", Pango::WRAP_CHAR)
+		.addConst ("WordChar", Pango::WRAP_WORD_CHAR)
+		.endNamespace ()
+		.endNamespace ();
+}
+
+static std::string
+hx_plugin_inline_display (ARDOUR::Session& session, PBD::EventLoop* loop, const boost::property_tree::ptree& root, const std::string& id)
+{
+	std::string track_id = root.get<std::string> ("params.arguments.track_id", "");
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.trackId", "");
+	}
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.id", "");
+	}
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+
+	std::string processor_id = root.get<std::string> ("params.arguments.processor_id", "");
+	if (processor_id.empty ()) {
+		processor_id = root.get<std::string> ("params.arguments.processorId", "");
+	}
+	const std::optional<int> plugin_index = get_optional_std<int> (root, "params.arguments.plugin_index")
+	                                            ? get_optional_std<int> (root, "params.arguments.plugin_index")
+	                                            : get_optional_std<int> (root, "params.arguments.pluginIndex");
+	if (processor_id.empty () && !plugin_index) {
+		return jsonrpc_error (id, -32602, "Missing processor_id");
+	}
+
+	int req_w = root.get<int> ("params.arguments.width", 200);
+	int req_h = root.get<int> ("params.arguments.height", 100);
+	if (req_w < 16) {
+		req_w = 16;
+	} else if (req_w > 1024) {
+		req_w = 1024;
+	}
+	if (req_h < 16) {
+		req_h = 16;
+	} else if (req_h > 1024) {
+		req_h = 1024;
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, track_id, processor_id, plugin_index, req_w, req_h, id] () -> std::string {
+		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found");
+		}
+
+		std::shared_ptr<ARDOUR::Processor> proc;
+		if (!processor_id.empty ()) {
+			for (uint32_t i = 0; ; ++i) {
+				std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+				if (!p) {
+					break;
+				}
+				if (p->id ().to_s () == processor_id) {
+					proc = p;
+					break;
+				}
+			}
+			if (!proc) {
+				/* Also allow 0-based plugin index passed as processor_id */
+				char* endp = nullptr;
+				long  idx  = std::strtol (processor_id.c_str (), &endp, 10);
+				if (endp && *endp == '\0' && idx >= 0 && idx < 1024) {
+					proc = route->nth_plugin ((uint32_t)idx);
+				}
+			}
+		} else if (plugin_index && *plugin_index >= 0) {
+			proc = route->nth_plugin ((uint32_t)*plugin_index);
+		}
+
+		if (!proc) {
+			return jsonrpc_error (id, -32602, "Plug-in not found on track");
+		}
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!pi || !pi->plugin ()) {
+			return jsonrpc_error (id, -32602, "Processor is not a plug-in");
+		}
+		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+		if (!pip->has_inline_display ()) {
+			return jsonrpc_error (id, -32602, "This plug-in does not provide an inline display.");
+		}
+		const std::string rate_key = route->id ().to_s () + ":" + proc->id ().to_s ();
+		if (!hx_inline_display_rate_allow (rate_key)) {
+			return jsonrpc_error (id, -32029, "Rate limit exceeded: at most 10 inline display renders per second per plug-in.");
+		}
+
+		if (pip->get_info () && pip->get_info ()->type == ARDOUR::Lua) {
+			std::shared_ptr<ARDOUR::LuaProc> lp = std::dynamic_pointer_cast<ARDOUR::LuaProc> (pip);
+			if (!lp) {
+				return jsonrpc_error (id, -32000, "Lua plug-in inline display is unavailable.");
+			}
+			LuaState lua_gui (true, true);
+			lp->setup_lua_inline_gui (&lua_gui);
+			lua_State* LG = lua_gui.getState ();
+			hx_bind_lua_cairo (LG);
+			luabridge::LuaRef lua_render = luabridge::getGlobal (LG, "render_inline");
+			if (!lua_render.isFunction ()) {
+				return jsonrpc_error (id, -32000, "Lua plug-in does not define render_inline.");
+			}
+
+			cairo_surface_t* full = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, req_w, req_h);
+			if (!full || cairo_surface_status (full) != CAIRO_STATUS_SUCCESS) {
+				if (full) {
+					cairo_surface_destroy (full);
+				}
+				return jsonrpc_error (id, -32000, "Could not allocate image surface for Lua inline display.");
+			}
+			cairo_t* cr = cairo_create (full);
+			int out_w = req_w;
+			int out_h = req_h;
+			try {
+				Cairo::Context ctx (cr);
+				luabridge::LuaRef rv = lua_render ((Cairo::Context*)&ctx, (uint32_t)req_w, (uint32_t)req_h);
+				lua_gui.collect_garbage_step ();
+				if (rv.isTable ()) {
+					if (rv[1].isNumber ()) {
+						int w = rv[1].cast<int> ();
+						if (w > 0 && w <= req_w) {
+							out_w = w;
+						}
+					}
+					if (rv[2].isNumber ()) {
+						int h = rv[2].cast<int> ();
+						if (h > 0 && h <= req_h) {
+							out_h = h;
+						}
+					}
+				}
+			} catch (std::exception const& e) {
+				cairo_destroy (cr);
+				cairo_surface_destroy (full);
+				return jsonrpc_error (id, -32000, std::string ("Lua inline display error: ") + e.what ());
+			} catch (...) {
+				cairo_destroy (cr);
+				cairo_surface_destroy (full);
+				return jsonrpc_error (id, -32000, "Lua inline display failed.");
+			}
+			cairo_destroy (cr);
+			cairo_surface_flush (full);
+
+			cairo_surface_t* out_surf = full;
+			if (out_w != req_w || out_h != req_h) {
+				out_surf = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, out_w, out_h);
+				cairo_t* c2 = cairo_create (out_surf);
+				cairo_set_source_surface (c2, full, 0, 0);
+				cairo_paint (c2);
+				cairo_destroy (c2);
+				cairo_surface_destroy (full);
+			}
+
+			std::vector<unsigned char> png;
+			const cairo_status_t st = cairo_surface_write_to_png_stream (out_surf, hx_cairo_png_write, &png);
+			cairo_surface_destroy (out_surf);
+			if (st != CAIRO_STATUS_SUCCESS || png.empty ()) {
+				return jsonrpc_error (id, -32000, "Failed to encode Lua inline display PNG.");
+			}
+			const std::string b64 = hx_base64_encode (png.data (), png.size ());
+			std::ostringstream ss;
+			ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+			   << ",\"processorId\":\"" << json_escape (proc->id ().to_s ()) << "\""
+			   << ",\"pluginName\":\"" << json_escape (proc->display_name ()) << "\""
+			   << ",\"width\":" << out_w
+			   << ",\"height\":" << out_h
+			   << ",\"mimeType\":\"image/png\""
+			   << ",\"pngBase64\":\"" << b64 << "\"}";
+			return hx_result (id, "Rendered inline display", ss.str ());
+		}
+
+		ARDOUR::Plugin::Display_Image_Surface* dis = pip->render_inline_display ((uint32_t)req_w, (uint32_t)req_h);
+		if (!dis || !dis->data || dis->width <= 0 || dis->height <= 0) {
+			return jsonrpc_error (id, -32000, "Plug-in inline display did not render an image.");
+		}
+
+		cairo_surface_t* surf = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, dis->width, dis->height);
+		if (!surf || cairo_surface_status (surf) != CAIRO_STATUS_SUCCESS) {
+			if (surf) {
+				cairo_surface_destroy (surf);
+			}
+			return jsonrpc_error (id, -32000, "Could not allocate image surface for inline display.");
+		}
+
+		const int dst_stride = cairo_image_surface_get_stride (surf);
+		if (dst_stride == dis->stride) {
+			std::memcpy (cairo_image_surface_get_data (surf), dis->data, (size_t)dis->stride * (size_t)dis->height);
+		} else {
+			const unsigned char* src = dis->data;
+			unsigned char*       dst = cairo_image_surface_get_data (surf);
+			for (int y = 0; y < dis->height; ++y) {
+				std::memcpy (dst, src, (size_t)dis->width * 4);
+				src += dis->stride;
+				dst += dst_stride;
+			}
+		}
+		cairo_surface_mark_dirty (surf);
+
+		std::vector<unsigned char> png;
+		const cairo_status_t       st = cairo_surface_write_to_png_stream (surf, hx_cairo_png_write, &png);
+		cairo_surface_destroy (surf);
+		if (st != CAIRO_STATUS_SUCCESS || png.empty ()) {
+			return jsonrpc_error (id, -32000, "Failed to encode inline display PNG.");
+		}
+
+		const std::string b64 = hx_base64_encode (png.data (), png.size ());
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"processorId\":\"" << json_escape (proc->id ().to_s ()) << "\""
+		   << ",\"pluginName\":\"" << json_escape (proc->display_name ()) << "\""
+		   << ",\"width\":" << dis->width
+		   << ",\"height\":" << dis->height
+		   << ",\"mimeType\":\"image/png\""
+		   << ",\"pngBase64\":\"" << b64 << "\"}";
+
+		return jsonrpc_result (
+		    id,
+		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Inline display PNG\"}],\"structuredContent\":") + ss.str () + "}");
 	});
 }
 
@@ -17663,13 +18099,172 @@ MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug
 	, _context (0)
 	, _running (false)
 {
+	hx_plugin_editor_set_event_loop (event_loop);
 	memset (_protocols, 0, sizeof (_protocols));
 	memset (&_info, 0, sizeof (_info));
+}
+
+static bool
+hx_resolve_plugin_insert_for_editor (
+    ARDOUR::Session&                      session,
+    const pt::ptree&                      root,
+    std::shared_ptr<ARDOUR::Route>&       route_out,
+    std::shared_ptr<ARDOUR::PluginInsert>& insert_out,
+    std::string&                          err_out)
+{
+	std::string track_id = root.get<std::string> ("params.arguments.track", "");
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.id", "");
+	}
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.track_id", "");
+	}
+	if (track_id.empty ()) {
+		err_out = "Missing track id";
+		return false;
+	}
+	route_out = route_by_mcp_id (session, track_id);
+	if (!route_out) {
+		err_out = "Track not found";
+		return false;
+	}
+
+	std::optional<int64_t> idx_opt = get_optional_std<int64_t> (root, "params.arguments.plugin");
+	if (!idx_opt) {
+		idx_opt = get_optional_std<int64_t> (root, "params.arguments.index");
+	}
+	if (!idx_opt) {
+		idx_opt = get_optional_std<int64_t> (root, "params.arguments.pluginIndex");
+	}
+	std::string proc_id = root.get<std::string> ("params.arguments.processor_id", "");
+
+	if (idx_opt) {
+		if (*idx_opt < 0) {
+			err_out = "Invalid plugin index";
+			return false;
+		}
+		std::shared_ptr<ARDOUR::Processor> proc = route_out->nth_plugin ((uint32_t)*idx_opt);
+		insert_out = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!insert_out) {
+			err_out = "Plug-in not found at index";
+			return false;
+		}
+		return true;
+	}
+	if (!proc_id.empty ()) {
+		for (uint32_t i = 0;; ++i) {
+			std::shared_ptr<ARDOUR::Processor> proc = route_out->nth_plugin (i);
+			if (!proc) {
+				break;
+			}
+			if (proc->id ().to_s () == proc_id) {
+				insert_out = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+				if (insert_out) {
+					return true;
+				}
+			}
+		}
+		err_out = "Plug-in not found";
+		return false;
+	}
+	err_out = "Missing plugin index";
+	return false;
+}
+
+static std::string
+hx_plugin_editor_tool_open (ARDOUR::Session& session, PBD::EventLoop* event_loop, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	if (!event_loop) {
+		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
+		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
+	}
+	const std::string title = route->name () + " - " + insert->name ();
+	/* hx_run_on_ui gives up after the timeout or when stop () is joining this thread, so a request in flight
+	 * at session close cannot deadlock the join; the editor code itself refuses to run off the main thread. */
+	return hx_run_on_ui (event_loop, id, 15000, [insert, title, id] () -> std::string {
+		HxPluginEditorState st;
+		std::string         err;
+		if (!hx_plugin_editor_open (insert, title, st, err)) {
+			return jsonrpc_error (id, -32000, err.empty () ? "this plug-in has no window; use its controls" : err);
+		}
+		std::ostringstream res;
+		res << "{\"ok\":true"
+		    << ",\"open\":" << (st.open ? "true" : "false")
+		    << ",\"title\":\"" << json_escape (st.title) << "\""
+		    << ",\"width\":" << st.width
+		    << ",\"height\":" << st.height
+		    << "}";
+		return hx_result (id, "Plug-in editor opened", res.str ());
+	});
+}
+
+static std::string
+hx_plugin_editor_tool_close (ARDOUR::Session& session, PBD::EventLoop* event_loop, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	if (!event_loop) {
+		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
+		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
+	}
+	return hx_run_on_ui (event_loop, id, 15000, [insert, id] () -> std::string {
+		const bool         closed = hx_plugin_editor_close (insert);
+		std::ostringstream res;
+		res << "{\"ok\":true,\"open\":false,\"closed\":" << (closed ? "true" : "false") << "}";
+		return hx_result (id, "Plug-in editor closed", res.str ());
+	});
+}
+
+static std::string
+hx_plugin_editor_tool_state (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	HxPluginEditorState st = hx_plugin_editor_state (insert);
+	std::ostringstream  res;
+	res << "{\"ok\":true"
+	    << ",\"open\":" << (st.open ? "true" : "false")
+	    << ",\"title\":\"" << json_escape (st.title) << "\""
+	    << ",\"width\":" << st.width
+	    << ",\"height\":" << st.height
+	    << "}";
+	return hx_result (id, "Plug-in editor state", res.str ());
+}
+
+static bool
+dispatch_hx_plugin_editor_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/editor_open") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_open (session, event_loop, root, id); });
+	} else if (tool_name == "plugin/editor_close") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_close (session, event_loop, root, id); });
+	} else if (tool_name == "plugin/editor_state") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_state (session, root, id); });
+	} else {
+		return false;
+	}
+	return true;
 }
 
 MCPHttpServer::~MCPHttpServer ()
 {
 	stop ();
+	hx_plugin_editor_close_all ();
+	hx_plugin_editor_set_event_loop (nullptr);
 }
 
 int
@@ -23147,9 +23742,16 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_freeze_tool_response; /* Hypnomix: track freeze */
 		if (dispatch_hx_freeze_tool_call (_session, _event_loop, tool_name, root, id, hx_freeze_tool_response)) {
 			return hx_freeze_tool_response;
+		}
+
 		std::string hx_midi_map_tool_response; /* Hypnomix: MIDI map */
 		if (dispatch_hx_midi_map_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_map_tool_response)) {
 			return hx_midi_map_tool_response;
+		}
+
+		std::string hx_editor_response; /* Hypnomix: native plug-in editor windows */
+		if (dispatch_hx_plugin_editor_tool_call (_session, _event_loop, tool_name, root, id, hx_editor_response)) {
+			return hx_editor_response;
 		}
 
 		std::string midi_region_tool_response;

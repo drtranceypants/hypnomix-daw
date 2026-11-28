@@ -119,6 +119,9 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/rescan` (Hypnomix: out-of-process scan for VST3, AU, VST, LV2 with per-plug-in timeout and failure list)
 - `plugin/scan_status` (Hypnomix: current plug-in scan progress, counts per format, watchdog-bypassed plug-ins, and scanner helper availability)
 - `plugin/blocklist` (Hypnomix: list or remove plug-ins blocklisted after crashing the engine on load or hanging the audio thread; `clear_bypassed` clears watchdog-bypassed entries, all or one `id`)
+- `plugin/editor_open` (Hypnomix: open a native macOS floating editor window for a VST3/AU plug-in)
+- `plugin/editor_close` (Hypnomix: close an open native plug-in editor window)
+- `plugin/editor_state` (Hypnomix: report whether a plug-in's native editor window is open, its title, and size)
 - `plugin/add`
 - `plugin/remove` (runs on the session's UI/event-loop thread: deactivates, removes under the process lock, and drops the processor reference on the main thread)
 - `plugin/reorder`

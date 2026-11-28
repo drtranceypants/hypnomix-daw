@@ -90,6 +90,13 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `plugin_reorder`/`plugin_remove`), `rack_set` (rename, collapse, bypass all members as one undo step via
   `RackMetaCommand`), `rack_delete` (`keep_plugins` default true). Test `hypnomix/tests/racks_serial_test.py`.
 
+- **Plug-in editor windows** (branch `neon/r24-eng-plugin-editor-windows`, macOS): `plugin_editor_open`,
+  `plugin_editor_close`, `plugin_editor_state` (track, plug-in index) open a VST3 or AU plug-in's own view in a
+  floating window owned by the engine, titled "<track> - <plug-in>", on the main thread, with a 16 ms Cocoa event
+  pump while a window is open (skipped when GTK runs the loop). Windows close on plug-in removal, track delete,
+  session close or the title bar. LV2 and Lua plug-ins refuse: "this plug-in has no window; use its controls".
+  Test: `hypnomix/tests/plugin_editor_test.py` (the AU part skips without an Apple AU in the scan).
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`, one-shot and classic one-sample LV2 instrument loaded via `patch:Set` / MCP `plugin_set_property`) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
   **Hypnomix Probe (LV2)** (`urn:hypnomix:probe`, `libs/plugins/hx-probe.lv2`, shared `libs/plugins/shared/hx_meter.h`):
