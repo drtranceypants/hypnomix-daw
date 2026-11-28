@@ -22,6 +22,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Overdrive / Pedal / Erosion-style grit | JS overdrive/distortion | **Hypnomix Drive** LV2 `urn:hypnomix:drive` (`libs/plugins/hx-drive.lv2`), 4x oversampled | done, tested offline |
 | Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
 | Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
+| De-essing (split-band sibilance control) | JS de-esser | **HypnoMix De-esser** LV2 `urn:hypnomix:deess` (`libs/plugins/hx-deess.lv2`), zero-latency split-band | done, tested offline and in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -262,6 +263,29 @@ Lua DSP MIDI processors (`category: "midi_effect"` in MCP `plugin_list_available
 - **HypnoMix Chord** (`share/scripts/hx_chord.lua`): adds up to 6 semitone intervals (`Shift 1`..`Shift 6`, -36..+36, 0 = off), each with a velocity scale (`Vel 1`..`Vel 6`, 0..2), plus `Bypass`. Uses per-channel reference-counted note-off tracking so overlapping input notes and mid-note parameter changes never leave hanging notes.
 - **HypnoMix Scale** (`share/scripts/hx_scale.lua`): snaps incoming MIDI notes to `Root` (C..B) and `Scale` (Chromatic/Off, Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, Major Pentatonic, Minor Pentatonic) with `Direction` (Nearest, Down, Up) and `Bypass`. Tracks each active input note's mapped output note with reference counting so note-offs always match even if the scale changes mid-note.
 - **Arpeggiators**: the shipped Lua DSP arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) are also surfaced with `category: "midi_effect"` in `plugin_list_available`.
+
+## HypnoMix De-esser (LV2, `libs/plugins/hx-deess.lv2`)
+
+**HypnoMix De-esser** `urn:hypnomix:deess`, latency 0. Controls: Frequency (4-10 kHz, default 6.5 kHz), Threshold
+(-60..0 dB, default -30), Range (0-24 dB, default 8), Release (20-200 ms, default 60), Wide (off), Listen (off),
+Enable (on); output Gain Reduction (dB). Stereo-linked.
+
+Flow: detector band-pass (0.8x to 1.6x Frequency, clamped below 0.45x sample rate; 4th-order Butterworth TPT SVF
+high-pass + 2nd-order low-pass) → stereo-linked peak follower (1 ms attack, adjustable release) → 4:1 gain computer
+above Threshold, capped at Range. In split-band mode two cascaded 2nd-order Cytomic Butterworth TPT SVF dynamic
+high-shelves (each at half the dB, `sqrt(g)`, with `gs = tan(pi * fc / fs) * sqrt(A)` at `0.65x Frequency`) attenuate
+the sibilant band cleanly without sliding the corner down into the vocal body (bit-exact passthrough when no reduction
+is active; a shelf replaces `x + (g - 1) * HP` because a 2nd-order HP in that formula boosts up to ~+1.8 dB near the
+corner, while the shelf never boosts). Wide applies `g` to the full signal; Listen solos the detector band. Frequency
+(log domain) and Threshold smooth over 20 ms; Enable, Wide and Listen crossfade over 10 ms. Mapping the app's `deess`
+device or fix chain onto it is a follow-up.
+
+Tested offline (`hypnomix/tests/test_deess_plugin.py`, run_all `deess_plugin`): bit-exact bypass and below-threshold
+passthrough, >= 4 dB sibilance reduction on 7 kHz bursts capped within Range + 0.5 dB while a 1 kHz tone moves
+< 0.2 dB (< 1 dB at Range 24 with Frequency 4 or 6.5 kHz; 2 kHz drops < 2 dB at 6.5 kHz / Range 24), Wide attenuates the full signal, Listen isolates the detector band (> 30 dB attenuation below 2 kHz),
+Gain Reduction meter within 1 dB of measured band drop, zero latency, bit-identical 1- vs 1024-sample blocks,
+60 s noise stability at 44.1 / 48 / 96 kHz, CPU well under real time; optional `--engine` smoke checks catalog
+discovery and insertion on an audio track.
 
 ## Not covered yet, and where it belongs
 

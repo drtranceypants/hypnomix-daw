@@ -34,6 +34,7 @@ run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
 run eq_comp_saturator "$PY" hypnomix/tests/test_eq_comp_saturator.py
 run filter_plugin "$PY" hypnomix/tests/test_filter_plugin.py
 run redux_drive_plugins "$PY" hypnomix/tests/test_redux_drive_plugins.py
+run deess_plugin "$PY" hypnomix/tests/test_deess_plugin.py
 run devices3_engine "$PY" hypnomix/tests/devices3_engine_test.py --engine hypnomix/engine/engine-dev --port 4967 --scratch "$SCR/devices3"
 # the mastering chain in this tree's own Lua interpreter and plug-ins (Warmth, the glue's Range and Auto Release)
 if test -x build/luasession/luasession; then

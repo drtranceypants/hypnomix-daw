@@ -132,6 +132,10 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `hypnomix/tests/test_reverb_plugin.py` (`run_all.sh` entry `reverb_plugin`).
 
 - **Region source paths over MCP** (built): `region_get_info` and `track_get_regions` now include `sourceFiles`, `sourceStartSamples`, `sourceLengthSamples`, `sourceChannels`, and `sourceFileLengthSamples` (session-rate samples) for audio regions so the sampler can load the exact section. Test: `hypnomix/tests/region_source_test.py`.
+- **De-esser** (branch `neon/r19-hx-deesser`): new LV2 **HypnoMix De-esser** `urn:hypnomix:deess`
+  (`libs/plugins/hx-deess.lv2`: zero-latency split-band de-esser with Frequency, Threshold, Range, Release, Wide,
+  Listen, Enable and Gain Reduction meter). Tested offline and in the engine by `hypnomix/tests/test_deess_plugin.py`
+  (wired into `run_all.sh`).
 
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
