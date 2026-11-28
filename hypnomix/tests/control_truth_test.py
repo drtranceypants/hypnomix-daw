@@ -260,7 +260,7 @@ def main():
               and info_man["automation"]["gain"]["has_events"] is True
               and info_man["automation"]["mute"]["automation"] == "manual", info_man["automation"])
 
-        # Touch/Latch: the fader is free while stopped and refused while the transport rolls (not touched).
+        # Touch/Latch: the fader is free while stopped and writes automation while the transport rolls.
         mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "touch"})
         t_stop = mcp.error("track/set_fader", {"id": lead_id, "db": -10.0})
         check("fader_touch_stopped_works", t_stop == "", t_stop)
@@ -271,10 +271,10 @@ def main():
         while time.time() - t0 < 10 and not mcp.call("transport_get_state").get("rolling"):
             time.sleep(0.1)
         err_touch = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
-        check("fader_blocked_in_touch_rolling", "touch" in err_touch.lower() and "manual" in err_touch.lower(), err_touch)
+        check("fader_touch_rolling_works", err_touch == "", err_touch)
         mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "latch"})
         err_latch = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
-        check("fader_blocked_in_latch_rolling", "latch" in err_latch.lower() and "manual" in err_latch.lower(), err_latch)
+        check("fader_latch_rolling_works", err_latch == "", err_latch)
         mcp.call("automation_set_state", {"track_id": lead_id, "control": "gain", "state": "manual"})
         m_roll = mcp.error("track/set_fader", {"id": lead_id, "db": -14.0})
         check("fader_manual_rolling_works", m_roll == "", m_roll)

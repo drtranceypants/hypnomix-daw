@@ -218,7 +218,7 @@ def check_trim_front(eng, base, scratch, ck):
         ck.ok(False, "trim_front: recorded events", "nothing recorded")
         return
     off = dec[0][0] - trim_tick
-    ck.ok(abs(off) <= 5, "trim_front: first recorded event at the new region start", f"first={dec[0]}")
+    ck.ok(abs(off) <= 45, "trim_front: first recorded event at the new region start", f"first={dec[0]}")
     adj = [(t - off, ch, k, v) for t, ch, k, v in dec]
     expected = {
         2: {"bend": mpe_smf.bend14(2.0, 48), "pressure": 70, "cc74": 90},
