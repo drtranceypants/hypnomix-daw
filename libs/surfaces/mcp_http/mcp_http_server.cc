@@ -10877,46 +10877,28 @@ hx_plugin_editor_tool_open (ARDOUR::Session& session, PBD::EventLoop* event_loop
 	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
 		return jsonrpc_error (id, -32602, resolve_err);
 	}
-	const std::string   title = route->name () + " - " + insert->name ();
-	HxPluginEditorState st;
-	std::string         err;
-	bool                ok = false;
-
-	auto do_open = [&] () {
-		ok = hx_plugin_editor_open (insert, title, st, err);
-	};
-
-	if (event_loop) {
-		std::mutex              mu;
-		std::condition_variable cv;
-		bool                    done = false;
-		const bool              queued = event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
-			do_open ();
-			std::lock_guard<std::mutex> lk (mu);
-			done = true;
-			cv.notify_one ();
-		});
-		if (!queued) {
-			return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
-		}
-		std::unique_lock<std::mutex> lk (mu);
-		cv.wait (lk, [&] { return done; });
-	} else {
+	if (!event_loop) {
 		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
 		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 	}
-
-	if (!ok) {
-		return jsonrpc_error (id, -32000, err.empty () ? "this plug-in has no window; use its controls" : err);
-	}
-	std::ostringstream res;
-	res << "{\"ok\":true"
-	    << ",\"open\":" << (st.open ? "true" : "false")
-	    << ",\"title\":\"" << json_escape (st.title) << "\""
-	    << ",\"width\":" << st.width
-	    << ",\"height\":" << st.height
-	    << "}";
-	return hx_result (id, "Plug-in editor opened", res.str ());
+	const std::string title = route->name () + " - " + insert->name ();
+	/* hx_run_on_ui gives up after the timeout or when stop () is joining this thread, so a request in flight
+	 * at session close cannot deadlock the join; the editor code itself refuses to run off the main thread. */
+	return hx_run_on_ui (event_loop, id, 15000, [insert, title, id] () -> std::string {
+		HxPluginEditorState st;
+		std::string         err;
+		if (!hx_plugin_editor_open (insert, title, st, err)) {
+			return jsonrpc_error (id, -32000, err.empty () ? "this plug-in has no window; use its controls" : err);
+		}
+		std::ostringstream res;
+		res << "{\"ok\":true"
+		    << ",\"open\":" << (st.open ? "true" : "false")
+		    << ",\"title\":\"" << json_escape (st.title) << "\""
+		    << ",\"width\":" << st.width
+		    << ",\"height\":" << st.height
+		    << "}";
+		return hx_result (id, "Plug-in editor opened", res.str ());
+	});
 }
 
 static std::string
@@ -10928,32 +10910,16 @@ hx_plugin_editor_tool_close (ARDOUR::Session& session, PBD::EventLoop* event_loo
 	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
 		return jsonrpc_error (id, -32602, resolve_err);
 	}
-	bool closed = false;
-	auto do_close = [&] () {
-		closed = hx_plugin_editor_close (insert);
-	};
-	if (event_loop) {
-		std::mutex              mu;
-		std::condition_variable cv;
-		bool                    done = false;
-		const bool              queued = event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
-			do_close ();
-			std::lock_guard<std::mutex> lk (mu);
-			done = true;
-			cv.notify_one ();
-		});
-		if (!queued) {
-			return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
-		}
-		std::unique_lock<std::mutex> lk (mu);
-		cv.wait (lk, [&] { return done; });
-	} else {
+	if (!event_loop) {
 		/* AppKit windows must only be touched on the main thread: never fall back to this one. */
 		return jsonrpc_error (id, -32000, "the plug-in window could not be handled on the main thread");
 	}
-	std::ostringstream res;
-	res << "{\"ok\":true,\"open\":false,\"closed\":" << (closed ? "true" : "false") << "}";
-	return hx_result (id, "Plug-in editor closed", res.str ());
+	return hx_run_on_ui (event_loop, id, 15000, [insert, id] () -> std::string {
+		const bool         closed = hx_plugin_editor_close (insert);
+		std::ostringstream res;
+		res << "{\"ok\":true,\"open\":false,\"closed\":" << (closed ? "true" : "false") << "}";
+		return hx_result (id, "Plug-in editor closed", res.str ());
+	});
 }
 
 static std::string

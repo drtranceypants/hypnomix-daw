@@ -239,6 +239,10 @@ hx_plugin_editor_open (
 		error_out = "Invalid plug-in insert";
 		return false;
 	}
+	if (![NSThread isMainThread]) {
+		error_out = "the plug-in window could not be handled on the main thread";
+		return false;
+	}
 
 	ARDOUR::PluginInsert* key = insert.get ();
 	{
@@ -380,16 +384,24 @@ hx_plugin_editor_open (
 		if (vst3_plug) {
 			vst3_plug->OnResizeView.connect_same_thread (rec.resize_conn, [key] (int nw, int nh) {
 				auto do_resize = [key, nw, nh] () {
-					std::lock_guard<std::mutex> lk2 (g_ed_mu);
-					auto                        it = g_editors.find (key);
-					if (it != g_editors.end () && it->second.panel != nullptr) {
-						const int cw = std::max (240, nw);
-						const int ch = std::max (140, nh);
-						@autoreleasepool {
-							[it->second.panel setContentSize:NSMakeSize (cw, ch)];
+					const int cw    = std::max (240, nw);
+					const int ch    = std::max (140, nh);
+					NSPanel*  panel = nullptr;
+					{
+						std::lock_guard<std::mutex> lk2 (g_ed_mu);
+						auto                        it = g_editors.find (key);
+						if (it != g_editors.end () && it->second.panel != nullptr && !it->second.closing) {
+							panel             = it->second.panel;
+							it->second.width  = cw;
+							it->second.height = ch;
 						}
-						it->second.width  = cw;
-						it->second.height = ch;
+					}
+					/* Outside the lock: a plug-in may answer the frame change by asking to resize again from
+					 * inside setContentSize. Teardown also runs on this (main) thread, so the panel stays valid. */
+					if (panel != nullptr) {
+						@autoreleasepool {
+							[panel setContentSize:NSMakeSize (cw, ch)];
+						}
 					}
 				};
 				if ([NSThread isMainThread]) {
@@ -422,7 +434,7 @@ hx_plugin_editor_open (
 bool
 hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
 {
-	if (!insert) {
+	if (!insert || ![NSThread isMainThread]) {
 		return false;
 	}
 	std::shared_ptr<ARDOUR::Plugin> keep; /* released after the lock */
