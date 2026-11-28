@@ -4,7 +4,9 @@
 - Crash-on-load marker ("loading <id>") blocklists plug-in on next start.
 - plugin_blocklist (list/remove) round-trips.
 - Session reopen with a blocklisted plug-in loads cleanly with it bypassed.
-- plugin_scan_status reports watchdog bypassed list.
+- plugin_scan_status reports watchdog bypassed list; the bypass is a host bypass and survives a restart.
+- A call that never returns (env hook, and a deliberately hanging scratch LV2 plug-in) ends the engine
+  with exit 75 and blocklists the plug-in.
 """
 import argparse
 import json
@@ -77,6 +79,46 @@ env.update({
     "HYPNOMIX_VST2_PATH": vst2_dir,
     "LV2_PATH": os.path.join(TOP, "build", "libs", "LV2"),
 })
+
+HANG_LV2_C = r"""
+#include <stdint.h>
+#include <stdlib.h>
+#include <unistd.h>
+typedef void* LV2_Handle;
+typedef struct { const char* URI; void* data; } LV2_Feature;
+typedef struct _LV2_Descriptor {
+  const char* URI;
+  LV2_Handle (*instantiate)(const struct _LV2_Descriptor*, double, const char*, const LV2_Feature* const*);
+  void (*connect_port)(LV2_Handle, uint32_t, void*);
+  void (*activate)(LV2_Handle);
+  void (*run)(LV2_Handle, uint32_t);
+  void (*deactivate)(LV2_Handle);
+  void (*cleanup)(LV2_Handle);
+  const void* (*extension_data)(const char*);
+} LV2_Descriptor;
+static LV2_Handle inst(const LV2_Descriptor* d, double r, const char* p, const LV2_Feature* const* f) { return calloc(1, 16); }
+static void conn(LV2_Handle h, uint32_t port, void* data) { }
+static void run(LV2_Handle h, uint32_t n) { for (;;) { usleep(100000); } }
+static void cleanup(LV2_Handle h) { free(h); }
+static const void* ext(const char* u) { return 0; }
+static const LV2_Descriptor desc = { "urn:hypnomix:test:hangtest", inst, conn, 0, run, 0, cleanup, ext };
+__attribute__((visibility("default"))) const LV2_Descriptor* lv2_descriptor(uint32_t i) { return i == 0 ? &desc : 0; }
+"""
+HANG_LV2_MANIFEST = """@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<urn:hypnomix:test:hangtest> a lv2:Plugin ; lv2:binary <hangtest.dylib> ; rdfs:seeAlso <hangtest.ttl> .
+"""
+HANG_LV2_TTL = """@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+<urn:hypnomix:test:hangtest> a lv2:Plugin, lv2:UtilityPlugin ;
+  doap:name "HangTest" ;
+  lv2:port [ a lv2:AudioPort, lv2:InputPort ; lv2:index 0 ; lv2:symbol "in" ; lv2:name "In" ] ,
+           [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ; lv2:name "Out" ] .
+"""
+
+class _Abort(Exception):
+    """Stop the remaining steps after a failed prerequisite check (already counted as FAIL)."""
+
 
 N = [0]
 
@@ -274,14 +316,45 @@ try:
                           bypassed_found, json.dumps(st4))
                     info4, info4_err = tool("track_get_info", {"id": track_id})
                     delay_plugs = [p for p in (info4 or {}).get("plugins", []) if "delay" in p.get("name", "").lower()]
-                    check("watchdog sets bypassed plug-in enabled=False while track stays alive",
-                          info4_err is None and len(delay_plugs) == 1 and delay_plugs[0].get("enabled") is False,
+                    # a-delay has an lv2:enabled bypass port: the watchdog must host-bypass it (active=False),
+                    # not only flip that port, or its stalling run() keeps being called
+                    check("watchdog turns the stalling plug-in off (enabled=False, active=False) while the track stays",
+                          info4_err is None and len(delay_plugs) == 1 and delay_plugs[0].get("enabled") is False
+                          and delay_plugs[0].get("active") is False,
                           info4_err or json.dumps(info4))
-                    _, clr_err = tool("plugin_blocklist", {"action": "clear_bypassed", "id": "urn:ardour:a-delay"})
+                    delay_index = delay_plugs[0].get("index", 0) if delay_plugs else 0
+                    _, clr_other_err = tool("plugin_blocklist", {"action": "clear_bypassed", "id": "urn:hypnomix:not-this-one"})
+                    st4o, _ = tool("plugin_scan_status")
+                    check("clear_bypassed for another id leaves the entry",
+                          clr_other_err is None and any(b.get("id") == "urn:ardour:a-delay" for b in (st4o or {}).get("bypassed", [])),
+                          clr_other_err or json.dumps(st4o))
+                    _, save4_err = tool("session_save")
+                    check("session_save succeeds after the watchdog bypass", save4_err is None, str(save4_err or ""))
+
+                    # 6b. The bypass is saved with the session, so the report must survive a restart too.
+                    stop_engine(proc)
+                    proc = None
+                    proc, ready4b, detail4b = start_engine(new_session=False, tag="run4b")
+                    check("engine restarts after the watchdog bypass", ready4b, detail4b)
+                    if not ready4b:
+                        raise _Abort
                     st4b, _ = tool("plugin_scan_status")
-                    check("clear_bypassed clears watchdog bypassed entry",
-                          clr_err is None and not any(b.get("id") == "urn:ardour:a-delay" for b in (st4b or {}).get("bypassed", [])),
-                          clr_err or json.dumps(st4b))
+                    info4b, _ = tool("track_get_info", {"id": track_id})
+                    delay4b = [p for p in (info4b or {}).get("plugins", []) if "delay" in p.get("name", "").lower()]
+                    check("bypassed entry and the plug-in's off state survive a restart",
+                          any(b.get("id") == "urn:ardour:a-delay" for b in (st4b or {}).get("bypassed", []))
+                          and len(delay4b) == 1 and delay4b[0].get("active") is False,
+                          json.dumps(st4b.get("bypassed") if st4b else None) + " " + json.dumps(delay4b))
+                    _, en_err = tool("plugin_set_enabled", {"id": track_id, "pluginIndex": delay_index, "enabled": True})
+                    st4c, _ = tool("plugin_scan_status")
+                    info4c, _ = tool("track_get_info", {"id": track_id})
+                    delay4c = [p for p in (info4c or {}).get("plugins", []) if "delay" in p.get("name", "").lower()]
+                    check("re-enabling the plug-in clears its bypassed entry",
+                          en_err is None and not any(b.get("id") == "urn:ardour:a-delay" for b in (st4c or {}).get("bypassed", []))
+                          and len(delay4c) == 1 and delay4c[0].get("active") is True,
+                          en_err or json.dumps(st4c) + " " + json.dumps(delay4c))
+                    _, save4c_err = tool("session_save")
+                    check("session_save succeeds after re-enabling", save4c_err is None, str(save4c_err or ""))
 
                     # 7. Hang test: the plug-in call never returns in time. The non-RT monitor must
                     #    blocklist it and end the engine on purpose (exit 75), and the next start
@@ -318,6 +391,49 @@ try:
                               info6_err is None and (info6 or {}).get("name") == "IsoTrack"
                               and not any("delay" in n.lower() for n in names6),
                               info6_err or json.dumps(info6))
+
+                        # 8. A real plug-in whose run() never returns: a scratch LV2 built here, default
+                        #    hang limit. The engine must blocklist it and exit 75 instead of freezing.
+                        cc = shutil.which("cc")
+                        if not check("C compiler available for the hanging scratch LV2 plug-in", bool(cc)):
+                            raise _Abort
+                        hang_lv2 = os.path.join(scratch, "lv2-hang", "hx-hangtest.lv2")
+                        shutil.rmtree(os.path.dirname(hang_lv2), ignore_errors=True)
+                        os.makedirs(hang_lv2)
+                        with open(os.path.join(scratch, "hangtest.c"), "w") as f:
+                            f.write(HANG_LV2_C)
+                        cc_rc = subprocess.call([cc, "-O1", "-dynamiclib", "-o", os.path.join(hang_lv2, "hangtest.dylib"),
+                                                 os.path.join(scratch, "hangtest.c")])
+                        with open(os.path.join(hang_lv2, "manifest.ttl"), "w") as f:
+                            f.write(HANG_LV2_MANIFEST)
+                        with open(os.path.join(hang_lv2, "hangtest.ttl"), "w") as f:
+                            f.write(HANG_LV2_TTL)
+                        check("built the hanging scratch LV2 plug-in", cc_rc == 0, f"cc rc={cc_rc}")
+                        stop_engine(proc)
+                        proc = None
+                        proc, ready7, detail7 = start_engine(
+                            new_session=False, tag="run7",
+                            extra_env={"LV2_PATH": os.path.dirname(hang_lv2) + os.pathsep + env["LV2_PATH"]})
+                        check("engine starts with the hanging scratch plug-in on LV2_PATH", ready7, detail7)
+                        if ready7:
+                            t_add = time.time()
+                            try:
+                                tool("plugin_add", {"id": track_id, "uniqueId": "urn:hypnomix:test:hangtest"}, timeout=20)
+                            except Exception:
+                                pass  # the engine may exit before it answers
+                            try:
+                                rc7 = proc.wait(30)
+                            except subprocess.TimeoutExpired:
+                                rc7 = None
+                            check("a plug-in whose run() never returns ends the engine with exit 75 (no freeze)",
+                                  rc7 == 75, f"rc={rc7} after {time.time() - t_add:.1f} s")
+                            proc = None
+                            bl_txt = os.path.join(cfg_dir, "plugin_blocklist.txt")
+                            bl_body = open(bl_txt).read() if os.path.exists(bl_txt) else ""
+                            check("the hanging plug-in is written to the blocklist",
+                                  "urn:hypnomix:test:hangtest\t" in bl_body, bl_body)
+except _Abort:
+    pass
 finally:
     stop_engine(proc)
 

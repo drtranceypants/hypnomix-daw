@@ -105,7 +105,7 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/list_available`
 - `plugin/rescan` (Hypnomix: out-of-process scan for VST3, AU, VST, LV2 with per-plug-in timeout and failure list)
 - `plugin/scan_status` (Hypnomix: current plug-in scan progress, counts per format, watchdog-bypassed plug-ins, and scanner helper availability)
-- `plugin/blocklist` (Hypnomix: list or remove plug-ins blocklisted after crashing the engine on load)
+- `plugin/blocklist` (Hypnomix: list or remove plug-ins blocklisted after crashing the engine on load or hanging the audio thread; `clear_bypassed` clears watchdog-bypassed entries, all or one `id`)
 - `plugin/add`
 - `plugin/remove`
 - `plugin/reorder`

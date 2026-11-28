@@ -129,8 +129,10 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 - Plug-in host isolation (branch `neon/r24-eng-plugin-host-isolation`): in review. Scan-failed and blocklisted
   plug-ins are refused by `plugin_add`; a plug-in that crashed the engine while loading is blocklisted at the next start
   (MCP `plugin_blocklist`) and sessions holding it open with it bypassed; slow process calls are bypassed and listed
-  under `bypassed` in `plugin_scan_status` (`hypnomix/tests/plugin_isolation_test.py`). Still open: a process call
-  that hangs forever still stops the engine.
+  under `bypassed` in `plugin_scan_status` (kept across restarts); a process call that never returns makes a
+  monitor thread blocklist the plug-in and end the engine with exit code 75, so the next start skips it
+  (`hypnomix/tests/plugin_isolation_test.py`, with a deliberately hanging scratch LV2 plug-in). Still open: the
+  app must restart the engine on exit 75 and show the blocklist and `bypassed` list.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

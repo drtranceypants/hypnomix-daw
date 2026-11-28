@@ -248,9 +248,12 @@ the same updater and the same virus-scanned release process. The full download c
   plug-in the last scan marked failed or timed out, or one on the blocklist, with a one-line reason. A `loading <id>`
   marker in the engine config folder is written before a plug-in is created and cleared after; if it is still there at
   the next start, that plug-in goes on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A session that
-  holds a blocklisted plug-in still opens, with a placeholder that keeps its settings. A process call that returns
-  later than `HYPNOMIX_PLUGIN_WATCHDOG_MS` (500 ms) deactivates the plug-in and is listed under `bypassed` in
-  `plugin_scan_status`; a call that never returns is not rescued yet. Test: `hypnomix/tests/plugin_isolation_test.py`.
+  holds a blocklisted plug-in still opens, with a placeholder that keeps its settings. Two process calls in a row
+  that return later than `HYPNOMIX_PLUGIN_WATCHDOG_MS` (500 ms) deactivate the plug-in, which is listed under
+  `bypassed` in `plugin_scan_status` (kept in `plugin_watchdog_bypassed.txt` until it is re-enabled or cleared with
+  `plugin_blocklist` `clear_bypassed`). A call still running after `HYPNOMIX_PLUGIN_HANG_MS` (3 s) makes a non-RT
+  monitor thread blocklist the plug-in and end the engine with exit code 75; the next start skips it. The audio thread
+  only claims a preallocated slot (no locks, no allocation). Test: `hypnomix/tests/plugin_isolation_test.py`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

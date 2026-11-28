@@ -10289,6 +10289,7 @@ hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
 		}
 		removed = mgr.blocklist_remove (target_id);
 	} else if (action == "clear_bypassed") {
+		target_id = root.get<std::string> ("params.arguments.id", "");
 		if (!target_id.empty ()) {
 			mgr.clear_watchdog_bypassed_for (target_id);
 		} else {
@@ -13131,6 +13132,10 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 
 		/* Match OSC route_plugin_activate/deactivate behavior. */
 		if (*enabled) {
+			if (std::shared_ptr<ARDOUR::Plugin> pl = pi->plugin ()) {
+				/* re-enabling clears a watchdog 'bypassed' entry, as PluginInsert::enable does */
+				ARDOUR::PluginManager::instance ().clear_watchdog_bypassed_for (pl->unique_id ());
+			}
 			pi->activate ();
 		} else {
 			pi->deactivate ();

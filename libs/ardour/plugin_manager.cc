@@ -783,6 +783,8 @@ PluginManager::load_blocklist ()
 		}
 	}
 
+	load_watchdog_bypassed_locked ();
+
 	auto consume_marker = [&] (std::string const& marker_path) {
 		std::ifstream in (marker_path.c_str ());
 		std::string   line;
@@ -820,6 +822,73 @@ PluginManager::load_blocklist ()
 		} catch (...) {
 		}
 	}
+}
+
+std::string
+PluginManager::watchdog_bypassed_file_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_watchdog_bypassed.txt");
+}
+
+/* The watchdog's deactivation is saved with the session, so the bypassed list is kept on
+ * disk too: after a reopen the plug-in is still reported as bypassed, with its reason. */
+void
+PluginManager::load_watchdog_bypassed_locked ()
+{
+	_watchdog_bypassed.clear ();
+	const std::string path = watchdog_bypassed_file_path ();
+	if (!Glib::file_test (path, Glib::FILE_TEST_IS_REGULAR)) {
+		return;
+	}
+	std::ifstream in (path.c_str ());
+	std::string   line;
+	while (std::getline (in, line)) {
+		while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+			line.pop_back ();
+		}
+		std::vector<std::string> f;
+		size_t                   pos = 0;
+		for (int k = 0; k < 3; ++k) {
+			const size_t tab = line.find ('\t', pos);
+			if (tab == std::string::npos) {
+				break;
+			}
+			f.push_back (line.substr (pos, tab - pos));
+			pos = tab + 1;
+		}
+		if (f.size () != 3 || f[0].empty ()) {
+			continue;
+		}
+		_watchdog_bypassed.push_back (WatchdogBypassEntry { f[0], f[1], g_ascii_strtoll (f[2].c_str (), nullptr, 10), line.substr (pos) });
+	}
+}
+
+static std::string
+hx_one_field (std::string s)
+{
+	for (auto& c : s) {
+		if (c == '\t' || c == '\n' || c == '\r') {
+			c = ' ';
+		}
+	}
+	return s;
+}
+
+void
+PluginManager::save_watchdog_bypassed_locked () const
+{
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string path = watchdog_bypassed_file_path ();
+	if (_watchdog_bypassed.empty ()) {
+		g_unlink (path.c_str ());
+		return;
+	}
+	std::ofstream out (path.c_str (), std::ios::trunc);
+	for (auto const& e : _watchdog_bypassed) {
+		out << hx_one_field (e.id) << '\t' << hx_one_field (e.name) << '\t' << e.elapsed_ms << '\t' << hx_one_field (e.reason) << '\n';
+	}
+	out.flush ();
 }
 
 void
@@ -1011,7 +1080,9 @@ void
 PluginManager::drain_watchdog_slots ()
 {
 	for (size_t i = 0; i < kWatchdogSlots; ++i) {
-		if (_watchdog_slots[i].state.load (std::memory_order_acquire) != 2) {
+		/* claim the slot: the monitor thread and an MCP status call can both drain */
+		uint32_t expected = 2;
+		if (!_watchdog_slots[i].state.compare_exchange_strong (expected, 3, std::memory_order_acquire)) {
 			continue;
 		}
 		std::string                 id (_watchdog_slots[i].id);
@@ -1023,7 +1094,10 @@ PluginManager::drain_watchdog_slots ()
 
 		record_watchdog_bypass (id, name, elapsed_ms, "Process call stalled past watchdog limit");
 		if (auto pi = insert.lock ()) {
-			pi->enable (false);
+			/* host bypass, not enable (false): with a plug-in bypass port, enable (false)
+			 * re-activates the insert and only flips that port, so the stalling run() would
+			 * keep being called. deactivate () emits ActiveChanged and enabled () reads false. */
+			pi->deactivate ();
 		}
 	}
 }
@@ -1075,10 +1149,12 @@ PluginManager::record_watchdog_bypass (std::string const& id, std::string const&
 		if (e.id == id && e.name == name) {
 			e.elapsed_ms = elapsed_ms;
 			e.reason     = reason;
+			save_watchdog_bypassed_locked ();
 			return;
 		}
 	}
 	_watchdog_bypassed.push_back (WatchdogBypassEntry { id, name, elapsed_ms, reason });
+	save_watchdog_bypassed_locked ();
 }
 
 std::vector<PluginManager::WatchdogBypassEntry>
@@ -1094,6 +1170,7 @@ PluginManager::clear_watchdog_bypassed ()
 {
 	std::lock_guard<std::mutex> lk (_isolation_lock);
 	_watchdog_bypassed.clear ();
+	save_watchdog_bypassed_locked ();
 }
 
 void
@@ -1107,6 +1184,7 @@ PluginManager::clear_watchdog_bypassed_for (std::string const& id)
 	    std::remove_if (_watchdog_bypassed.begin (), _watchdog_bypassed.end (),
 	                    [&] (WatchdogBypassEntry const& e) { return e.id == id; }),
 	    _watchdog_bypassed.end ());
+	save_watchdog_bypassed_locked ();
 }
 
 void

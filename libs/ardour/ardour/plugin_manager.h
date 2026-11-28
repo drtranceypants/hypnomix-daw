@@ -405,6 +405,9 @@ private:
 	void load_blocklist ();
 	void save_blocklist_locked () const;
 	std::string blocklist_file_path () const;
+	void load_watchdog_bypassed_locked ();
+	void save_watchdog_bypassed_locked () const;
+	std::string watchdog_bypassed_file_path () const;
 	std::string loading_marker_path () const;
 	void init_watchdog ();
 	void shutdown_watchdog ();
@@ -412,7 +415,7 @@ private:
 	void drain_watchdog_slots ();
 
 	struct WatchdogBypassSlot {
-		std::atomic<uint32_t>       state { 0 }; /* 0=free, 1=writing, 2=ready */
+		std::atomic<uint32_t>       state { 0 }; /* 0=free, 1=writing, 2=ready, 3=draining */
 		char                        id[256];
 		char                        name[128];
 		int64_t                     elapsed_ms { 0 };
