@@ -113,6 +113,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/get_description`
 - `plugin/set_enabled`
 - `plugin/set_parameter`
+- `device/watch`, `device/unwatch` (Hypnomix: tap a plug-in's input and output for live 64-bin spectrum and/or 50 ms dynamics blocks in the meter stream under `devices["<route_id>/<device_index>"]`; cap of 8 watched devices; unwatched on session close)
+- `device/response` (Hypnomix: real 64-bin magnitude response in dB for built-in ACE EQ; `"no response"` error for other plug-ins)
 
 ## Markers and Ranges
 - `markers/list`

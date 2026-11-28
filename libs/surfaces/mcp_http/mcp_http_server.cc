@@ -129,6 +129,7 @@
 #include "ardour/audio_port.h"
 #include "ardour/export_channel.h"
 
+#include <complex>
 #include "hx_meters.h"
 #include "mcp_http_server.h"
 
@@ -6263,6 +6264,274 @@ hx2_meters_stream_info (const pt::ptree& root, const std::string& id)
 	return hx_result (id, i.running ? "Meter stream: connect a WebSocket to the url" : "The meter stream is not running", st.str ());
 }
 
+static bool
+hx2_device_index_arg (const pt::ptree& root, int& out)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "device", "device_index", "deviceIndex", "plugin_index", "pluginIndex" }, v) || !v || *v < 0 || std::floor (*v) != *v || *v > 100000) {
+		return false;
+	}
+	out = (int)*v;
+	return true;
+}
+
+static std::string
+hx2_device_watch (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "route", "route_id", "routeId", "track_id", "trackId", "device", "device_index", "deviceIndex", "plugin_index", "pluginIndex", "kinds" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "route", "route_id", "routeId", "track_id", "trackId" }).value_or ("");
+	int               dev = -1;
+	if (!hx2_device_index_arg (root, dev)) {
+		return jsonrpc_error (id, -32602, "device must be a whole number >= 0");
+	}
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::string                           err;
+	std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (session, rid, dev, route, err);
+	if (!pi || !route) {
+		return jsonrpc_error (id, -32000, err.empty () ? "Device not found" : err);
+	}
+
+	bool want_spectrum = false;
+	bool want_dynamics = false;
+	if (auto args = root.get_child_optional ("params.arguments")) {
+		if (auto kch = args->get_child_optional ("kinds")) {
+			for (auto const& kv : *kch) {
+				const std::string k = kv.second.get_value<std::string> ();
+				if (k == "spectrum") {
+					want_spectrum = true;
+				} else if (k == "dynamics") {
+					want_dynamics = true;
+				} else {
+					return jsonrpc_error (id, -32602, "Unknown kind: " + k + " (expected spectrum or dynamics)");
+				}
+			}
+		}
+	}
+	if (!want_spectrum && !want_dynamics) {
+		return jsonrpc_error (id, -32602, "kinds must include spectrum and/or dynamics");
+	}
+
+	ArdourSurface::HxDeviceWatchResult r = ArdourSurface::hx_device_watch (route->id ().to_s (), dev, pi, want_spectrum, want_dynamics);
+	if (!r.ok) {
+		return jsonrpc_error (id, -32000, r.error.empty () ? "Could not watch device" : r.error);
+	}
+	std::ostringstream st;
+	st << "{\"ok\":true,\"watching\":" << r.watching << "}";
+	return hx_result (id, "Watching device", st.str ());
+}
+
+static std::string
+hx2_device_unwatch (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "route", "route_id", "routeId", "track_id", "trackId", "device", "device_index", "deviceIndex", "plugin_index", "pluginIndex" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "route", "route_id", "routeId", "track_id", "trackId" }).value_or ("");
+	int               dev = -1;
+	if (!hx2_device_index_arg (root, dev)) {
+		return jsonrpc_error (id, -32602, "device must be a whole number >= 0");
+	}
+	std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (session, rid);
+	const std::string              key_rid = route ? route->id ().to_s () : rid;
+	ArdourSurface::HxDeviceWatchResult r = ArdourSurface::hx_device_unwatch (key_rid, dev);
+	if (!r.ok) {
+		return jsonrpc_error (id, -32000, r.error.empty () ? "Could not unwatch device" : r.error);
+	}
+	std::ostringstream st;
+	st << "{\"ok\":true,\"watching\":" << r.watching << "}";
+	return hx_result (id, "Unwatched device", st.str ());
+}
+
+static double
+aeq_calc_peq (double gdb, double f0, double bw, double sr, double omega)
+{
+	if (fabs (gdb) < 1e-6) {
+		return 1.0;
+	}
+	const double q  = pow (2.0, 0.5 * bw) / (pow (2.0, bw) - 1.0);
+	const double A  = pow (10.0, gdb / 40.0);
+	const double g  = tan (M_PI * (f0 / sr));
+	const double k  = 1.0 / q; /* matches a-eq.c: self->v_filter[i].k * A where v_filter[i].k = 1/(q*A) */
+	const double m1 = k * (A * A - 1.0) / A;
+
+	const std::complex<double> j (0.0, 1.0);
+	const std::complex<double> z   = std::exp (j * omega);
+	const std::complex<double> zz  = std::exp (2.0 * j * omega);
+	const std::complex<double> zm  = z - 1.0;
+	const std::complex<double> zp  = z + 1.0;
+	const std::complex<double> zzm = zz - 1.0;
+
+	const std::complex<double> H = (g * k * zzm + A * (g * zp * (m1 * zm) + (zm * zm + g * g * zp * zp)))
+	                               / (g * k * zzm + A * (zm * zm + g * g * zp * zp));
+	return std::abs (H);
+}
+
+static double
+aeq_calc_lowshelf (double gdb, double f0, double sr, double omega)
+{
+	if (fabs (gdb) < 1e-6) {
+		return 1.0;
+	}
+	const double A  = pow (10.0, gdb / 40.0);
+	const double g  = tan (M_PI * (f0 / sr));
+	const double k  = 1.0 / 0.7071068;
+	const double m0 = 1.0;
+	const double m1 = k * (A - 1.0);
+	const double m2 = A * A - 1.0;
+
+	const std::complex<double> j (0.0, 1.0);
+	const std::complex<double> z   = std::exp (j * omega);
+	const std::complex<double> zz  = std::exp (2.0 * j * omega);
+	const std::complex<double> zm  = z - 1.0;
+	const std::complex<double> zp  = z + 1.0;
+	const std::complex<double> zzm = zz - 1.0;
+
+	const std::complex<double> H = (A * m0 * zm * zm + g * g * (m0 + m2) * zp * zp + sqrt (A) * g * (k * m0 + m1) * zzm)
+	                               / (A * zm * zm + g * g * zp * zp + sqrt (A) * g * k * zzm);
+	return std::abs (H);
+}
+
+static double
+aeq_calc_highshelf (double gdb, double f0, double sr, double omega)
+{
+	if (fabs (gdb) < 1e-6) {
+		return 1.0;
+	}
+	const double A  = pow (10.0, gdb / 40.0);
+	const double g  = tan (M_PI * (f0 / sr));
+	const double k  = 1.0 / 0.7071068;
+	const double m0 = A * A;
+	const double m1 = k * (1.0 - A) * A;
+	const double m2 = 1.0 - A * A;
+
+	const std::complex<double> j (0.0, 1.0);
+	const std::complex<double> z   = std::exp (j * omega);
+	const std::complex<double> zz  = std::exp (2.0 * j * omega);
+	const std::complex<double> zm  = z - 1.0;
+	const std::complex<double> zp  = z + 1.0;
+	const std::complex<double> zzm = zz - 1.0;
+
+	const std::complex<double> H = (sqrt (A) * g * zp * (m1 * zm + sqrt (A) * g * m2 * zp) + m0 * (zm * zm + A * g * g * zp * zp + sqrt (A) * g * k * zzm))
+	                               / (zm * zm + A * g * g * zp * zp + sqrt (A) * g * k * zzm);
+	return std::abs (H);
+}
+
+static double
+aeq_calc_cut (bool highpass, bool on, double freq, double slope_db, double sr, double omega)
+{
+	if (!on) {
+		return 1.0;
+	}
+	const double hi    = 0.45 * sr;
+	const double f0    = std::max (10.0, std::min (hi, freq));
+	const int    order = slope_db < 18.0 ? 2 : (slope_db < 36.0 ? 4 : 8);
+	const double g     = tan (M_PI * (f0 / sr));
+	const double w     = tan (0.5 * omega) / g;
+	double       mag   = 1.0;
+	for (int j = 0; j < order / 2; ++j) {
+		const double q   = 1.0 / (2.0 * cos ((2.0 * j + 1.0) * M_PI / (2.0 * order)));
+		const double k   = 1.0 / q;
+		const double re  = 1.0 - w * w;
+		const double im  = k * w;
+		const double den = sqrt (re * re + im * im);
+		mag *= highpass ? (w * w) / den : 1.0 / den;
+	}
+	return mag;
+}
+
+static std::string
+hx2_device_response (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "route", "route_id", "routeId", "track_id", "trackId", "device", "device_index", "deviceIndex", "plugin_index", "pluginIndex" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "route", "route_id", "routeId", "track_id", "trackId" }).value_or ("");
+	int               dev = -1;
+	if (!hx2_device_index_arg (root, dev)) {
+		return jsonrpc_error (id, -32602, "device must be a whole number >= 0");
+	}
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::string                           err;
+	std::shared_ptr<ARDOUR::PluginInsert> pi = hxg_plugin (session, rid, dev, route, err);
+	if (!pi || !route) {
+		return jsonrpc_error (id, -32000, err.empty () ? "Device not found" : err);
+	}
+	std::shared_ptr<ARDOUR::Plugin> pl = pi->plugin ();
+	if (!pl || pl->unique_id () != "urn:ardour:a-eq") {
+		return jsonrpc_error (id, -32000, "no response");
+	}
+
+	auto pval = [&] (uint32_t port_idx, double def) -> double {
+		if (port_idx >= pl->parameter_count ()) {
+			return def;
+		}
+		float v = pl->get_parameter (port_idx);
+		return std::isfinite (v) ? (double)v : def;
+	};
+
+	const double sr      = std::max (8000.0, (double)session.nominal_sample_rate ());
+	const bool   enabled = pi->enabled () && (pval (23, 1.0) > 0.0);
+
+	const double freql   = pval (0, 80.0);
+	const double gainl   = (enabled && pval (17, 1.0) > 0.0) ? pval (1, 0.0) : 0.0;
+	const double freq[4] = { pval (2, 160.0), pval (5, 400.0), pval (8, 1250.0), pval (11, 2500.0) };
+	const double gain[4] = {
+		(enabled && pval (18, 1.0) > 0.0) ? pval (3, 0.0) : 0.0,
+		(enabled && pval (19, 1.0) > 0.0) ? pval (6, 0.0) : 0.0,
+		(enabled && pval (20, 1.0) > 0.0) ? pval (9, 0.0) : 0.0,
+		(enabled && pval (21, 1.0) > 0.0) ? pval (12, 0.0) : 0.0
+	};
+	const double bw[4]   = { pval (4, 1.0), pval (7, 1.0), pval (10, 1.0), pval (13, 1.0) };
+	const double freqh   = pval (14, 8000.0);
+	const double gainh   = (enabled && pval (22, 1.0) > 0.0) ? pval (15, 0.0) : 0.0;
+	const double master  = enabled ? pval (16, 0.0) : 0.0;
+	const bool   hp_on   = enabled && (pval (26, 0.0) > 0.0);
+	const double hp_freq = pval (27, 80.0);
+	const double hp_slp  = pval (28, 12.0);
+	const bool   lp_on   = enabled && (pval (29, 0.0) > 0.0);
+	const double lp_freq = pval (30, 16000.0);
+	const double lp_slp  = pval (31, 12.0);
+
+	std::ostringstream st;
+	st << "{\"freqs\":[";
+	double freqs[64];
+	double dbs[64];
+	for (int i = 0; i < 64; ++i) {
+		freqs[i] = 20.0 * pow (1000.0, (double)i / 63.0);
+		if (!enabled) {
+			dbs[i] = 0.0;
+		} else {
+			const double omega = freqs[i] * 2.0 * M_PI / sr;
+			double       mag   = 1.0;
+			mag *= aeq_calc_lowshelf (gainl, freql, sr, omega);
+			for (int b = 0; b < 4; ++b) {
+				mag *= aeq_calc_peq (gain[b], freq[b], bw[b], sr, omega);
+			}
+			mag *= aeq_calc_highshelf (gainh, freqh, sr, omega);
+			mag *= aeq_calc_cut (true, hp_on, hp_freq, hp_slp, sr, omega);
+			mag *= aeq_calc_cut (false, lp_on, lp_freq, lp_slp, sr, omega);
+			const double db = (mag > 1e-6 ? 20.0 * log10 (mag) : -120.0) + master;
+			dbs[i]          = std::max (-120.0, db);
+		}
+		char b[32];
+		snprintf (b, sizeof (b), "%s%.2f", i ? "," : "", freqs[i]);
+		st << b;
+	}
+	st << "],\"db\":[";
+	for (int i = 0; i < 64; ++i) {
+		char b[32];
+		snprintf (b, sizeof (b), "%s%.2f", i ? "," : "", dbs[i]);
+		st << b;
+	}
+	st << "]}";
+	return hx_result (id, "Device frequency response", st.str ());
+}
+
 /* ---- track/bounce: one track through its own chain (its output ports, post-fader and pan) ---- */
 
 static std::string
@@ -6625,6 +6894,12 @@ dispatch_hx2_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 {
 	if (tool_name == "meters/stream_info") {
 		response = hx_guarded (id, [&] { return hx2_meters_stream_info (root, id); });
+	} else if (tool_name == "device/watch" || tool_name == "device_watch") {
+		response = hx_guarded (id, [&] { return hx2_device_watch (session, root, id); });
+	} else if (tool_name == "device/unwatch" || tool_name == "device_unwatch") {
+		response = hx_guarded (id, [&] { return hx2_device_unwatch (session, root, id); });
+	} else if (tool_name == "device/response" || tool_name == "device_response") {
+		response = hx_guarded (id, [&] { return hx2_device_response (session, root, id); });
 	} else if (tool_name == "track/bounce") {
 		response = hx_guarded (id, [&] { return hx2_track_bounce (session, loop, root, id); });
 	} else if (tool_name == "session/get_card") {

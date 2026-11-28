@@ -66,6 +66,8 @@ run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev
 run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engine/engine-dev --port 5071 --scratch "$SCR/plugin-scan"
 # Plug-in host isolation (r24-eng-plugin-host-isolation): scan failure guard, crash blocklist, session reopen bypass
 run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypnomix/engine/engine-dev --port 5160 --scratch "$SCR/plugin-isolation"
+# Live device taps (r25-eng-device-taps): device_watch, device_unwatch, device_response, spectrum/dynamics in meter stream
+run device_taps "$PY" hypnomix/tests/device_taps_test.py --engine hypnomix/engine/engine-dev --port 5170 --scratch "$SCR/device-taps"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

@@ -4860,6 +4860,145 @@ R"mcp(
       }
     },
     {
+      "name": "device_watch",
+      "title": "Watch Device Signal",
+      "description": "Tap a plug-in's input and output for live spectrum (64 log-spaced 1/6-oct bins, 20 Hz-20 kHz, dBFS floor -120) and/or dynamics (50 ms blocks with in_rms, in_peak, out_rms, out_peak, gr) in the meter stream under frame.devices[\"<route_id>/<device_index>\"]. Cap of 8 watched devices; unwatched automatically on session close.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "route",
+          "device",
+          "kinds"
+        ],
+        "properties": {
+          "route": {
+            "type": "string",
+            "description": "Route ID or name (e.g. track ID or 'Master')."
+          },
+          "device": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the route."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "spectrum",
+                "dynamics"
+              ]
+            },
+            "minItems": 1,
+            "description": "Analysis kinds to stream for this device."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "watching"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "watching": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "device_unwatch",
+      "title": "Unwatch Device Signal",
+      "description": "Stop tapping a watched plug-in's input and output for the meter stream.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "route",
+          "device"
+        ],
+        "properties": {
+          "route": {
+            "type": "string",
+            "description": "Route ID or name."
+          },
+          "device": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the route."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "watching"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "watching": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "device_response",
+      "title": "Device Frequency Response",
+      "description": "Return a plug-in's real magnitude response (dB) at the 64 log-spaced frequencies (20 Hz-20 kHz). Supported for built-in ACE EQ (urn:ardour:a-eq); returns error 'no response' for plug-ins that cannot provide one.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "route",
+          "device"
+        ],
+        "properties": {
+          "route": {
+            "type": "string",
+            "description": "Route ID or name."
+          },
+          "device": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the route."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "freqs",
+          "db"
+        ],
+        "properties": {
+          "freqs": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "db": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "meters_stream_info",
       "title": "Meter Stream",
       "description": "Where the live meter stream is: a WebSocket on its own loopback port, ws://127.0.0.1:PORT/meters?token=TOKEN (the token is only given here; Origin must be absent or loopback). About 20 frames a second: per-route peak / RMS / momentary, short-term and integrated LUFS / estimated true peak / correlation / 8 band levels, the master's the same, the playhead sample and rolling state, and the Hypnomix Probe / Main readings. Measured off the audio thread (cpuPercent is the analysis thread's cost).",

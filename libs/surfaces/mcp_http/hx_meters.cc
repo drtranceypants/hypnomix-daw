@@ -49,6 +49,7 @@
 #include "pbd/error.h"
 
 #include "ardour/export_status.h"
+#include "ardour/hx_device_tap.h"
 #include "ardour/hx_meter_tap.h"
 #include "ardour/hypnomix_meter.h"
 #include "ardour/meter.h"
@@ -74,6 +75,191 @@ const int      kHBins     = 800;   /* integrated: 0.1 LU bins from -70 to +10 LU
 const size_t   kRing      = 1 << 17; /* per channel: 2.7 s at 48 kHz */
 const char*    kBandNames[8] = { "Sub", "Low", "Low-mid", "Mid", "Upper-mid", "Presence", "Brilliance", "Air" };
 const int      kBandEdges[7] = { 60, 120, 250, 500, 2000, 4000, 8000 };
+
+const size_t   kMaxWatchedDevices = 8;
+const size_t   kFftN              = 2048;
+const int      kSpecBins          = 64;
+const double   kDbFloor           = -120.0;
+
+double
+clamp_db (double v)
+{
+	if (!std::isfinite (v) || v < kDbFloor) {
+		return kDbFloor;
+	}
+	return v;
+}
+
+/* Precomputed Hann window, FFT bit-reversal & twiddles, and 64 log-spaced center frequencies */
+struct FftTables {
+	float    hann[kFftN];
+	uint16_t bitrev[kFftN];
+	float    tw_re[kFftN / 2];
+	float    tw_im[kFftN / 2];
+	double   freqs[kSpecBins];
+	double   f_lo[kSpecBins];
+	double   f_hi[kSpecBins];
+
+	FftTables ()
+	{
+		for (size_t i = 0; i < kFftN; ++i) {
+			hann[i] = (float)(0.5 * (1.0 - cos (2.0 * M_PI * (double)i / (double)kFftN)));
+		}
+		for (size_t i = 0, j = 0; i < kFftN; ++i) {
+			bitrev[i] = (uint16_t)j;
+			size_t bit = kFftN >> 1;
+			for (; j & bit; bit >>= 1) {
+				j ^= bit;
+			}
+			j ^= bit;
+		}
+		for (size_t k = 0; k < kFftN / 2; ++k) {
+			const double ang = -2.0 * M_PI * (double)k / (double)kFftN;
+			tw_re[k]         = (float)cos (ang);
+			tw_im[k]         = (float)sin (ang);
+		}
+		const double sixth_oct = pow (2.0, 1.0 / 12.0);
+		for (int i = 0; i < kSpecBins; ++i) {
+			freqs[i] = 20.0 * pow (1000.0, (double)i / 63.0);
+			f_lo[i]  = freqs[i] / sixth_oct;
+			f_hi[i]  = freqs[i] * sixth_oct;
+		}
+	}
+};
+
+FftTables const&
+fft_tables ()
+{
+	static const FftTables t;
+	return t;
+}
+
+/* In-place radix-2 Cooley-Tukey FFT using precomputed bit-reversal and twiddle tables */
+void
+fft_radix2 (float* re, float* im, FftTables const& tbl)
+{
+	for (size_t i = 0; i < kFftN; ++i) {
+		const size_t j = tbl.bitrev[i];
+		if (i < j) {
+			std::swap (re[i], re[j]);
+			std::swap (im[i], im[j]);
+		}
+	}
+	for (size_t len = 2; len <= kFftN; len <<= 1) {
+		const size_t half = len >> 1;
+		const size_t step = kFftN / len;
+		for (size_t i = 0; i < kFftN; i += len) {
+			size_t tw = 0;
+			for (size_t j = 0; j < half; ++j, tw += step) {
+				const size_t u  = i + j;
+				const size_t v  = u + half;
+				const float  wr = tbl.tw_re[tw];
+				const float  wi = tbl.tw_im[tw];
+				const float  vr = re[v] * wr - im[v] * wi;
+				const float  vi = re[v] * wi + im[v] * wr;
+				re[v] = re[u] - vr;
+				im[v] = im[u] - vi;
+				re[u] += vr;
+				im[u] += vi;
+			}
+		}
+	}
+}
+
+void
+compute_spectrum_64 (float const* ring, size_t ring_pos, double sr, double out_db[kSpecBins])
+{
+	FftTables const& tbl = fft_tables ();
+	float            re[kFftN];
+	float            im[kFftN];
+	for (size_t i = 0; i < kFftN; ++i) {
+		const size_t idx = (ring_pos + i) & (kFftN - 1);
+		re[i]            = ring[idx] * tbl.hann[i];
+		im[i]            = 0.f;
+	}
+	fft_radix2 (re, im, tbl);
+
+	const size_t half = kFftN / 2;
+	double       pwr[half + 1];
+	for (size_t k = 0; k <= half; ++k) {
+		const double scale = (k == 0 || k == half) ? (2.0 / (double)kFftN) : (4.0 / (double)kFftN);
+		pwr[k]             = ((double)re[k] * re[k] + (double)im[k] * im[k]) * (scale * scale);
+	}
+
+	const double bin_hz = sr / (double)kFftN;
+	for (int i = 0; i < kSpecBins; ++i) {
+		int k_lo = (int)ceil (tbl.f_lo[i] / bin_hz);
+		int k_hi = (int)floor (tbl.f_hi[i] / bin_hz);
+		if (k_lo < 1) {
+			k_lo = 1;
+		}
+		if (k_hi > (int)half) {
+			k_hi = (int)half;
+		}
+		double p = 0.0;
+		if (k_lo <= k_hi) {
+			for (int k = k_lo; k <= k_hi; ++k) {
+				p += pwr[k];
+			}
+			p /= (double)(k_hi - k_lo + 1);
+		} else {
+			const double fk = tbl.freqs[i] / bin_hz;
+			const int    k0 = std::max (1, std::min ((int)half - 1, (int)floor (fk)));
+			const double frac = std::max (0.0, std::min (1.0, fk - k0));
+			p = pwr[k0] * (1.0 - frac) + pwr[k0 + 1] * frac;
+		}
+		out_db[i] = p > 1e-12 ? clamp_db (10.0 * log10 (p)) : kDbFloor;
+	}
+}
+
+struct DynBlock {
+	double in_rms   = kDbFloor;
+	double in_peak  = kDbFloor;
+	double out_rms  = kDbFloor;
+	double out_peak = kDbFloor;
+	double gr       = 0.0;
+};
+
+struct WatchedDevice {
+	std::string                           key; /* "<route_id>/<device_index>" */
+	std::string                           route_id;
+	int                                   device_index = 0;
+	ARDOUR::PluginInsert const*           insert_ptr   = nullptr;
+	std::weak_ptr<ARDOUR::PluginInsert>   insert;
+	std::shared_ptr<ARDOUR::HxDeviceTap>  tap;
+	bool                                  want_spectrum = false;
+	bool                                  want_dynamics = false;
+
+	/* gain-reduction output port if the plug-in has one */
+	bool                                  has_gr_port   = false;
+	uint32_t                              gr_control_id = 0;
+
+	/* spectrum rolling buffers (power-of-2 size kFftN) */
+	float                                 pre_ring[kFftN];
+	float                                 post_ring[kFftN];
+	size_t                                pre_pos  = 0;
+	size_t                                post_pos = 0;
+	double                                pre_db[kSpecBins];
+	double                                post_db[kSpecBins];
+
+	/* dynamics 50 ms block accumulator */
+	uint32_t                              dyn_fill   = 0;
+	double                                dyn_in_sq  = 0.0;
+	double                                dyn_in_pk  = 0.0;
+	double                                dyn_out_sq = 0.0;
+	double                                dyn_out_pk = 0.0;
+	std::vector<DynBlock>                 pending_blocks;
+	DynBlock                              last_block;
+	bool                                  has_last_block = false;
+
+	WatchedDevice ()
+	{
+		std::fill (pre_ring, pre_ring + kFftN, 0.f);
+		std::fill (post_ring, post_ring + kFftN, 0.f);
+		std::fill (pre_db, pre_db + kSpecBins, kDbFloor);
+		std::fill (post_db, post_db + kSpecBins, kDbFloor);
+	}
+};
 
 std::string
 jesc (const std::string& s)
@@ -273,7 +459,11 @@ public:
 	int  start ();
 	void stop ();
 
-	HxMetersInfo info ();
+	HxMetersInfo        info ();
+	HxDeviceWatchResult watch_device (std::string const& route_id, int device_index,
+	                                  std::shared_ptr<ARDOUR::PluginInsert> insert,
+	                                  bool want_spectrum, bool want_dynamics);
+	HxDeviceWatchResult unwatch_device (std::string const& route_id, int device_index);
 
 private:
 	struct Client {
@@ -314,11 +504,17 @@ private:
 	std::vector<float>                  _bl, _br;
 	bool                                _was_rolling = false;
 
+	/* watched device taps (shared between MCP thread and analysis thread) */
+	std::mutex                                 _watch_m;
+	std::vector<std::unique_ptr<WatchedDevice>> _watched;
+	std::vector<float>                         _din, _dout;
+
 	void service ();
 	void analysis ();
 	bool reconcile ();
 	void refresh_devices (Probe&);
 	void measure ();
+	void measure_devices (double sr, uint32_t block_len);
 	std::string build_frame (uint64_t seq, bool devices_due);
 	std::string build_layout ();
 	std::string hello () const;
@@ -397,6 +593,11 @@ HxMeterServer::stop ()
 		ARDOUR::HxMeterTap::detach (p->meter.get ());
 	}
 	_probes.clear ();
+	{
+		std::lock_guard<std::mutex> lk (_watch_m);
+		ARDOUR::HxDeviceTap::detach_all ();
+		_watched.clear ();
+	}
 	lws_context_destroy (_context);
 	_context = 0;
 	_clients.clear ();
@@ -660,6 +861,216 @@ HxMeterServer::measure ()
 		dropped += p->tap->dropped ();
 	}
 	_dropped = dropped;
+	measure_devices (sr, block_len);
+}
+
+static bool
+find_gr_output_port (std::shared_ptr<ARDOUR::Plugin> const& pl, uint32_t& out_cid)
+{
+	if (!pl) {
+		return false;
+	}
+	bool ok = false;
+	for (uint32_t ppi = 0; ppi < pl->parameter_count (); ++ppi) {
+		const uint32_t cid = pl->nth_parameter (ppi, ok);
+		if (!ok || !pl->parameter_is_output (cid) || !pl->parameter_is_control (cid)) {
+			continue;
+		}
+		ARDOUR::ParameterDescriptor pd;
+		if (pl->get_parameter_descriptor (cid, pd) != 0) {
+			continue;
+		}
+		std::string lo = pd.label;
+		std::transform (lo.begin (), lo.end (), lo.begin (), ::tolower);
+		if (lo.find ("gain reduction") != std::string::npos || lo == "gr" || lo == "gain_reduction") {
+			out_cid = cid;
+			return true;
+		}
+	}
+	return false;
+}
+
+HxDeviceWatchResult
+HxMeterServer::watch_device (std::string const& route_id, int device_index,
+                             std::shared_ptr<ARDOUR::PluginInsert> insert,
+                             bool want_spectrum, bool want_dynamics)
+{
+	HxDeviceWatchResult res;
+	if (!insert) {
+		res.error = "Device not found";
+		return res;
+	}
+	const std::string key = route_id + "/" + std::to_string (device_index);
+	std::lock_guard<std::mutex> lk (_watch_m);
+
+	/* Prune any expired inserts first so they don't count against the cap */
+	for (auto it = _watched.begin (); it != _watched.end ();) {
+		if ((*it)->insert.expired ()) {
+			ARDOUR::HxDeviceTap::detach ((*it)->insert_ptr);
+			it = _watched.erase (it);
+		} else {
+			++it;
+		}
+	}
+
+	for (auto& w : _watched) {
+		if (w->key == key) {
+			w->want_spectrum = want_spectrum;
+			w->want_dynamics = want_dynamics;
+			if (w->insert_ptr != insert.get ()) {
+				ARDOUR::HxDeviceTap::detach (w->insert_ptr);
+				w->insert_ptr = insert.get ();
+				w->insert     = insert;
+				w->tap.reset (new ARDOUR::HxDeviceTap (kRing));
+				ARDOUR::HxDeviceTap::attach (w->insert_ptr, w->tap);
+				w->has_gr_port = find_gr_output_port (insert->plugin (), w->gr_control_id);
+			}
+			res.ok       = true;
+			res.watching = _watched.size ();
+			return res;
+		}
+	}
+
+	if (_watched.size () >= kMaxWatchedDevices) {
+		res.ok       = false;
+		res.watching = _watched.size ();
+		res.error    = "Maximum of 8 watched devices reached";
+		return res;
+	}
+
+	std::unique_ptr<WatchedDevice> w (new WatchedDevice);
+	w->key           = key;
+	w->route_id      = route_id;
+	w->device_index  = device_index;
+	w->insert_ptr    = insert.get ();
+	w->insert        = insert;
+	w->want_spectrum = want_spectrum;
+	w->want_dynamics = want_dynamics;
+	w->tap.reset (new ARDOUR::HxDeviceTap (kRing));
+	w->has_gr_port = find_gr_output_port (insert->plugin (), w->gr_control_id);
+
+	if (!ARDOUR::HxDeviceTap::attach (w->insert_ptr, w->tap)) {
+		res.ok       = false;
+		res.watching = _watched.size ();
+		res.error    = "Could not attach device tap";
+		return res;
+	}
+	_watched.push_back (std::move (w));
+	res.ok       = true;
+	res.watching = _watched.size ();
+	return res;
+}
+
+HxDeviceWatchResult
+HxMeterServer::unwatch_device (std::string const& route_id, int device_index)
+{
+	HxDeviceWatchResult res;
+	const std::string key = route_id + "/" + std::to_string (device_index);
+	std::lock_guard<std::mutex> lk (_watch_m);
+	for (auto it = _watched.begin (); it != _watched.end (); ++it) {
+		if ((*it)->key == key) {
+			ARDOUR::HxDeviceTap::detach ((*it)->insert_ptr);
+			_watched.erase (it);
+			break;
+		}
+	}
+	res.ok       = true;
+	res.watching = _watched.size ();
+	return res;
+}
+
+void
+HxMeterServer::measure_devices (double sr, uint32_t block_len)
+{
+	std::lock_guard<std::mutex> lk (_watch_m);
+	if (_watched.empty ()) {
+		return;
+	}
+	if (_din.size () < 8192) {
+		_din.resize (8192);
+		_dout.resize (8192);
+	}
+
+	for (auto it = _watched.begin (); it != _watched.end ();) {
+		WatchedDevice& w = **it;
+		std::shared_ptr<ARDOUR::PluginInsert> pi = w.insert.lock ();
+		if (!pi) {
+			ARDOUR::HxDeviceTap::detach (w.insert_ptr);
+			it = _watched.erase (it);
+			continue;
+		}
+		std::shared_ptr<ARDOUR::Plugin> pl = pi->plugin ();
+
+		size_t n_in  = w.tap->read_space_in ();
+		size_t n_out = w.tap->read_space_out ();
+		size_t avail = std::min (n_in, n_out);
+
+		while (avail > 0) {
+			size_t take = std::min (avail, _din.size ());
+			size_t r1   = w.tap->read_in (_din.data (), take);
+			size_t r2   = w.tap->read_out (_dout.data (), r1);
+			size_t n    = std::min (r1, r2);
+			if (n == 0) {
+				break;
+			}
+			avail -= n;
+
+			for (size_t i = 0; i < n; ++i) {
+				const float s_in  = _din[i];
+				const float s_out = _dout[i];
+
+				if (w.want_spectrum) {
+					w.pre_ring[w.pre_pos]   = s_in;
+					w.post_ring[w.post_pos] = s_out;
+					w.pre_pos               = (w.pre_pos + 1) & (kFftN - 1);
+					w.post_pos              = (w.post_pos + 1) & (kFftN - 1);
+				}
+
+				if (w.want_dynamics) {
+					const double ai = fabs ((double)s_in);
+					const double ao = fabs ((double)s_out);
+					w.dyn_in_sq  += (double)s_in * (double)s_in;
+					w.dyn_out_sq += (double)s_out * (double)s_out;
+					if (ai > w.dyn_in_pk) {
+						w.dyn_in_pk = ai;
+					}
+					if (ao > w.dyn_out_pk) {
+						w.dyn_out_pk = ao;
+					}
+					if (++w.dyn_fill >= block_len) {
+						DynBlock blk;
+						blk.in_rms   = clamp_db (db_ms (w.dyn_in_sq / (double)block_len));
+						blk.in_peak  = clamp_db (db_amp (w.dyn_in_pk));
+						blk.out_rms  = clamp_db (db_ms (w.dyn_out_sq / (double)block_len));
+						blk.out_peak = clamp_db (db_amp (w.dyn_out_pk));
+						if (w.has_gr_port && pl) {
+							float v = pl->get_parameter (w.gr_control_id);
+							blk.gr  = std::isfinite (v) ? (double)v : 0.0;
+						} else {
+							blk.gr = blk.out_rms - blk.in_rms;
+						}
+						if (w.pending_blocks.size () >= 8) {
+							w.pending_blocks.erase (w.pending_blocks.begin ());
+						}
+						w.pending_blocks.push_back (blk);
+						w.last_block     = blk;
+						w.has_last_block = true;
+						w.dyn_fill       = 0;
+						w.dyn_in_sq      = 0.0;
+						w.dyn_in_pk      = 0.0;
+						w.dyn_out_sq     = 0.0;
+						w.dyn_out_pk     = 0.0;
+					}
+				}
+			}
+		}
+
+		if (w.want_spectrum) {
+			compute_spectrum_64 (w.pre_ring, w.pre_pos, sr, w.pre_db);
+			compute_spectrum_64 (w.post_ring, w.post_pos, sr, w.post_db);
+		}
+		++it;
+	}
 }
 
 std::string
@@ -805,7 +1216,60 @@ HxMeterServer::build_frame (uint64_t seq, bool devices_due)
 	}
 	o << "],\"stats\":{\"dropped\":" << _dropped.load () << ",\"cpuPercent\":";
 	num (o, _cpu_percent.load (), -1);
-	o << "}}";
+	o << "}";
+
+	{
+		std::lock_guard<std::mutex> lk (_watch_m);
+		if (!_watched.empty ()) {
+			o << ",\"devices\":{";
+			bool dfirst = true;
+			for (auto& up : _watched) {
+				WatchedDevice& w = *up;
+				o << (dfirst ? "" : ",") << "\"" << jesc (w.key) << "\":{";
+				dfirst = false;
+				bool field_first = true;
+				if (w.want_spectrum) {
+					o << "\"pre\":[";
+					for (int i = 0; i < kSpecBins; ++i) {
+						char b[24];
+						snprintf (b, sizeof (b), "%s%.2f", i ? "," : "", w.pre_db[i]);
+						o << b;
+					}
+					o << "],\"post\":[";
+					for (int i = 0; i < kSpecBins; ++i) {
+						char b[24];
+						snprintf (b, sizeof (b), "%s%.2f", i ? "," : "", w.post_db[i]);
+						o << b;
+					}
+					o << "]";
+					field_first = false;
+				}
+				if (w.want_dynamics) {
+					o << (field_first ? "" : ",") << "\"blocks\":[";
+					auto emit_blk = [&] (DynBlock const& blk, bool comma) {
+						char b[160];
+						snprintf (b, sizeof (b),
+						          "%s{\"in_rms\":%.2f,\"in_peak\":%.2f,\"out_rms\":%.2f,\"out_peak\":%.2f,\"gr\":%.2f}",
+						          comma ? "," : "", blk.in_rms, blk.in_peak, blk.out_rms, blk.out_peak, blk.gr);
+						o << b;
+					};
+					if (!w.pending_blocks.empty ()) {
+						for (size_t k = 0; k < w.pending_blocks.size (); ++k) {
+							emit_blk (w.pending_blocks[k], k > 0);
+						}
+						w.pending_blocks.clear ();
+					} else if (w.has_last_block) {
+						emit_blk (w.last_block, false);
+					}
+					o << "]";
+				}
+				o << "}";
+			}
+			o << "}";
+		}
+	}
+
+	o << "}";
 	return o.str ();
 }
 
@@ -1137,4 +1601,30 @@ ArdourSurface::hx_meters_info ()
 		return i;
 	}
 	return g_server->info ();
+}
+
+HxDeviceWatchResult
+ArdourSurface::hx_device_watch (std::string const& route_id, int device_index,
+                                std::shared_ptr<ARDOUR::PluginInsert> insert,
+                                bool want_spectrum, bool want_dynamics)
+{
+	std::lock_guard<std::mutex> lk (g_m);
+	if (!g_server) {
+		HxDeviceWatchResult r;
+		r.error = "The meter stream is not running";
+		return r;
+	}
+	return g_server->watch_device (route_id, device_index, insert, want_spectrum, want_dynamics);
+}
+
+HxDeviceWatchResult
+ArdourSurface::hx_device_unwatch (std::string const& route_id, int device_index)
+{
+	std::lock_guard<std::mutex> lk (g_m);
+	if (!g_server) {
+		HxDeviceWatchResult r;
+		r.error = "The meter stream is not running";
+		return r;
+	}
+	return g_server->unwatch_device (route_id, device_index);
 }

@@ -42,6 +42,7 @@
 #include "ardour/luaproc.h"
 #include "ardour/lv2_plugin.h"
 #include "ardour/plugin.h"
+#include "ardour/hx_device_tap.h"
 #include "ardour/plugin_insert.h"
 #include "ardour/plugin_manager.h"
 #include "ardour/port.h"
@@ -999,6 +1000,8 @@ PluginInsert::connect_and_run (BufferSet& bufs, samplepos_t start, samplepos_t e
 		}
 	}
 
+	HxDeviceTap::feed_in (this, bufs, input_streams ().n_audio (), nframes, offset);
+
 	if (_signal_analysis_collect_nsamples_max > 0) {
 		if (_signal_analysis_collect_nsamples < _signal_analysis_collect_nsamples_max) {
 			samplecnt_t ns = std::min ((samplecnt_t) nframes, _signal_analysis_collect_nsamples_max - _signal_analysis_collect_nsamples);
@@ -1149,6 +1152,8 @@ PluginInsert::connect_and_run (BufferSet& bufs, samplepos_t start, samplepos_t e
 		_signal_analysis_collect_nsamples = 0;
 		latency_changed ();
 	}
+
+	HxDeviceTap::feed_out (this, bufs, output_streams ().n_audio (), nframes, offset);
 
 	if (_signal_analysis_collect_nsamples > l) {
 		assert (_signal_analysis_collect_nsamples_max > 0);
