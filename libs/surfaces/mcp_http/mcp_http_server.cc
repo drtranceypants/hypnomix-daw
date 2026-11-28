@@ -7313,7 +7313,8 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 			if (rl) {
 				for (auto const& r : *rl) {
 					if (r && !r->is_master () && !r->is_monitor () && r->solo_control ()) {
-						job->saved_solos.push_back ({ r, r->solo_control ()->get_value () >= 0.5 });
+						/* self-solo only: soloed () also counts implicit solo from up/downstream routes */
+						job->saved_solos.push_back ({ r, r->solo_control ()->self_soloed () });
 					}
 				}
 			}

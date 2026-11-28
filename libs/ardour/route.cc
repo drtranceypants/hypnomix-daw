@@ -4760,7 +4760,14 @@ Route::add_export_point (bool pre_fader)
 	 * and right before the fader (_amp).
 	 */
 	_capturing_processor_pre_fader = pre_fader;
-	_capturing_processor.reset (new CapturingProcessor (_session, pre_fader ? 0 : playback_latency (true)));
+	/* pre_fader: the latency from the fader to the common alignment point
+	 * (processors after _amp plus downstream), as playback_latency () does
+	 * from the disk-reader.
+	 */
+	const samplecnt_t cap_latency = pre_fader
+		? _amp->output_latency () + _output->connected_latency (true)
+		: playback_latency (true);
+	_capturing_processor.reset (new CapturingProcessor (_session, cap_latency));
 	configure_processors_unlocked (0, &lw);
 	_capturing_processor->activate ();
 

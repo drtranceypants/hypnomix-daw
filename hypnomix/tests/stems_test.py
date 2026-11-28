@@ -227,6 +227,27 @@ def main():
         check("via_master restored Lead solo=False", lead_solo is False, lead_info)
         mcp.call("track_set_solo", {"id": keys, "value": False})
 
+        # 4b. via_master with Lead soloed (FXBus soloed only by Lead's send): Keys alone in the stem,
+        # and FXBus must not be left self-soloed once Lead is unsoloed again
+        mcp.call("track_set_solo", {"id": lead, "value": True})
+        res_vk = mcp.call("stems_export", {
+            "tracks": [keys], "tap": "via_master", "folder": str(d_vm),
+            "bit_depth": 24, "range": rng, "wait_ms": 60000
+        })
+        check("via_master Keys job done", res_vk["state"] == "done", res_vk)
+        keys_vm_peak = res_vk["stems"][0]["analysis"]["peakDb"]
+        check("via_master Keys stem is Keys alone (~ -18 dBFS)", near(keys_vm_peak, -18.0, 0.5), f"got {keys_vm_peak}")
+        lead_solo2 = mcp.call("track_get_info", {"id": lead}).get("solo")
+        check("via_master restored Lead solo=True", lead_solo2 is True, lead_solo2)
+        mcp.call("track_set_solo", {"id": lead, "value": False})
+        fx_solo = None
+        for _ in range(20):  # the solo change is a queued realtime event
+            time.sleep(0.1)
+            fx_solo = mcp.call("track_get_info", {"id": fx_bus}).get("solo")
+            if fx_solo is False:
+                break
+        check("via_master left FXBus unsoloed (no self-solo from implicit solo)", fx_solo is False, fx_solo)
+
         # 5. sample_rate 48000 + tail_seconds 0.5
         d_sr = scr / "sr48k"
         d_sr.mkdir()
