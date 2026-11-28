@@ -282,6 +282,42 @@ try:
                     check("clear_bypassed clears watchdog bypassed entry",
                           clr_err is None and not any(b.get("id") == "urn:ardour:a-delay" for b in (st4b or {}).get("bypassed", [])),
                           clr_err or json.dumps(st4b))
+
+                    # 7. Hang test: the plug-in call never returns in time. The non-RT monitor must
+                    #    blocklist it and end the engine on purpose (exit 75), and the next start
+                    #    must load the session with the plug-in skipped.
+                    stop_engine(proc)
+                    proc = None
+                    proc, ready5, detail5 = start_engine(
+                        new_session=False,
+                        tag="run5",
+                        extra_env={
+                            "HYPNOMIX_PLUGIN_WATCHDOG_MS": "60000",
+                            "HYPNOMIX_PLUGIN_HANG_MS": "600",
+                            "HYPNOMIX_PLUGIN_WATCHDOG_TEST_SLEEP_MS": "60000",
+                            "HYPNOMIX_PLUGIN_WATCHDOG_TEST_PLUGIN": "urn:ardour:a-delay",
+                        },
+                    )
+                    # The engine may exit before it ever prints READY once the hang trips.
+                    try:
+                        rc = proc.wait(30)
+                    except subprocess.TimeoutExpired:
+                        rc = None
+                    check("hung plug-in ends the engine on purpose (exit 75)", rc == 75, f"rc={rc} ready={ready5}")
+                    proc = None
+                    proc, ready6, detail6 = start_engine(new_session=False, tag="run6")
+                    check("engine restarts after the hang with the plug-in skipped", ready6, detail6)
+                    if ready6:
+                        bl6, bl6_err = tool("plugin_blocklist", {"action": "list"})
+                        ents = [e for e in (bl6 or {}).get("entries", []) if e.get("id") == "urn:ardour:a-delay"]
+                        check("hung plug-in is on the blocklist with a reason",
+                              bl6_err is None and len(ents) == 1, bl6_err or json.dumps(bl6))
+                        info6, info6_err = tool("track_get_info", {"id": track_id})
+                        names6 = [p.get("name", "") for p in (info6 or {}).get("plugins", [])]
+                        check("track is intact and the hung plug-in is not instantiated",
+                              info6_err is None and (info6 or {}).get("name") == "IsoTrack"
+                              and not any("delay" in n.lower() for n in names6),
+                              info6_err or json.dumps(info6))
 finally:
     stop_engine(proc)
 

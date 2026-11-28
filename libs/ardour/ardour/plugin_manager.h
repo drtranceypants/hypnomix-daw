@@ -111,8 +111,9 @@ public:
 	uint32_t           watchdog_strikes_needed () const { return _watchdog_strikes_needed; }
 	int64_t            watchdog_test_sleep_ms () const { return _watchdog_test_sleep_ms; }
 	std::string const& watchdog_test_plugin () const { return _watchdog_test_plugin; }
-	void               rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept;
-	void               rt_watchdog_exit () noexcept;
+	/* returns an in-flight slot (>= 0) or -1 when the table is full; pass it to rt_watchdog_exit */
+	int                rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept;
+	void               rt_watchdog_exit (int slot) noexcept;
 	void               record_watchdog_bypass_rt (const char* id, const char* name, int64_t elapsed_ms, std::weak_ptr<PluginInsert> insert) noexcept;
 
 	void                             record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason);
@@ -428,10 +429,16 @@ private:
 	uint32_t              _watchdog_strikes_needed { 2 };
 	int64_t               _watchdog_test_sleep_ms { 0 };
 	std::string           _watchdog_test_plugin;
-	std::atomic<uint64_t> _rt_enter_seq { 0 };
-	std::atomic<int64_t>  _rt_enter_us { 0 };
-	char                  _rt_plugin_id[256] {};
-	char                  _rt_plugin_name[128] {};
+	/* One in-flight slot per concurrent process call (the engine runs routes on several
+	 * threads), so a hang is attributed to the right plug-in. */
+	struct RTInFlight {
+		std::atomic<uint32_t> busy { 0 };     /* 0=free, 1=claimed */
+		std::atomic<int64_t>  enter_us { 0 }; /* 0 while filling or idle; published last */
+		char                  id[256];
+		char                  name[128];
+	};
+	static constexpr size_t kInFlightSlots = 64;
+	RTInFlight            _rt_inflight[kInFlightSlots];
 	WatchdogBypassSlot    _watchdog_slots[kWatchdogSlots];
 	std::mutex            _monitor_mutex;
 	std::condition_variable _monitor_cv;

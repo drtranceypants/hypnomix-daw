@@ -1363,15 +1363,16 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 #endif
 		/* run as normal if we are active or moving from inactive to active */
 
-		const bool wd_active = !_session.bounce_processing () && !_plugins.empty ();
+		const bool wd_active = !_session.bounce_processing () && !_plugins.empty () && !_wd_id.empty ();
 		auto&      pm        = PluginManager::instance ();
 		const int64_t wd_start_us = wd_active ? g_get_monotonic_time () : 0;
+		int wd_slot = -1;
 		if (wd_active) {
-			pm.rt_watchdog_enter (_plugins[0]->unique_id ().c_str (), _name.val ().c_str (), wd_start_us);
+			wd_slot = pm.rt_watchdog_enter (_wd_id.c_str (), _name.val ().c_str (), wd_start_us);
 			const int64_t test_sleep_ms = pm.watchdog_test_sleep_ms ();
 			if (test_sleep_ms > 0) {
 				std::string const& tp = pm.watchdog_test_plugin ();
-				if (tp.empty () || tp == _plugins[0]->unique_id ()) {
+				if (tp.empty () || tp == _wd_id) {
 					g_usleep (static_cast<gulong> (test_sleep_ms * 1000));
 				}
 			}
@@ -1383,7 +1384,7 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 			connect_and_run (bufs, start_sample, end_sample, speed, nframes, 0, lm.locked());
 		}
 		if (wd_active) {
-			pm.rt_watchdog_exit ();
+			pm.rt_watchdog_exit (wd_slot);
 			const int64_t wd_elapsed_us = g_get_monotonic_time () - wd_start_us;
 			if (wd_elapsed_us > pm.watchdog_limit_us ()) {
 				++_watchdog_strikes;
@@ -1391,7 +1392,7 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 					_pending_active   = false;
 					_watchdog_strikes = 0;
 					pm.record_watchdog_bypass_rt (
-					    _plugins[0]->unique_id ().c_str (),
+					    _wd_id.c_str (),
 					    _name.val ().c_str (),
 					    wd_elapsed_us / 1000,
 					    weak_from_this ());
@@ -3157,6 +3158,11 @@ PluginInsert::add_plugin (std::shared_ptr<Plugin> plugin)
 	plugin->set_insert (this, _plugins.size ());
 
 	_plugins.push_back (plugin);
+
+	if (_plugins.size () == 1) {
+		/* cached outside the realtime thread: unique_id() returns a std::string by value */
+		_wd_id = plugin->unique_id ();
+	}
 
 	if (_plugins.size() > 1) {
 		_plugins[0]->add_slave (plugin, true);

@@ -954,29 +954,31 @@ PluginManager::shutdown_watchdog ()
 	}
 }
 
-void
+int
 PluginManager::rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept
 {
-	if (id) {
-		std::strncpy (_rt_plugin_id, id, sizeof (_rt_plugin_id) - 1);
-		_rt_plugin_id[sizeof (_rt_plugin_id) - 1] = '\0';
-	} else {
-		_rt_plugin_id[0] = '\0';
+	for (size_t i = 0; i < kInFlightSlots; ++i) {
+		uint32_t expected = 0;
+		if (_rt_inflight[i].busy.compare_exchange_strong (expected, 1, std::memory_order_acquire)) {
+			std::strncpy (_rt_inflight[i].id, id ? id : "", sizeof (_rt_inflight[i].id) - 1);
+			_rt_inflight[i].id[sizeof (_rt_inflight[i].id) - 1] = '\0';
+			std::strncpy (_rt_inflight[i].name, name ? name : "", sizeof (_rt_inflight[i].name) - 1);
+			_rt_inflight[i].name[sizeof (_rt_inflight[i].name) - 1] = '\0';
+			_rt_inflight[i].enter_us.store (now_us, std::memory_order_release);
+			return static_cast<int> (i);
+		}
 	}
-	if (name) {
-		std::strncpy (_rt_plugin_name, name, sizeof (_rt_plugin_name) - 1);
-		_rt_plugin_name[sizeof (_rt_plugin_name) - 1] = '\0';
-	} else {
-		_rt_plugin_name[0] = '\0';
-	}
-	_rt_enter_us.store (now_us, std::memory_order_relaxed);
-	_rt_enter_seq.fetch_add (1, std::memory_order_release);
+	return -1;
 }
 
 void
-PluginManager::rt_watchdog_exit () noexcept
+PluginManager::rt_watchdog_exit (int slot) noexcept
 {
-	_rt_enter_seq.fetch_add (1, std::memory_order_release);
+	if (slot < 0 || slot >= static_cast<int> (kInFlightSlots)) {
+		return;
+	}
+	_rt_inflight[slot].enter_us.store (0, std::memory_order_release);
+	_rt_inflight[slot].busy.store (0, std::memory_order_release);
 }
 
 void
@@ -1038,22 +1040,28 @@ PluginManager::watchdog_monitor_loop ()
 		lk.unlock ();
 		drain_watchdog_slots ();
 
-		const uint64_t seq = _rt_enter_seq.load (std::memory_order_acquire);
-		if ((seq & 1u) != 0) {
-			const int64_t enter_us = _rt_enter_us.load (std::memory_order_relaxed);
-			const int64_t now_us   = g_get_monotonic_time ();
-			if (enter_us > 0 && (now_us - enter_us) > _watchdog_hang_limit_us) {
-				if (_rt_enter_seq.load (std::memory_order_acquire) == seq) {
-					std::string hung_id (_rt_plugin_id);
-					if (!hung_id.empty ()) {
-						blocklist_add (hung_id, "Hung audio thread past watchdog limit");
-					}
-					std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms; blocklisted and terminating engine.\n",
-					              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000));
-					std::fflush (stderr);
-					_exit (75);
-				}
+		const int64_t now_us = g_get_monotonic_time ();
+		for (size_t i = 0; i < kInFlightSlots; ++i) {
+			const int64_t enter_us = _rt_inflight[i].enter_us.load (std::memory_order_acquire);
+			if (enter_us <= 0 || (now_us - enter_us) <= _watchdog_hang_limit_us) {
+				continue;
 			}
+			/* the slot is not rewritten while enter_us stays set, so id is stable; re-check
+			 * that the same call is still in flight after copying */
+			char id_copy[256];
+			std::memcpy (id_copy, _rt_inflight[i].id, sizeof (id_copy));
+			id_copy[sizeof (id_copy) - 1] = '\0';
+			if (_rt_inflight[i].enter_us.load (std::memory_order_acquire) != enter_us) {
+				continue;
+			}
+			std::string hung_id (id_copy);
+			if (!hung_id.empty ()) {
+				blocklist_add (hung_id, "Hung audio thread past watchdog limit");
+			}
+			std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms; blocklisted and terminating engine.\n",
+			              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000));
+			std::fflush (stderr);
+			_exit (75);
 		}
 		lk.lock ();
 	}
