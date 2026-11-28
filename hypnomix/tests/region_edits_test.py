@@ -244,9 +244,11 @@ def main():
 
         # 4. Refusals at source ends
         err_start = mcp.error("region_slip", {"region_id": r_left, "delta_samples": -(delta + 1)})
-        check("refuses slip past start of source", bool(err_start), err_start)
+        check("refuses slip past start of source", "start of the source" in err_start, err_start)
         err_end = mcp.error("region_slip", {"region_id": r_left, "delta_samples": half - delta + 1})
-        check("refuses slip past end of source", bool(err_end), err_end)
+        check("refuses slip past end of source", "end of the source" in err_end, err_end)
+        err_huge = mcp.error("region_slip", {"region_id": r_left, "delta_samples": 2 ** 62})
+        check("refuses a huge slip past end of source", "end of the source" in err_huge, err_huge)
 
         # 5. Refusal on a warped region
         w_res = mcp.call("region_set_warp", {

@@ -9928,7 +9928,8 @@ hx_region_slip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree&
 	if (!hx_arg_number (root, { "delta_samples", "deltaSamples" }, delta_opt) || !delta_opt) {
 		return jsonrpc_error (id, -32602, "Missing or invalid delta_samples (must be an integer)");
 	}
-	if (std::floor (*delta_opt) != *delta_opt || *delta_opt < (double)std::numeric_limits<samplepos_t>::min () || *delta_opt > (double)std::numeric_limits<samplepos_t>::max ()) {
+	/* both bounds exclusive: (double) of the int64 max rounds up to 2^63, and -min does not fit */
+	if (std::floor (*delta_opt) != *delta_opt || *delta_opt <= (double)std::numeric_limits<samplepos_t>::min () || *delta_opt >= (double)std::numeric_limits<samplepos_t>::max ()) {
 		return jsonrpc_error (id, -32602, "delta_samples must be an integer");
 	}
 	const samplepos_t delta = (samplepos_t)llround (*delta_opt);
@@ -9950,8 +9951,11 @@ hx_region_slip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree&
 
 		const samplepos_t old_start = ar->start_sample ();
 		const samplecnt_t len       = ar->length_samples ();
-		if ((delta < 0 && old_start < -delta) || (delta > 0 && old_start > std::numeric_limits<samplepos_t>::max () - delta)) {
+		if (delta < 0 && old_start < -delta) {
 			return jsonrpc_error (id, -32602, "Slip moves past the start of the source");
+		}
+		if (delta > 0 && old_start > std::numeric_limits<samplepos_t>::max () - delta) {
+			return jsonrpc_error (id, -32602, "Slip moves past the end of the source");
 		}
 		const samplepos_t new_start = old_start + delta;
 		if (new_start < 0) {
@@ -9959,7 +9963,7 @@ hx_region_slip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree&
 		}
 		for (uint32_t n = 0; n < ar->n_channels (); ++n) {
 			const samplecnt_t src_len = ar->source_length (n).samples ();
-			if (new_start + len > src_len) {
+			if (len > src_len || new_start > src_len - len) {
 				return jsonrpc_error (id, -32602, "Slip moves past the end of the source");
 			}
 		}
