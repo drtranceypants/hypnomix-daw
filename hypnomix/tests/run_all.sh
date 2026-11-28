@@ -62,6 +62,8 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
+# VCA faders over MCP: vca_list, vca_create, vca_remove, vca_assign, vca_unassign, vca_set_gain_db, vca_set_mute, vca_set_solo
+run vca "$PY" hypnomix/tests/vca_test.py --engine hypnomix/engine/engine-dev --port 5031 --scratch "$SCR/vca"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

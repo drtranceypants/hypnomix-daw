@@ -239,6 +239,12 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- VCA faders over MCP (branch `neon/r12-vca`): `vca_list`, `vca_create`, `vca_remove`, `vca_assign`,
+  `vca_unassign`, `vca_set_gain_db`, `vca_set_mute`, `vca_set_solo` (`libs/surfaces/mcp_http/mcp_http_server.cc`,
+  `tools_json.inc`, `README.md`; `hypnomix/tests/vca_test.py`). Uses `VCAManager` and `Slavable::assign` /
+  `unassign`; `vca_create` and `vca_remove` are not undo steps in the engine (`undoable: false`); VCA gain is
+  left out of `automation_list` (VCAs are not `Route`s and have no default `AutomationList`); `vca_list` reports
+  `assignedTrackIds`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
