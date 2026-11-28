@@ -453,6 +453,12 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 | `midi_virtual_note {note, velocity?, on, channel?}` | sends a note-on/off into the virtual keyboard MIDI port (connected to the routed MIDI tracks, record-armed ones by default). A note left on is turned off when the connection that sent it closes: use one keep-alive connection | not a session edit: no undo step |
 | `midi_virtual_panic {}` | note-off for every held note, then CC 123 (All Notes Off) on all 16 channels | not a session edit |
 | `midi_virtual_route {track_id}` | connects the virtual keyboard port to the record-armed MIDI tracks (`"armed"`, default: checked on every note-on; a track it connected is dropped once disarmed and no note is held) or to one MIDI track and disconnects it from the others | not a session edit |
+| `midi_map_learn_start {target, port?, timeout_ms?}` | starts MIDI learn for a track control, send, plug-in parameter, or transport action (enables Generic MIDI surface) | session dirty (no engine undo) |
+| `midi_map_learn_cancel {}` | cancels any active MIDI learn | — |
+| `midi_map_list {}` | lists all MIDI mappings (target, port, channel, CC/note, min, max, mode) and learn status | — |
+| `midi_map_set {id, min?, max?, mode?}` | sets min/max range (0..1) and absolute/relative mode on a MIDI mapping | session dirty (no engine undo) |
+| `midi_map_remove {id}` | removes one MIDI mapping | session dirty (no engine undo) |
+| `midi_map_clear {confirm: true}` | removes all learned MIDI mappings (a loaded controller binding map stays) | session dirty (no engine undo) |
 
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.

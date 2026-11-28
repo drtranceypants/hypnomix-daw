@@ -39,6 +39,11 @@
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <sstream>
+#include <vector>
+
 #include "pbd/compose.h"
 #include "pbd/convert.h"
 #include "pbd/error.h"
@@ -124,6 +129,11 @@ GenericMidiControlProtocol::GenericMidiControlProtocol (Session& s, std::string 
 	_current_bank = 0;
 	_bank_size = 0;
 
+	_transport_learning = false;
+	_learn_gen.store (0);
+	_next_map_seq = 1;
+	connect_transport_dispatch ();
+
 	/* these signals are emitted by our event loop thread
 	 * and we may as well handle them right there in the same the same
 	 * thread
@@ -153,6 +163,9 @@ GenericMidiControlProtocol::GenericMidiControlProtocol (Session& s, std::string 
 
 GenericMidiControlProtocol::~GenericMidiControlProtocol ()
 {
+	if (_learn_timeout_src) {
+		_learn_timeout_src->destroy (); /* Hypnomix: MIDI Map learn timeout */
+	}
 	set_active (false);
 
 	if (_input_port) {
@@ -504,6 +517,10 @@ GenericMidiControlProtocol::learning_stopped (MIDIControllable* mc)
 	 */
 
 	controllables.push_back (mc);
+	_learn_gen.fetch_add (1);
+	if (session) {
+		session->set_dirty ();
+	}
 }
 
 void
@@ -636,6 +653,21 @@ GenericMidiControlProtocol::get_state () const
 		}
 	}
 
+	if (!_transport_mappings.empty ()) {
+		XMLNode* tm_node = new XMLNode (X_("TransportMappings"));
+		for (auto const& tm : _transport_mappings) {
+			XMLNode* n = new XMLNode (X_("TransportMapping"));
+			n->set_property ("id", tm.id);
+			n->set_property ("action", tm.action);
+			n->set_property ("port", tm.port);
+			n->set_property ("channel", (int) tm.channel);
+			n->set_property ("event", (int) tm.event_type);
+			n->set_property ("number", (int) tm.number);
+			tm_node->add_child_nocopy (*n);
+		}
+		node.add_child_nocopy (*tm_node);
+	}
+
 	return node;
 }
 
@@ -713,6 +745,28 @@ GenericMidiControlProtocol::set_state (const XMLNode& node, int version)
 
 	if (load_dynamic_bindings) {
 		PBD::Mutex::Lock lm2 (controllables_lock);
+		XMLNode* tm_node = node.child (X_("TransportMappings"));
+		if (tm_node) {
+			_transport_mappings.clear ();
+			for (auto const* n : tm_node->children ()) {
+				if (n->name () != X_("TransportMapping")) {
+					continue;
+				}
+				TransportMapping tm;
+				int ch = 0, ev = 0, num = 0;
+				if (n->get_property ("id", tm.id) &&
+				    n->get_property ("action", tm.action) &&
+				    n->get_property ("channel", ch) &&
+				    n->get_property ("event", ev) &&
+				    n->get_property ("number", num)) {
+					n->get_property ("port", tm.port);
+					tm.channel = (MIDI::channel_t) ch;
+					tm.event_type = (MIDI::eventType) ev;
+					tm.number = (MIDI::byte) num;
+					_transport_mappings.push_back (tm);
+				}
+			}
+		}
 		XMLNode* controls_node = node.child (X_("Controls"));
 
 		if (controls_node) {
@@ -748,6 +802,22 @@ GenericMidiControlProtocol::set_state (const XMLNode& node, int version)
 					}
 				}
 			}
+		}
+		/* Hypnomix: new MIDI Map ids start above every restored "mN" id */
+		uint64_t top = 0;
+		auto seen = [&top] (std::string const& mid) {
+			if (mid.size () > 1 && mid[0] == 'm') {
+				top = std::max<uint64_t> (top, strtoull (mid.c_str () + 1, 0, 10));
+			}
+		};
+		for (auto const* mc : controllables) {
+			seen (mc->map_id ());
+		}
+		for (auto const& tm : _transport_mappings) {
+			seen (tm.id);
+		}
+		if (_next_map_seq <= top) {
+			_next_map_seq = top + 1;
 		}
 	}
 
@@ -1903,5 +1973,445 @@ GenericMidiControlProtocol::remove_rid_from_selection (int rid)
 {
 	int id = rid + (_current_bank * _bank_size);
 	ControlProtocol::remove_rid_from_selection (id);
+}
+
+/* ==== Hypnomix: MIDI Map / Learn over MCP ==== */
+
+bool
+GenericMidiControlProtocol::ensure_midi_input_connected (const std::string& port_name, std::string& err)
+{
+	if (!_input_port) {
+		return true;
+	}
+	if (!port_name.empty () && port_name != "all") {
+		std::vector<std::string> outs;
+		AudioEngine::instance ()->get_ports ("", DataType::MIDI, IsOutput, outs);
+		std::string const full = AudioEngine::instance ()->make_port_name_non_relative (port_name);
+		if (std::find (outs.begin (), outs.end (), full) == outs.end ()) {
+			err = "MIDI input port not found: " + port_name + ".";
+			return false;
+		}
+		if (!_input_port->connected_to (port_name)) {
+			_input_port->connect (port_name);
+		}
+		return true;
+	}
+	/* Default: connect all physical MIDI capture ports */
+	std::vector<std::string> ports;
+	AudioEngine::instance ()->get_ports ("", DataType::MIDI, PortFlags (IsOutput | IsPhysical), ports);
+	for (auto const& p : ports) {
+		if (!_input_port->connected_to (p)) {
+			_input_port->connect (p);
+		}
+	}
+	return true;
+}
+
+void
+GenericMidiControlProtocol::connect_transport_dispatch ()
+{
+	_transport_dispatch_conn.disconnect ();
+	if (_input_port && _input_port->parser ()) {
+		_input_port->parser ()->any.connect_same_thread (
+			_transport_dispatch_conn,
+			std::bind (&GenericMidiControlProtocol::on_transport_dispatch_msg, this, _1, _2, _3));
+	}
+}
+
+void
+GenericMidiControlProtocol::on_transport_learn_msg (MIDI::Parser&, MIDI::byte* msg, size_t len)
+{
+	if (!_transport_learning || len < 2) {
+		return;
+	}
+	MIDI::eventType ev = (MIDI::eventType) (msg[0] & 0xF0);
+	if (ev != MIDI::controller && ev != MIDI::on) {
+		return;
+	}
+	MIDI::channel_t ch = (MIDI::channel_t) (msg[0] & 0x0F);
+	MIDI::byte num = msg[1];
+
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		for (auto it = _transport_mappings.begin (); it != _transport_mappings.end (); ) {
+			if (it->action == _transport_learn_action) {
+				it = _transport_mappings.erase (it);
+			} else {
+				++it;
+			}
+		}
+		TransportMapping tm;
+		tm.id = _transport_learn_id;
+		tm.action = _transport_learn_action;
+		tm.port = _transport_learn_port;
+		tm.channel = ch;
+		tm.event_type = ev;
+		tm.number = num;
+		_transport_mappings.push_back (tm);
+		_transport_learning = false;
+		_transport_learn_action.clear ();
+		_last_learn_error.clear ();
+		_learn_gen.fetch_add (1);
+	}
+	_transport_learn_conn.disconnect ();
+	if (session) {
+		session->set_dirty ();
+	}
+}
+
+void
+GenericMidiControlProtocol::on_transport_dispatch_msg (MIDI::Parser& p, MIDI::byte* msg, size_t len)
+{
+	if (_transport_learning) {
+		on_transport_learn_msg (p, msg, len);
+		return;
+	}
+	if (len < 3) {
+		return;
+	}
+	MIDI::eventType ev = (MIDI::eventType) (msg[0] & 0xF0);
+	if (ev != MIDI::controller && ev != MIDI::on) {
+		return;
+	}
+	if (msg[2] == 0) {
+		return; /* ignore note-off velocity 0 / CC release 0 */
+	}
+	MIDI::channel_t ch = (MIDI::channel_t) (msg[0] & 0x0F);
+	MIDI::byte num = msg[1];
+
+	std::string action;
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		for (auto const& tm : _transport_mappings) {
+			if (tm.event_type == ev && tm.channel == ch && tm.number == num) {
+				action = tm.action;
+				break;
+			}
+		}
+	}
+	if (action.empty ()) {
+		return;
+	}
+	if (action == "play") {
+		transport_play (true);
+	} else if (action == "stop") {
+		transport_stop ();
+	} else if (action == "record") {
+		rec_enable_toggle ();
+	} else if (action == "loop") {
+		loop_toggle ();
+	}
+}
+
+void
+GenericMidiControlProtocol::start_learn_timeout (uint64_t gen, int timeout_ms, std::weak_ptr<PBD::Controllable> wc, bool is_transport)
+{
+	if (timeout_ms <= 0) {
+		timeout_ms = 30000;
+	}
+	if (_learn_timeout_src) {
+		_learn_timeout_src->destroy ();
+		_learn_timeout_src.reset ();
+	}
+	if (!main_loop ()) {
+		return;
+	}
+	/* runs on the surface's event loop (the thread that parses MIDI); destroyed on cancel and in the destructor */
+	_learn_timeout_src = Glib::TimeoutSource::create (timeout_ms);
+	_learn_timeout_src->connect (sigc::bind (sigc::mem_fun (*this, &GenericMidiControlProtocol::learn_timed_out), gen, wc, is_transport));
+	_learn_timeout_src->attach (main_loop ()->get_context ());
+}
+
+bool
+GenericMidiControlProtocol::learn_timed_out (uint64_t gen, std::weak_ptr<PBD::Controllable> wc, bool is_transport)
+{
+	if (_learn_gen.load () != gen) {
+		return false;
+	}
+	if (is_transport) {
+		PBD::Mutex::Lock lm (controllables_lock);
+		if (_transport_learning && _learn_gen.load () == gen) {
+			_transport_learning = false;
+			_transport_learn_action.clear ();
+			_transport_learn_conn.disconnect ();
+			_last_learn_error = "MIDI learn timed out waiting for a CC or note.";
+		}
+	} else {
+		bool still_pending = false;
+		{
+			PBD::Mutex::Lock lm (pending_lock);
+			still_pending = !pending_controllables.empty ();
+		}
+		if (still_pending) {
+			stop_learning (wc);
+			PBD::Mutex::Lock lm (controllables_lock);
+			_last_learn_error = "MIDI learn timed out waiting for a CC or note.";
+		}
+	}
+	return false; /* one shot */
+}
+
+bool
+GenericMidiControlProtocol::midi_map_learn_start (std::shared_ptr<PBD::Controllable> c,
+                                                  const std::string& target_desc,
+                                                  const std::string& port,
+                                                  int timeout_ms,
+                                                  std::string& err)
+{
+	if (!c) {
+		err = "Target control was not found.";
+		return false;
+	}
+	if (!ensure_midi_input_connected (port, err)) {
+		return false;
+	}
+	midi_map_learn_cancel ();
+
+	uint64_t gen = _learn_gen.fetch_add (1) + 1;
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		_last_learn_error.clear ();
+	}
+	if (!start_learning (c)) {
+		err = "Could not start MIDI learn for this control.";
+		return false;
+	}
+
+	std::string map_id = "m" + std::to_string (_next_map_seq++);
+	{
+		PBD::Mutex::Lock lm (pending_lock);
+		for (auto* p : pending_controllables) {
+			if (p->mc && p->mc->get_controllable () == c) {
+				p->mc->set_map_id (map_id);
+				p->mc->set_target_desc (target_desc);
+				p->mc->set_port_name (port.empty () ? "all" : port);
+				break;
+			}
+		}
+	}
+
+	start_learn_timeout (gen, timeout_ms, c, false);
+	return true;
+}
+
+bool
+GenericMidiControlProtocol::midi_map_learn_start_transport (const std::string& action,
+                                                            const std::string& port,
+                                                            int timeout_ms,
+                                                            std::string& err)
+{
+	if (action != "play" && action != "stop" && action != "record" && action != "loop") {
+		err = "Transport target must be play, stop, record, or loop.";
+		return false;
+	}
+	if (!ensure_midi_input_connected (port, err)) {
+		return false;
+	}
+	midi_map_learn_cancel ();
+
+	uint64_t gen = _learn_gen.fetch_add (1) + 1;
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		_transport_learning = true;
+		_transport_learn_action = action;
+		_transport_learn_port = port.empty () ? "all" : port;
+		_transport_learn_id = "m" + std::to_string (_next_map_seq++);
+		_last_learn_error.clear ();
+	}
+
+	connect_transport_dispatch ();
+	_transport_learn_conn.disconnect ();
+
+	start_learn_timeout (gen, timeout_ms, std::weak_ptr<PBD::Controllable> (), true);
+	return true;
+}
+
+bool
+GenericMidiControlProtocol::midi_map_learn_cancel ()
+{
+	bool cancelled = false;
+	_learn_gen.fetch_add (1);
+	if (_learn_timeout_src) {
+		_learn_timeout_src->destroy ();
+		_learn_timeout_src.reset ();
+	}
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		if (_transport_learning) {
+			_transport_learning = false;
+			_transport_learn_action.clear ();
+			_transport_learn_conn.disconnect ();
+			cancelled = true;
+		}
+	}
+	std::vector<std::weak_ptr<PBD::Controllable>> pending_c;
+	{
+		PBD::Mutex::Lock lm (pending_lock);
+		for (auto* p : pending_controllables) {
+			if (p->mc && p->mc->get_controllable ()) {
+				pending_c.push_back (p->mc->get_controllable ());
+			}
+		}
+	}
+	for (auto& wc : pending_c) {
+		stop_learning (wc);
+		cancelled = true;
+	}
+	return cancelled;
+}
+
+bool
+GenericMidiControlProtocol::midi_map_learning_status (bool& active, std::string& target_desc, std::string& last_error) const
+{
+	active = false;
+	target_desc.clear ();
+	{
+		PBD::Mutex::Lock lm (controllables_lock);
+		last_error = _last_learn_error;
+		if (_transport_learning) {
+			active = true;
+			target_desc = "transport:" + _transport_learn_action;
+			return true;
+		}
+	}
+	PBD::Mutex::Lock lm (const_cast<PBD::Mutex&> (pending_lock));
+	if (!pending_controllables.empty ()) {
+		active = true;
+		auto* p = pending_controllables.front ();
+		if (p->mc) {
+			target_desc = p->mc->target_desc ();
+		}
+	}
+	return true;
+}
+
+std::vector<ControlProtocol::MidiMapEntry>
+GenericMidiControlProtocol::midi_map_list () const
+{
+	std::vector<MidiMapEntry> out;
+	PBD::Mutex::Lock lm (controllables_lock);
+	for (auto* mc : controllables) {
+		if (!mc || !mc->get_controllable () || !mc->learned ()) {
+			continue;
+		}
+		MidiMapEntry e;
+		e.id = mc->map_id ().empty () ? ("c" + mc->get_controllable ()->id ().to_s ()) : mc->map_id ();
+		e.target_desc = mc->target_desc ().empty () ? mc->get_controllable ()->name () : mc->target_desc ();
+		e.port = mc->port_name ().empty () ? "all" : mc->port_name ();
+		e.channel = (int) mc->get_control_channel () + 1;
+		e.msg_kind = (mc->get_control_type () == MIDI::on || mc->get_control_type () == MIDI::off) ? "note" : "cc";
+		e.number = (int) mc->get_control_additional ();
+		e.min_val = mc->min_range ();
+		e.max_val = mc->max_range ();
+		e.mode = (mc->get_encoder () == MIDIControllable::No_enc) ? "absolute" : "relative";
+		out.push_back (e);
+	}
+	for (auto const& tm : _transport_mappings) {
+		MidiMapEntry e;
+		e.id = tm.id;
+		e.target_desc = "transport:" + tm.action;
+		e.port = tm.port.empty () ? "all" : tm.port;
+		e.channel = (int) tm.channel + 1;
+		e.msg_kind = (tm.event_type == MIDI::on) ? "note" : "cc";
+		e.number = (int) tm.number;
+		e.min_val = 0.0f;
+		e.max_val = 1.0f;
+		e.mode = "absolute";
+		out.push_back (e);
+	}
+	return out;
+}
+
+bool
+GenericMidiControlProtocol::midi_map_set (const std::string& id,
+                                          bool has_min, float min_val,
+                                          bool has_max, float max_val,
+                                          const std::string& mode,
+                                          std::string& err)
+{
+	PBD::Mutex::Lock lm (controllables_lock);
+	for (auto* mc : controllables) {
+		if (!mc || !mc->get_controllable () || !mc->learned ()) {
+			continue;
+		}
+		std::string cur_id = mc->map_id ().empty () ? ("c" + mc->get_controllable ()->id ().to_s ()) : mc->map_id ();
+		if (cur_id == id) {
+			float mn = has_min ? min_val : mc->min_range ();
+			float mx = has_max ? max_val : mc->max_range ();
+			if (!(mn >= 0.0f && mn <= 1.0f && mx >= 0.0f && mx <= 1.0f)) { /* also refuses NaN */
+				err = "min and max must be between 0.0 and 1.0.";
+				return false;
+			}
+			if (!mode.empty () && mode != "absolute" && mode != "relative") {
+				err = "mode must be 'absolute' or 'relative'.";
+				return false;
+			}
+			mc->set_range (mn, mx);
+			if (!mode.empty ()) {
+				mc->set_encoder (mode == "relative" ? MIDIControllable::Enc_2 : MIDIControllable::No_enc);
+			}
+			if (session) {
+				session->set_dirty ();
+			}
+			return true;
+		}
+	}
+	err = "No MIDI mapping found with id '" + id + "'.";
+	return false;
+}
+
+bool
+GenericMidiControlProtocol::midi_map_remove (const std::string& id, std::string& err)
+{
+	PBD::Mutex::Lock lm (controllables_lock);
+	for (auto it = controllables.begin (); it != controllables.end (); ++it) {
+		MIDIControllable* mc = *it;
+		if (!mc || !mc->get_controllable () || !mc->learned ()) {
+			continue;
+		}
+		std::string cur_id = mc->map_id ().empty () ? ("c" + mc->get_controllable ()->id ().to_s ()) : mc->map_id ();
+		if (cur_id == id) {
+			delete mc;
+			controllables.erase (it);
+			if (session) {
+				session->set_dirty ();
+			}
+			return true;
+		}
+	}
+	for (auto it = _transport_mappings.begin (); it != _transport_mappings.end (); ++it) {
+		if (it->id == id) {
+			_transport_mappings.erase (it);
+			if (session) {
+				session->set_dirty ();
+			}
+			return true;
+		}
+	}
+	err = "No MIDI mapping found with id '" + id + "'.";
+	return false;
+}
+
+int
+GenericMidiControlProtocol::midi_map_clear ()
+{
+	midi_map_learn_cancel ();
+	PBD::Mutex::Lock lm (controllables_lock);
+	int count = 0;
+	for (auto it = controllables.begin (); it != controllables.end (); ) {
+		if (*it && (*it)->learned ()) {
+			delete *it;
+			it = controllables.erase (it);
+			++count;
+		} else {
+			++it;
+		}
+	}
+	count += (int) _transport_mappings.size ();
+	_transport_mappings.clear ();
+	if (session && count > 0) {
+		session->set_dirty ();
+	}
+	return count;
 }
 

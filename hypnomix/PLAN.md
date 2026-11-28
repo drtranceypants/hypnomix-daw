@@ -388,3 +388,6 @@ the same updater and the same virus-scanned release process. The full download c
   via `Playlist::combine`) and `region_unconsolidate`, each one undo step (`hypnomix/tests/consolidate_test.py`).
 - Virtual keyboard over MCP (`r22-eng-virtual-keys`): `midi_virtual_note`, `midi_virtual_panic`, `midi_virtual_route`
   writing directly to `Session::vkbd_output_port()` with client-disconnect panic (`hypnomix/tests/virtual_keys_test.py`).
+- MIDI Map / Learn over MCP (`r22-eng-midi-learn`): `midi_map_learn_start`, `midi_map_learn_cancel`, `midi_map_list`,
+  `midi_map_set`, `midi_map_remove`, `midi_map_clear` wired to the Generic MIDI surface with min/max range scaling,
+  pick-up takeover mode, transport bindings, and session XML persistence (`hypnomix/tests/midi_map_test.py`).

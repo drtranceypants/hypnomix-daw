@@ -35,6 +35,10 @@
 #include "control_protocol/types.h"
 #include "control_protocol/visibility.h"
 
+namespace PBD {
+	class Controllable;
+}
+
 namespace ARDOUR {
 
 class Route;
@@ -155,6 +159,29 @@ public:
 
 	static StripableNotificationList const& last_selected () { return _last_selected; }
 	static void notify_stripable_selection_changed (StripableNotificationListPtr);
+
+	/* Hypnomix: MIDI Map / Learn interface (implemented by GenericMidiControlProtocol) */
+	struct MidiMapEntry {
+		std::string id;
+		std::string target_desc;
+		std::string port;
+		int         channel;
+		std::string msg_kind;
+		int         number;
+		float       min_val;
+		float       max_val;
+		std::string mode;
+	};
+
+	virtual bool midi_map_supported () const { return false; }
+	virtual bool midi_map_learn_start (std::shared_ptr<PBD::Controllable>, const std::string&, const std::string&, int, std::string& err) { err = "MIDI map not supported by this surface."; return false; }
+	virtual bool midi_map_learn_start_transport (const std::string&, const std::string&, int, std::string& err) { err = "MIDI map not supported by this surface."; return false; }
+	virtual bool midi_map_learn_cancel () { return false; }
+	virtual bool midi_map_learning_status (bool& active, std::string& target_desc, std::string& last_error) const { active = false; target_desc.clear (); last_error.clear (); return false; }
+	virtual std::vector<MidiMapEntry> midi_map_list () const { return {}; }
+	virtual bool midi_map_set (const std::string&, bool, float, bool, float, const std::string&, std::string& err) { err = "MIDI map not supported by this surface."; return false; }
+	virtual bool midi_map_remove (const std::string&, std::string& err) { err = "MIDI map not supported by this surface."; return false; }
+	virtual int  midi_map_clear () { return 0; }
 
 protected:
 	void next_track (uint32_t initial_id);

@@ -22,12 +22,14 @@
 #ifndef ardour_generic_midi_control_protocol_h
 #define ardour_generic_midi_control_protocol_h
 
+#include <atomic>
 #include <list>
 
 #define ABSTRACT_UI_EXPORTS
 #include "pbd/abstract_ui.h"
 #include "pbd/mutex.h"
 
+#include "midi++/types.h"
 #include "ardour/types.h"
 #include "ardour/port.h"
 
@@ -44,6 +46,7 @@ namespace ARDOUR {
 }
 
 namespace MIDI {
+	class Parser;
 	class Port;
 }
 
@@ -131,6 +134,17 @@ public:
 	void toggle_rid_selection (int rid);
 	void remove_rid_from_selection (int rid);
 
+	/* Hypnomix: MIDI Map / Learn interface */
+	bool midi_map_supported () const override { return true; }
+	bool midi_map_learn_start (std::shared_ptr<PBD::Controllable> c, const std::string& target_desc, const std::string& port, int timeout_ms, std::string& err) override;
+	bool midi_map_learn_start_transport (const std::string& action, const std::string& port, int timeout_ms, std::string& err) override;
+	bool midi_map_learn_cancel () override;
+	bool midi_map_learning_status (bool& active, std::string& target_desc, std::string& last_error) const override;
+	std::vector<MidiMapEntry> midi_map_list () const override;
+	bool midi_map_set (const std::string& id, bool has_min, float min_val, bool has_max, float max_val, const std::string& mode, std::string& err) override;
+	bool midi_map_remove (const std::string& id, std::string& err) override;
+	int  midi_map_clear () override;
+
 	PBD::Signal<void()> ConnectionChange;
 
 	CONTROL_PROTOCOL_THREADS_NEED_TEMPO_MAP_DECL();
@@ -212,6 +226,34 @@ private:
 	bool midi_input_handler (Glib::IOCondition ioc, std::weak_ptr<ARDOUR::AsyncMIDIPort> port);
 	void start_midi_handling ();
 	void stop_midi_handling ();
+
+	/* Hypnomix: MIDI Map transport bindings & learn timeout state */
+	struct TransportMapping {
+		std::string     id;
+		std::string     action; /* "play", "stop", "record", "loop" */
+		std::string     port;
+		MIDI::channel_t channel;
+		MIDI::eventType event_type; /* MIDI::controller or MIDI::on */
+		MIDI::byte      number;
+	};
+	std::list<TransportMapping> _transport_mappings;
+	PBD::ScopedConnection       _transport_learn_conn;
+	PBD::ScopedConnection       _transport_dispatch_conn;
+	bool                        _transport_learning;
+	std::string                 _transport_learn_action;
+	std::string                 _transport_learn_port;
+	std::string                 _transport_learn_id;
+	std::string                 _last_learn_error;
+	std::atomic<uint64_t>       _learn_gen;
+	uint64_t                    _next_map_seq;
+
+	bool ensure_midi_input_connected (const std::string& port_name, std::string& err);
+	void connect_transport_dispatch ();
+	void on_transport_learn_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);
+	void on_transport_dispatch_msg (MIDI::Parser&, MIDI::byte* msg, size_t len);
+	void start_learn_timeout (uint64_t gen, int timeout_ms, std::weak_ptr<PBD::Controllable> wc, bool is_transport);
+	bool learn_timed_out (uint64_t gen, std::weak_ptr<PBD::Controllable> wc, bool is_transport);
+	Glib::RefPtr<Glib::TimeoutSource> _learn_timeout_src;
 };
 
 #endif /* ardour_generic_midi_control_protocol_h */

@@ -193,3 +193,6 @@ format the user's free plug-ins come in.
   one undo step.
 - Computer MIDI keyboard (`r22-eng-virtual-keys`): `midi_virtual_note`, `midi_virtual_panic`, `midi_virtual_route`
   over MCP, feeding `Session::vkbd_output_port()` with low latency and disconnect panic.
+- MIDI Map / Learn (`r22-eng-midi-learn`): exposed over MCP (`midi_map_learn_start`, `midi_map_learn_cancel`,
+  `midi_map_list`, `midi_map_set`, `midi_map_remove`, `midi_map_clear`) via the Generic MIDI surface with pick-up
+  takeover, min/max scaling, transport actions, and session persistence.

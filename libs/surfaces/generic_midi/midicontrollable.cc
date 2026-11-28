@@ -53,6 +53,10 @@ MIDIControllable::MIDIControllable (GenericMidiControlProtocol* s, MIDI::Parser&
 	: _surface (s)
 	, _parser (p)
 	, _momentary (m)
+	, _min_range (0.0f)
+	, _max_range (1.0f)
+	, _has_incoming (false)
+	, _picked_up (false)
 {
 	_learned = false; /* from URI */
 	_ctltype = Ctl_Momentary;
@@ -72,6 +76,10 @@ MIDIControllable::MIDIControllable (GenericMidiControlProtocol* s, MIDI::Parser&
 	: _surface (s)
 	, _parser (p)
 	, _momentary (m)
+	, _min_range (0.0f)
+	, _max_range (1.0f)
+	, _has_incoming (false)
+	, _picked_up (false)
 {
 	set_controllable (c);
 
@@ -195,7 +203,15 @@ MIDIControllable::control_to_midi (float val)
 	}
 
 	if (_controllable->is_gain_like()) {
-		return _controllable->internal_to_interface (val) * max_value_for_type ();
+		/* Hypnomix: the same min/max range as midi_to_control, so pick-up compares like with like */
+		float norm = _controllable->internal_to_interface (val);
+		float span = _max_range - _min_range;
+		if (std::fabs (span) > 1e-6f) {
+			norm = (norm - _min_range) / span;
+		}
+		if (norm < 0.f) norm = 0.f;
+		if (norm > 1.f) norm = 1.f;
+		return (norm <= 0.f) ? 0 : (int) std::lround (1.0f + norm * (max_value_for_type () - 1));
 	}
 
 	float control_min = _controllable->lower ();
@@ -219,7 +235,14 @@ MIDIControllable::control_to_midi (float val)
 	}
 	// fiddle value of max so value doesn't jump from 125 to 127 for 1.0
 	// otherwise decrement won't work.
-	return (val - control_min) / control_range * (max_value_for_type () - 1);
+	float norm = (control_range > 0.f) ? ((val - control_min) / control_range) : 0.f;
+	float span = _max_range - _min_range;
+	if (std::fabs (span) > 1e-6f) {
+		norm = (norm - _min_range) / span;
+	}
+	if (norm < 0.f) norm = 0.f;
+	if (norm > 1.f) norm = 1.f;
+	return (norm <= 0.f) ? 0 : (int) std::lround (1.0f + norm * (max_value_for_type () - 1));
 }
 
 float
@@ -234,6 +257,11 @@ MIDIControllable::midi_to_control (int val)
 	*/
 
 	float fv = (val == 0 ? 0 : float (val - 1) / (max_value_for_type() - 1));
+	if (fv < 0.f) fv = 0.f;
+	if (fv > 1.f) fv = 1.f;
+	fv = _min_range + fv * (_max_range - _min_range);
+	if (fv < 0.f) fv = 0.f;
+	if (fv > 1.f) fv = 1.f;
 
 	if (_controllable->is_gain_like()) {
 		return _controllable->interface_to_internal (fv);
@@ -344,28 +372,35 @@ MIDIControllable::midi_sense_controller (Parser &, EventTwoBytes *msg)
 	if (!_controllable->is_toggle()) {
 		if (get_encoder() == No_enc) {
 			float new_value = msg->value;
-			float max_value = max(last_controllable_value, new_value);
-			float min_value = min(last_controllable_value, new_value);
-			float range = max_value - min_value;
+			float cur_midi = (float) control_to_midi (_controllable->get_value ());
 			float threshold = (float) _surface->threshold ();
+			bool in_sync = false;
+			if (_surface->motorised ()) {
+				in_sync = true;
+			} else if (_picked_up && std::fabs (cur_midi - last_controllable_value) <= 2.0f) {
+				/* Already picked up and not moved externally: follow any fast jump. */
+				in_sync = true;
+			} else {
+				_picked_up = false;
+				if (std::fabs (new_value - cur_midi) <= threshold) {
+					in_sync = true;
+				} else if (_has_incoming) {
+					/* Pick-up mode: if the controller crossed the current value since last message, pick up. */
+					if ((last_controllable_value <= cur_midi && new_value >= cur_midi) ||
+					    (last_controllable_value >= cur_midi && new_value <= cur_midi)) {
+						in_sync = true;
+					}
+				}
+			}
 
-			bool const in_sync = (
-				range < threshold &&
-				_controllable->get_value() <= midi_to_control(max_value) &&
-				_controllable->get_value() >= midi_to_control(min_value)
-				);
-
-			/* If the surface is not motorised, we try to prevent jumps when
-			   the MIDI controller and controllable are out of sync.
-			   There might be a better way of doing this.
-			*/
-
-			if (in_sync || _surface->motorised ()) {
+			if (in_sync) {
 				_controllable->set_value (midi_to_control (new_value), Controllable::UseGroup);
+				_picked_up = true;
 			}
 			DEBUG_TRACE (DEBUG::GenericMidi, string_compose ("MIDI CC %1 value %2  %3\n", (int) msg->controller_number, (float) midi_to_control(new_value), current_uri() ));
 
 			last_controllable_value = new_value;
+			_has_incoming = true;
 		} else {
 			uint32_t cur_val = control_to_midi(_controllable->get_value ());
 			int offset = (msg->value & 0x3f);
@@ -811,6 +846,21 @@ MIDIControllable::set_state (const XMLNode& node, int /*version*/)
 		return -1;
 	}
 
+	node.get_property ("min-range", _min_range);
+	node.get_property ("max-range", _max_range);
+	node.get_property ("map-id", _map_id);
+	node.get_property ("target-desc", _target_desc);
+	node.get_property ("port-name", _port_name);
+	std::string mode_str;
+	if (node.get_property ("mode", mode_str)) {
+		if (mode_str == "relative") {
+			_encoder = Enc_2;
+		} else {
+			_encoder = No_enc;
+		}
+	}
+	_has_incoming = false;
+
 	bind_midi (control_channel, control_type, control_additional);
 
 	return 0;
@@ -835,6 +885,25 @@ MIDIControllable::get_state () const
 		node->set_property ("channel", (int16_t)control_channel);
 		snprintf (buf, sizeof(buf), "0x%x", (int) control_additional);
 		node->set_property ("additional", (const char *)buf);
+	}
+
+	if (_min_range != 0.0f) {
+		node->set_property ("min-range", _min_range);
+	}
+	if (_max_range != 1.0f) {
+		node->set_property ("max-range", _max_range);
+	}
+	if (!_map_id.empty ()) {
+		node->set_property ("map-id", _map_id);
+	}
+	if (!_target_desc.empty ()) {
+		node->set_property ("target-desc", _target_desc);
+	}
+	if (!_port_name.empty ()) {
+		node->set_property ("port-name", _port_name);
+	}
+	if (_encoder != No_enc) {
+		node->set_property ("mode", "relative");
 	}
 
 	return *node;

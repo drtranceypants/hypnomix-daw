@@ -123,6 +123,8 @@ run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypn
 run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
 # Track freeze over MCP (LIVE_GAPS #23): track_freeze_state, track_freeze, track_unfreeze, persist, refusals
 run freeze "$PY" hypnomix/tests/freeze_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/freeze"
+# MIDI Map / Learn over MCP (r22-eng-midi-learn): learn start/cancel/timeout, list, set, remove, clear, reopen
+run midi_map "$PY" hypnomix/tests/midi_map_test.py --engine hypnomix/engine/engine-dev --port 5141 --scratch "$SCR/midi-map"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
