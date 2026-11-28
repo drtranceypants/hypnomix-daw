@@ -2094,6 +2094,47 @@ normalized_db_value (double db)
 	return (std::fabs (db) < 1e-6) ? 0.0 : db;
 }
 
+/* Hypnomix control truth: automation state helpers for mixer reads. */
+static const char*
+hx_control_auto_state_str (const std::shared_ptr<ARDOUR::AutomationControl>& ctl)
+{
+	if (!ctl) {
+		return "manual";
+	}
+	switch (ctl->automation_state ()) {
+		case ARDOUR::Play:
+			return "play";
+		case ARDOUR::Write:
+			return "write";
+		case ARDOUR::Touch:
+			return "touch";
+		case ARDOUR::Latch:
+			return "latch";
+		default:
+			return "manual";
+	}
+}
+
+static bool
+hx_control_has_events (const std::shared_ptr<ARDOUR::AutomationControl>& ctl)
+{
+	if (!ctl) {
+		return false;
+	}
+	std::shared_ptr<const ARDOUR::AutomationList> al = ctl->alist ();
+	return al && !al->empty ();
+}
+
+static std::string
+hx_control_automation_json (const std::shared_ptr<ARDOUR::AutomationControl>& ctl)
+{
+	std::ostringstream ss;
+	ss << "{\"automation\":\"" << hx_control_auto_state_str (ctl) << "\""
+	   << ",\"has_events\":" << (hx_control_has_events (ctl) ? "true" : "false")
+	   << "}";
+	return ss.str ();
+}
+
 static std::string
 track_fader_json (const std::shared_ptr<ARDOUR::Route>& route)
 {
@@ -2113,6 +2154,8 @@ track_fader_json (const std::shared_ptr<ARDOUR::Route>& route)
 	   << ",\"name\":\"" << json_escape (route->name ()) << "\""
 	   << ",\"position\":" << position
 	   << ",\"db\":" << normalized_db_value (db)
+	   << ",\"automation\":\"" << hx_control_auto_state_str (gain) << "\""
+	   << ",\"has_events\":" << (hx_control_has_events (gain) ? "true" : "false")
 	   << "}";
 	return ss.str ();
 }
@@ -2151,7 +2194,9 @@ send_list_json (const std::shared_ptr<ARDOUR::Route>& route)
 		   << ",\"preFader\":" << (p->get_pre_fader () ? "true" : "false")
 		   << ",\"postFader\":" << (p->get_pre_fader () ? "false" : "true")
 		   << ",\"position\":" << position
-		   << ",\"db\":" << normalized_db_value (db);
+		   << ",\"db\":" << normalized_db_value (db)
+		   << ",\"automation\":\"" << hx_control_auto_state_str (gain) << "\""
+		   << ",\"has_events\":" << (hx_control_has_events (gain) ? "true" : "false");
 
 		std::shared_ptr<ARDOUR::InternalSend> isend = std::dynamic_pointer_cast<ARDOUR::InternalSend> (p);
 		if (isend) {
@@ -2193,7 +2238,9 @@ send_level_json (const std::shared_ptr<ARDOUR::Route>& route, uint32_t send_inde
 	   << ",\"preFader\":" << ((p && p->get_pre_fader ()) ? "true" : "false")
 	   << ",\"postFader\":" << ((p && p->get_pre_fader ()) ? "false" : "true")
 	   << ",\"position\":" << position
-	   << ",\"db\":" << normalized_db_value (db);
+	   << ",\"db\":" << normalized_db_value (db)
+	   << ",\"automation\":\"" << hx_control_auto_state_str (gain) << "\""
+	   << ",\"has_events\":" << (hx_control_has_events (gain) ? "true" : "false");
 
 	std::shared_ptr<ARDOUR::InternalSend> isend = std::dynamic_pointer_cast<ARDOUR::InternalSend> (p);
 	if (isend) {
@@ -2362,7 +2409,42 @@ plugin_list_json (const std::shared_ptr<ARDOUR::Route>& route)
 		   << ",\"postFader\":" << (p->get_pre_fader () ? "false" : "true")
 		   << ",\"active\":" << (p->active () ? "true" : "false")
 		   << ",\"enabled\":" << (p->enabled () ? "true" : "false")
-		   << "}";
+		   << ",\"parameterAutomation\":[";
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+		if (pi && pi->plugin ()) {
+			std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+			bool                            first_pa = true;
+			for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+				bool           ok  = false;
+				const uint32_t cid = pip->nth_parameter (ppi, ok);
+				if (!ok || !pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+					continue;
+				}
+				const Evoral::Parameter                    param (ARDOUR::PluginAutomation, 0, cid);
+				std::shared_ptr<ARDOUR::AutomationControl> ac = pi->automation_control (param);
+				if (!ac || (ac->flags () & PBD::Controllable::NotAutomatable) || !ac->alist ()) {
+					continue;
+				}
+				if (ac->automation_state () == ARDOUR::Off && ac->alist ()->empty ()) {
+					continue;
+				}
+				const std::string label = pip->describe_parameter (param);
+				if (label == "hidden") {
+					continue;
+				}
+				if (!first_pa) {
+					ss << ",";
+				}
+				first_pa = false;
+				ss << "{\"parameterIndex\":" << ppi
+				   << ",\"controlId\":" << cid
+				   << ",\"label\":\"" << json_escape (label) << "\""
+				   << ",\"automation\":\"" << hx_control_auto_state_str (ac) << "\""
+				   << ",\"has_events\":" << (hx_control_has_events (ac) ? "true" : "false")
+				   << "}";
+			}
+		}
+		ss << "]}";
 	}
 
 	ss << "]";
@@ -2888,14 +2970,18 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 		}
 
 		ss << ",\"fader\":{\"position\":" << gain->internal_to_interface (gain->get_value ())
-		   << ",\"db\":" << normalized_db_value (db) << "}";
+		   << ",\"db\":" << normalized_db_value (db)
+		   << ",\"automation\":\"" << hx_control_auto_state_str (gain) << "\""
+		   << ",\"has_events\":" << (hx_control_has_events (gain) ? "true" : "false") << "}";
 	} else {
 		ss << ",\"fader\":null";
 	}
 
 	if (pan) {
 		ss << ",\"pan\":{\"position\":" << pan->internal_to_interface (pan->get_value ())
-		   << ",\"convention\":\"0.0=right, 0.5=center, 1.0=left\"}";
+		   << ",\"convention\":\"0.0=right, 0.5=center, 1.0=left\""
+		   << ",\"automation\":\"" << hx_control_auto_state_str (pan) << "\""
+		   << ",\"has_events\":" << (hx_control_has_events (pan) ? "true" : "false") << "}";
 	} else {
 		ss << ",\"pan\":null";
 	}
@@ -2954,6 +3040,92 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 
 	ss << ",\"sends\":" << send_list_json (route);
 	ss << ",\"plugins\":" << plugin_list_json (route);
+
+	/* Hypnomix control truth: per-control automation state map (gain, trim, pan, mute, sends, plug-in lanes). */
+	ss << ",\"automation\":{";
+	bool first_auto = true;
+	auto emit_auto_entry = [&ss, &first_auto] (const char* key, const std::shared_ptr<ARDOUR::AutomationControl>& ctl) {
+		if (!ctl) {
+			return;
+		}
+		if (!first_auto) {
+			ss << ",";
+		}
+		first_auto = false;
+		ss << "\"" << key << "\":" << hx_control_automation_json (ctl);
+	};
+	emit_auto_entry ("gain", gain);
+	emit_auto_entry ("trim", route->trim_control ());
+	emit_auto_entry ("pan_azimuth", pan);
+	emit_auto_entry ("pan_width", route->pan_width_control ());
+	emit_auto_entry ("mute", mute);
+
+	if (!first_auto) {
+		ss << ",";
+	}
+	first_auto = false;
+	ss << "\"sends\":[";
+	for (uint32_t i = 0;; ++i) {
+		std::shared_ptr<ARDOUR::Processor> p = route->nth_send (i);
+		if (!p) {
+			break;
+		}
+		std::shared_ptr<ARDOUR::AutomationControl> sg = route->send_level_controllable (i);
+		if (i > 0) {
+			ss << ",";
+		}
+		ss << "{\"index\":" << i
+		   << ",\"automation\":\"" << hx_control_auto_state_str (sg) << "\""
+		   << ",\"has_events\":" << (hx_control_has_events (sg) ? "true" : "false")
+		   << "}";
+	}
+	ss << "],\"plugins\":[";
+	bool first_pl = true;
+	for (uint32_t i = 0;; ++i) {
+		std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+		if (!p) {
+			break;
+		}
+		if (!p->display_to_user ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+		if (!pi || !pi->plugin ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+		for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+			bool           ok  = false;
+			const uint32_t cid = pip->nth_parameter (ppi, ok);
+			if (!ok || !pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+				continue;
+			}
+			const Evoral::Parameter                    param (ARDOUR::PluginAutomation, 0, cid);
+			std::shared_ptr<ARDOUR::AutomationControl> ac = pi->automation_control (param);
+			if (!ac || (ac->flags () & PBD::Controllable::NotAutomatable) || !ac->alist ()) {
+				continue;
+			}
+			if (ac->automation_state () == ARDOUR::Off && ac->alist ()->empty ()) {
+				continue;
+			}
+			const std::string label = pip->describe_parameter (param);
+			if (label == "hidden") {
+				continue;
+			}
+			if (!first_pl) {
+				ss << ",";
+			}
+			first_pl = false;
+			ss << "{\"pluginIndex\":" << i
+			   << ",\"parameterIndex\":" << ppi
+			   << ",\"controlId\":" << cid
+			   << ",\"label\":\"" << json_escape (label) << "\""
+			   << ",\"automation\":\"" << hx_control_auto_state_str (ac) << "\""
+			   << ",\"has_events\":" << (hx_control_has_events (ac) ? "true" : "false")
+			   << "}";
+		}
+	}
+	ss << "]}";
 
 	ss << "}";
 	return ss.str ();
@@ -11908,6 +12080,29 @@ handle_track_rename_tool (ARDOUR::Session& session, const pt::ptree& root, const
 	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Route renamed\"}],\"structuredContent\":") + structured.str () + "}");
 }
 
+/* Hypnomix control truth: refuse direct writes when a control is following its automation lane. */
+static std::string
+hx_control_automation_block_error (
+    ARDOUR::Session&                                  session,
+    const std::shared_ptr<ARDOUR::AutomationControl>& ctl,
+    const std::string&                                control_label,
+    const std::string&                                id)
+{
+	if (!ctl) {
+		return std::string ();
+	}
+	const ARDOUR::AutoState state = ctl->automation_state ();
+	const bool              following =
+	    (state == ARDOUR::Play) ||
+	    ((state == ARDOUR::Touch || state == ARDOUR::Latch) && session.transport_rolling () && !ctl->touching ());
+	if (!following) {
+		return std::string ();
+	}
+	std::string msg = control_label + " is following its automation (" + hx_auto_state_name (state) +
+	                  "): set the automation lane to manual, or write automation instead.";
+	return jsonrpc_error (id, -32010, msg);
+}
+
 static std::string
 handle_track_set_mute_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
@@ -11927,6 +12122,10 @@ handle_track_set_mute_tool (ARDOUR::Session& session, const pt::ptree& root, con
 	}
 	if (!route->mute_control ()) {
 		return jsonrpc_error (id, -32602, "Route has no mute control");
+	}
+
+	if (std::string err = hx_control_automation_block_error (session, route->mute_control (), "Mute", id); !err.empty ()) {
+		return err;
 	}
 
 	/* Match OSC mute logic. */
@@ -12083,6 +12282,10 @@ handle_track_set_pan_tool (ARDOUR::Session& session, const pt::ptree& root, cons
 		return jsonrpc_error (id, -32602, "Route has no pan control");
 	}
 
+	if (std::string err = hx_control_automation_block_error (session, pan, "Pan", id); !err.empty ()) {
+		return err;
+	}
+
 	/* Match OSC pan_stereo_position logic. */
 	pan->set_value (route->pan_azimuth_control ()->interface_to_internal (*position), PBD::Controllable::NoGroup);
 
@@ -12127,6 +12330,10 @@ handle_track_set_send_level_tool (ARDOUR::Session& session, const pt::ptree& roo
 	std::shared_ptr<ARDOUR::AutomationControl> send_gain = route->send_level_controllable (sid);
 	if (!send_gain) {
 		return jsonrpc_error (id, -32602, "Send has no level control");
+	}
+
+	if (std::string err = hx_control_automation_block_error (session, send_gain, "Send level", id); !err.empty ()) {
+		return err;
 	}
 
 	double internal_gain = send_gain->get_value ();
@@ -12399,6 +12606,10 @@ handle_track_set_fader_tool (ARDOUR::Session& session, const pt::ptree& root, co
 	std::shared_ptr<ARDOUR::AutomationControl> gain = route->gain_control ();
 	if (!gain) {
 		return jsonrpc_error (id, -32602, "Track has no gain control");
+	}
+
+	if (std::string err = hx_control_automation_block_error (session, gain, "Fader", id); !err.empty ()) {
+		return err;
 	}
 
 	double internal_gain = gain->get_value ();
@@ -14172,12 +14383,8 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 			return jsonrpc_error (id, -32602, "Processor is not a plugin");
 		}
 
-		/* Match OSC route_plugin_activate/deactivate behavior. */
-		if (*enabled) {
-			pi->activate ();
-		} else {
-			pi->deactivate ();
-		}
+		/* Hypnomix control truth: use PluginInsert::enable() so plug-ins with an Enable/bypass port switch too. */
+		pi->enable (*enabled);
 
 		std::ostringstream structured;
 		structured << "{\"id\":\"" << json_escape (route->id ().to_s ()) << "\""

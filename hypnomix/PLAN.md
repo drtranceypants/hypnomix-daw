@@ -262,6 +262,10 @@ the same updater and the same virus-scanned release process. The full download c
   65536 events, 5 min window) filled on the audio thread from `MidiPort::get_midi_buffer` while armed or
   monitoring input; MCP tools `midi_capture_status`, `midi_capture`, `midi_capture_clear`
   (`hypnomix/tests/capture_midi_test.py`).
+- Control truth over MCP (`hypnomix/tests/control_truth_test.py`):
+  - `plugin/set_enabled` now calls `PluginInsert::enable(bool)` (driving `_bypass_port` when present) and reads back `enabled()`.
+  - `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return an error (-32010) when the control is following automation (`Play`, or `Touch`/`Latch` while rolling and not touched).
+  - `track/get_info`, `track/get_fader`, and send/plugin JSON now report `{automation, has_events}` per control.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

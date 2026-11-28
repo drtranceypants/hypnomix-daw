@@ -662,3 +662,9 @@ Solo isolate, solo safe, listen (AFL/PFL through the monitor section), solo mode
 `vca_assign` and `vca_unassign` are not undo steps either. Unassigning a track (or removing its VCA) keeps the VCA's gain on the track's own fader, so a track under a VCA at -6 dB stays at -6 dB afterwards, as in the mixer.
 
 VCA gain controls are not listed in `automation_list`: that tool addresses controls by track id, and a VCA is not a track. `vca_list` reports `assignedTrackIds` so callers can see which tracks each VCA controls.
+
+## Control Truth (Hypnomix)
+
+- `plugin/set_enabled` uses `PluginInsert::enable(bool)` so plug-ins with an Enable/bypass port switch in sync with the editor, and reads back `enabled` from the same state.
+- `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return a JSON-RPC error (`-32010`) when the target control is following its automation lane (`play`, or `touch`/`latch` while the transport is rolling and the control is not touched).
+- `track/get_info` (plus `track/get_fader` and send payloads) reports `{automation, has_events}` for gain, trim, pan, mute, send levels, and any plug-in parameters that have an automation lane.
