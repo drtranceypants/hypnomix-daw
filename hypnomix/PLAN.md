@@ -221,7 +221,10 @@ the same updater and the same virus-scanned release process. The full download c
     passed the status with its channel stripped, so it ordered only against channel-1 events)
     (`hypnomix/tests/mpe/same_time_order_check.sh`, `mpe_input_test.py`).
   - Fixed: same-time controllers came out of the model in `Parameter` order (type, channel, number), on playback
-    and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed.
+    and in every rewrite of the file, so an RPN or MPE configuration message (CC 101, 100, 6, 38) was reversed,
+    and a controller written twice at one tick (e.g. the global channel's MCM + RPN 0 sharing CC 101, 100, 6)
+    dropped the earlier value. `_control_ties` now keeps both order and displaced same-time values across
+    iteration, copy and shift (`mpe_loopback.py` `setup_order` and `setup_tick0` now pass).
     `Evoral::Sequence` remembers the order controllers were appended at one time and the iterator breaks ties by
     it (`setup_order`, `setup_spaced`).
   - Fixed: controllers at exactly tick 0 were lost when the model was written back (save) after a play, and on a

@@ -629,11 +629,11 @@ def coremidi_part(a, scratch):
                     ppq, recorded = mpe_smf.read(files[-1])
                     rs = file_sequences(recorded)
                     badr = [k for k in set(sf) | set(rs) if rs.get(k) != sf.get(k)]
-                    # known (A1 "collapsed"): the global channel's configuration message and its RPN 0 share
-                    # CC 100, 101 and 6 at one tick, and the recorded model keeps one value per tick
-                    known = [(1, "cc100"), (1, "cc101"), (1, "cc6")]
-                    check("%s: the recording holds every event but the global channel's collapsed setup (known, "
-                          "B3/B4)" % mode, [k for k in badr if k not in known] == [] and len(recorded) >= len(ev) - 3,
+                    # same-tick repeated controllers (the global channel's configuration message and RPN 0)
+                    # are kept in order by Sequence::_control_ties
+                    known = []
+                    check("%s: the recording holds every event including the global channel's same-tick setup" % mode,
+                          [k for k in badr if k not in known] == [] and len(recorded) >= len(ev),
                           "%d of %d events; differing %s" % (len(recorded), len(ev), sorted(badr)[:8]))
                     rn, rlate, rex = file_order_at_note_ons(recorded)
                     rec_order = {"note_ons": rn, "with_values_after": rlate, "examples": rex,

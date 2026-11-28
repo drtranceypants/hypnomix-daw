@@ -61,10 +61,10 @@ Damaging (each is an expected failure in the harness):
 - **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
   CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
   and RPN 0 arrived in the wrong order. They now keep the order they were written in.
-- **Collapsed setup (new finding).** A controller keeps one value per tick per channel. The global channel's
-  configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick share CC 100, 101
-  and 6, so the configuration message is lost: only the RPN 0 values survive. A clip cannot carry its own MPE
-  setup in one burst; the engine has to send it (B3).
+- **Collapsed setup (fixed).** A `ControlList` keeps one value per tick per controller, so the global channel's
+  configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick used to overwrite
+  CC 100, 101 and 6 and lose the configuration message. `Sequence::_control_ties` now keeps displaced same-time
+  values in append order and emits them in place during iteration, so playback and re-save keep the full burst.
 - **Tick-0 loss in the rewritten file (fixed by B4(b)).** Controllers at exactly tick 0 played the first time, but
   the file the engine writes back on save lost them (68 of 75 events gone in the harness), and so did a second
   play from the region start.
@@ -130,8 +130,7 @@ it makes a virtual source every app on the Mac can see for a few seconds, and ru
 default output's own rate, no input device, nothing audible) builds `hypnomix/tests/mpe/coremidi_vsource.c` with
 clang, sends a setup burst, a 4-note chord with curves and two reused channels in real time, and checks that the
 engine lists the source by name, the track connects to it by its pretty name, the monitor shows all 266 events with
-the zone and every RPN 0, and the recording holds all but the global channel's collapsed setup (the known A1
-defect).
+the zone and every RPN 0, and the recording holds all 266 events including the global channel's same-tick setup.
 
 ## Track MPE mode (step B3)
 
@@ -236,9 +235,9 @@ every scenario matched its expectation.
 | clean_chord | 4-note chord, 10 points of each curve per note, Discrete | pass | (control) |
 | glide | one held note, one initial bend, reset after; Linear | XFAIL glide | A2 for this file (new takes already play 1:1: `mpe_track_test.py` glide_take) |
 | glide_discrete | the same with Discrete | pass | (control for A2) |
-| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs a model that keeps same-tick values; on an MPE track (B3) the clip's setup is filtered and the engine sends its own |
+| setup_order | setup burst at tick 240, then a note; Discrete | pass | B4(a) + displaced same-time values |
 | setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
-| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
+| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | pass | B4(b) + B4(a) displaced same-time values |
 | dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL glide (truncated absent) | A2 / B3 |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
 | dense16_long | 16 channels, 150 points per curve, about 7300 events in 2 s; Discrete | pass | B4(e) |
