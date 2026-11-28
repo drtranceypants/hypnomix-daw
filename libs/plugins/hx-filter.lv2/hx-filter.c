@@ -52,6 +52,7 @@
 #define BW4_Q1       0.5411961001461970
 #define BW4_Q2       1.3065629648763766
 #define INV_SQRT2    0.7071067811865475
+#define XFADE_LEN    480   /* mode / slope change crossfade, samples (10 ms at 48 kHz) */
 
 typedef enum {
 	HXF_MODE = 0,
@@ -151,6 +152,12 @@ typedef struct {
 	double env_level;       /* 0..inf */
 
 	Channel ch[2];
+	Channel old_ch[2];      /* previous mode / slope, faded out after a change */
+	int     cur_mode;
+	int     cur_slope;
+	int     old_mode;
+	int     old_slope;
+	int     xf_left;        /* samples left in the crossfade (0 = none) */
 	bool    initialized;
 } HxFilter;
 
@@ -234,6 +241,29 @@ svf_tick (SvfSection* s, double x, int mode)
 	case MODE_NOTCH: return x - s->k * v1;
 	default:         return v2; /* MODE_LP */
 	}
+}
+
+static inline void
+slope_qs (double q, int slope24, double* q1, double* q2)
+{
+	*q1 = q;
+	*q2 = q;
+	if (slope24) {
+		/* 24 dB/oct uses Butterworth-ratio cascaded sections */
+		const double r = q / INV_SQRT2;
+		*q1 = clampd (BW4_Q1 * r, 0.5, 10.0);
+		*q2 = clampd (BW4_Q2 * r, 0.5, 10.0);
+	}
+}
+
+static inline double
+chan_tick (SvfSection* sec, double u, int mode, int slope24)
+{
+	double y = svf_tick (&sec[0], u, mode);
+	if (slope24) {
+		y = svf_tick (&sec[1], y, mode);
+	}
+	return y;
 }
 
 static inline double
@@ -336,6 +366,7 @@ activate (LV2_Handle instance)
 	memset (self->ch, 0, sizeof (self->ch));
 	self->lfo_phase   = 0.0;
 	self->env_level   = 0.0;
+	self->xf_left     = 0;
 	self->initialized = false;
 }
 
@@ -380,7 +411,26 @@ run (LV2_Handle instance, uint32_t n_samples)
 		self->lfo_amt     = lfo_a_t;
 		self->env_amt     = env_a_t;
 		self->mix         = mix_t;
+		self->cur_mode    = mode;
+		self->cur_slope   = slope24;
+		self->xf_left     = 0;
 		self->initialized = true;
+	}
+
+	if (mode != self->cur_mode || slope24 != self->cur_slope) {
+		/* keep running the old filter and crossfade to the new one: no click on a mode or slope change */
+		self->old_ch[0]   = self->ch[0];
+		self->old_ch[1]   = self->ch[1];
+		self->old_mode    = self->cur_mode;
+		self->old_slope   = self->cur_slope;
+		self->cur_mode    = mode;
+		self->cur_slope   = slope24;
+		self->xf_left     = XFADE_LEN;
+		for (int c = 0; c < 2; ++c) {
+			if (slope24 && !self->old_slope) {
+				memset (&self->ch[c].sec[1], 0, sizeof (SvfSection));
+			}
+		}
 	}
 
 	const double a_att = 1.0 - exp (-1.0 / (env_att * 1e-3 * self->rate));
@@ -411,19 +461,23 @@ run (LV2_Handle instance, uint32_t n_samples)
 			clampd (base_fc * exp2 (lfo_r + env_oct), 10.0, 0.49 * self->rate)
 		};
 
-		/* Compute section Qs: 24 dB/oct uses Butterworth-ratio cascaded sections */
-		double q1 = self->q;
-		double q2 = self->q;
-		if (slope24) {
-			const double r = self->q / INV_SQRT2;
-			q1 = clampd (BW4_Q1 * r, 0.5, 10.0);
-			q2 = clampd (BW4_Q2 * r, 0.5, 10.0);
-		}
+		double q1, q2;
+		slope_qs (self->q, slope24, &q1, &q2);
 
 		for (int c = 0; c < 2; ++c) {
 			svf_set (&self->ch[c].sec[0], fc_ch[c], q1, self->rate);
 			if (slope24) {
 				svf_set (&self->ch[c].sec[1], fc_ch[c], q2, self->rate);
+			}
+		}
+		if (self->xf_left > 0) {
+			double o1, o2;
+			slope_qs (self->q, self->old_slope, &o1, &o2);
+			for (int c = 0; c < 2; ++c) {
+				svf_set (&self->old_ch[c].sec[0], fc_ch[c], o1, self->rate);
+				if (self->old_slope) {
+					svf_set (&self->old_ch[c].sec[1], fc_ch[c], o2, self->rate);
+				}
 			}
 		}
 
@@ -457,12 +511,16 @@ run (LV2_Handle instance, uint32_t n_samples)
 					const double sat = fast_tanh (u * drive_gain);
 					u = u + drive_blend * (sat - u);
 				}
-				double y = svf_tick (&self->ch[c].sec[0], u, mode);
-				if (slope24) {
-					y = svf_tick (&self->ch[c].sec[1], y, mode);
+				double y = chan_tick (self->ch[c].sec, u, mode, slope24);
+				if (self->xf_left > 0) {
+					const double yo = chan_tick (self->old_ch[c].sec, u, self->old_mode, self->old_slope);
+					y += ((double)self->xf_left / (double)XFADE_LEN) * (yo - y);
 				}
 				const float wet = (float)y;
 				out[c][idx] = (mix >= 1.f) ? wet : xin[c] + mix * (wet - xin[c]);
+			}
+			if (self->xf_left > 0) {
+				--self->xf_left;
 			}
 		}
 

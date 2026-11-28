@@ -182,6 +182,21 @@ class FilterPluginTest(unittest.TestCase):
         hf_db = 10.0 * math.log10(hf_energy / total_energy + 1e-30)
         self.assertLess(hf_db, -60.0, f"Zipper noise too high: {hf_db:.1f} dB")
 
+    def test_mode_and_slope_change_do_not_click(self):
+        sr = self.SR
+        t = np.arange(sr, dtype=np.float64) / sr
+        s = (0.3 * np.sin(2.0 * math.pi * 300.0 * t)).astype(np.float32)
+        x = np.stack([s, s], 1)
+        for change, kw in (({"slope": 1}, dict(slope=0)), ({"slope": 0}, dict(slope=1)), ({"mode": 1}, dict(mode=0))):
+            p = self.plug(freq=1000.0, q=0.7071, **kw)
+            a = p.process(x[: sr // 2], block=256)
+            for k, v in change.items():
+                p.set(k, v)
+            b = p.process(x[sr // 2:], block=256)
+            d = np.abs(np.diff(np.concatenate([a, b])[:, 0].astype(np.float64)))
+            base = d[sr // 4: sr // 2 - 100].max()
+            self.assertLess(d[sr // 2 - 50: sr // 2 + 2000].max(), base * 2.0, f"click after {change}")
+
     def test_mix_zero_is_bit_exact(self):
         x = noise(self.SR)
         y = self.plug(mode=0, slope=1, freq=300.0, q=5.0, drive=18.0, mix=0.0).process(x)
