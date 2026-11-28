@@ -73,6 +73,11 @@ Sequence<Time>::const_iterator::const_iterator()
 	, _is_end(true)
 	, _control_iter(_control_iters.end())
 	, _force_discrete(false)
+	, _in_tie_time(false)
+	, _tie_emit_index(0)
+	, _has_displaced(false)
+	, _displaced_param(0)
+	, _displaced_value(0.0)
 {
 }
 
@@ -92,6 +97,11 @@ Sequence<Time>::const_iterator::const_iterator(const Sequence<Time>&            
 	, _patch_change_iter(seq.patch_changes().end())
 	, _control_iter(_control_iters.end())
 	, _force_discrete (force_discrete)
+	, _in_tie_time(false)
+	, _tie_emit_index(0)
+	, _has_displaced(false)
+	, _displaced_param(0)
+	, _displaced_value(0.0)
 {
 	DEBUG_TRACE (DEBUG::Sequence, string_compose ("Created Iterator @ %1 (is end: %2)\n)", t, _is_end));
 
@@ -242,6 +252,9 @@ Sequence<Time>::const_iterator::invalidate(bool preserve_active_notes)
 	}
 	_control_iters.clear();
 	_control_iter = _control_iters.end();
+	_in_tie_time = false;
+	_tie_emit_index = 0;
+	_has_displaced = false;
 	_lock.reset();
 }
 
@@ -292,7 +305,25 @@ Sequence<Time>::const_iterator::choose_next(Time earliest_t)
 		}
 	}
 
+	if (_type == CONTROL) {
+		pick_displaced_control ();
+	} else {
+		_has_displaced = false;
+	}
+
 	return earliest_t;
+}
+
+template<typename TieVec>
+static size_t
+tie_rank (TieVec const& order, Parameter const& p)
+{
+	for (size_t i = 0; i < order.size (); ++i) {
+		if (!order[i].displaced && order[i].param == p) {
+			return i;
+		}
+	}
+	return order.size ();
 }
 
 /** True if controller iterator @a's next event comes before @b's: earlier in
@@ -312,10 +343,56 @@ Sequence<Time>::const_iterator::control_earlier (ControlIterator const& a, Contr
 	if (t == _seq->_control_ties.end ()) {
 		return false;
 	}
-	std::vector<Parameter> const& order (t->second);
-	const size_t ra = std::find (order.begin (), order.end (), a.list->parameter ()) - order.begin ();
-	const size_t rb = std::find (order.begin (), order.end (), b.list->parameter ()) - order.begin ();
-	return ra < rb;
+	return tie_rank (t->second, a.list->parameter ()) < tie_rank (t->second, b.list->parameter ());
+}
+
+template<typename Time>
+void
+Sequence<Time>::const_iterator::pick_displaced_control ()
+{
+	_has_displaced = false;
+	if (!_seq || _seq->_control_ties.empty () || _control_iter == _control_iters.end () || !_control_iter->list) {
+		return;
+	}
+	const Time t = _control_iter->x.beats ();
+	typename ControlTies::const_iterator tie = _seq->_control_ties.find (t);
+	if (tie == _seq->_control_ties.end ()) {
+		_in_tie_time = false;
+		return;
+	}
+	if (!_in_tie_time || _tie_emit_time != t) {
+		_in_tie_time = true;
+		_tie_emit_time = t;
+		_tie_emit_index = 0;
+	}
+	std::vector<ControlTie> const& order (tie->second);
+	const size_t cur_idx = tie_rank (order, _control_iter->list->parameter ());
+	while (_tie_emit_index < cur_idx && _tie_emit_index < order.size ()) {
+		ControlTie const& e = order[_tie_emit_index++];
+		if (!e.displaced) {
+			continue;
+		}
+		/* Only emit a displaced value if its parameter is not filtered and its
+		 * surviving point is still at this time; an edit that removes or moves
+		 * the surviving point drops that time's displaced values.
+		 */
+		bool surviving_here = false;
+		for (auto const& ci : _control_iters) {
+			if (ci.list && ci.list->parameter () == e.param && ci.x == _control_iter->x) {
+				surviving_here = true;
+				break;
+			}
+		}
+		if (surviving_here) {
+			_has_displaced = true;
+			_displaced_param = e.param;
+			_displaced_value = e.value;
+			return;
+		}
+	}
+	if (cur_idx < order.size () && _tie_emit_index <= cur_idx) {
+		_tie_emit_index = cur_idx + 1;
+	}
 }
 
 template<typename Time>
@@ -340,7 +417,11 @@ Sequence<Time>::const_iterator::set_event()
 		break;
 	case CONTROL:
 		DEBUG_TRACE(DEBUG::Sequence, "iterator = control\n");
-		_seq->control_to_midi_event(_event, *_control_iter);
+		if (_has_displaced) {
+			_seq->control_to_midi_event(_event, _displaced_param, _control_iter->x.beats(), _displaced_value);
+		} else {
+			_seq->control_to_midi_event(_event, *_control_iter);
+		}
 		break;
 	case PATCH_CHANGE:
 		DEBUG_TRACE(DEBUG::Sequence, "iterator = program change\n");
@@ -396,6 +477,13 @@ Sequence<Time>::const_iterator::operator++()
 		_active_notes.pop();
 		break;
 	case CONTROL:
+		if (_has_displaced) {
+			/* Displaced value emitted; leave _control_iter at its surviving point
+			 * so choose_next() picks the next displaced entry or the surviving one.
+			 */
+			_has_displaced = false;
+			break;
+		}
 		// Increment current controller iterator
 		if (_force_discrete || _control_iter->list->interpolation() == ControlList::Discrete) {
 			ret = _control_iter->list->rt_safe_earliest_event_discrete_unlocked (_control_iter->x, x, y, false);
@@ -477,6 +565,12 @@ Sequence<Time>::const_iterator::operator=(const const_iterator& other)
 	_control_iters = other._control_iters;
 	_force_discrete = other._force_discrete;
 	_active_patch_change_message = other._active_patch_change_message;
+	_in_tie_time = other._in_tie_time;
+	_tie_emit_time = other._tie_emit_time;
+	_tie_emit_index = other._tie_emit_index;
+	_has_displaced = other._has_displaced;
+	_displaced_param = other._displaced_param;
+	_displaced_value = other._displaced_value;
 
 	if (other._lock) {
 		_lock = _seq->read_lock();
@@ -569,74 +663,75 @@ bool
 Sequence<Time>::control_to_midi_event(std::shared_ptr< Event<Time> >& ev, const ControlIterator& iter) const
 {
 	assert(iter.list.get());
+	return control_to_midi_event (ev, iter.list->parameter (), iter.x.beats (), iter.y);
+}
 
+template<typename Time>
+bool
+Sequence<Time>::control_to_midi_event(std::shared_ptr< Event<Time> >& ev, const Parameter& param, Time time, double value) const
+{
 	// initialize the event pointer with a new event, if necessary
 	if (!ev) {
 		ev = std::shared_ptr< Event<Time> >(new Event<Time>(NO_EVENT, Time(), 3, NULL, true));
 	}
 
-	const uint8_t midi_type = _type_map.parameter_midi_type(iter.list->parameter());
+	const uint8_t midi_type = _type_map.parameter_midi_type(param);
 	ev->set_event_type(MIDI_EVENT);
 	ev->set_id(-1);
 	switch (midi_type) {
 	case MIDI_CMD_CONTROL:
-		assert(iter.list.get());
-		assert(iter.list->parameter().channel() < 16);
-		assert(iter.list->parameter().id() <= INT8_MAX);
-		assert(iter.y <= INT8_MAX);
+		assert(param.channel() < 16);
+		assert(param.id() <= INT8_MAX);
+		assert(value <= INT8_MAX);
 
-		ev->set_time(iter.x.beats());
+		ev->set_time(time);
 		ev->realloc(3);
-		ev->buffer()[0] = MIDI_CMD_CONTROL + iter.list->parameter().channel();
-		ev->buffer()[1] = (uint8_t)iter.list->parameter().id();
-		ev->buffer()[2] = (uint8_t)iter.y;
+		ev->buffer()[0] = MIDI_CMD_CONTROL + param.channel();
+		ev->buffer()[1] = (uint8_t)param.id();
+		ev->buffer()[2] = (uint8_t)value;
 		break;
 
 	case MIDI_CMD_PGM_CHANGE:
-		assert(iter.list.get());
-		assert(iter.list->parameter().channel() < 16);
-		assert(iter.y <= INT8_MAX);
+		assert(param.channel() < 16);
+		assert(value <= INT8_MAX);
 
-		ev->set_time(iter.x.beats());
+		ev->set_time(time);
 		ev->realloc(2);
-		ev->buffer()[0] = MIDI_CMD_PGM_CHANGE + iter.list->parameter().channel();
-		ev->buffer()[1] = (uint8_t)iter.y;
+		ev->buffer()[0] = MIDI_CMD_PGM_CHANGE + param.channel();
+		ev->buffer()[1] = (uint8_t)value;
 		break;
 
 	case MIDI_CMD_BENDER:
-		assert(iter.list.get());
-		assert(iter.list->parameter().channel() < 16);
-		assert(iter.y < (1<<14));
+		assert(param.channel() < 16);
+		assert(value < (1<<14));
 
-		ev->set_time(iter.x.beats());
+		ev->set_time(time);
 		ev->realloc(3);
-		ev->buffer()[0] = MIDI_CMD_BENDER + iter.list->parameter().channel();
-		ev->buffer()[1] = uint16_t(iter.y) & 0x7F; // LSB
-		ev->buffer()[2] = (uint16_t(iter.y) >> 7) & 0x7F; // MSB
+		ev->buffer()[0] = MIDI_CMD_BENDER + param.channel();
+		ev->buffer()[1] = uint16_t(value) & 0x7F; // LSB
+		ev->buffer()[2] = (uint16_t(value) >> 7) & 0x7F; // MSB
 		break;
 
 	case MIDI_CMD_NOTE_PRESSURE:
-		assert(iter.list.get());
-		assert(iter.list->parameter().channel() < 16);
-		assert(iter.list->parameter().id() <= INT8_MAX);
-		assert(iter.y <= INT8_MAX);
+		assert(param.channel() < 16);
+		assert(param.id() <= INT8_MAX);
+		assert(value <= INT8_MAX);
 
-		ev->set_time(iter.x.beats());
+		ev->set_time(time);
 		ev->realloc(3);
-		ev->buffer()[0] = MIDI_CMD_NOTE_PRESSURE + iter.list->parameter().channel();
-		ev->buffer()[1] = (uint8_t)iter.list->parameter().id();
-		ev->buffer()[2] = (uint8_t)iter.y;
+		ev->buffer()[0] = MIDI_CMD_NOTE_PRESSURE + param.channel();
+		ev->buffer()[1] = (uint8_t)param.id();
+		ev->buffer()[2] = (uint8_t)value;
 		break;
 
 	case MIDI_CMD_CHANNEL_PRESSURE:
-		assert(iter.list.get());
-		assert(iter.list->parameter().channel() < 16);
-		assert(iter.y <= INT8_MAX);
+		assert(param.channel() < 16);
+		assert(value <= INT8_MAX);
 
-		ev->set_time(iter.x.beats());
+		ev->set_time(time);
 		ev->realloc(2);
-		ev->buffer()[0] = MIDI_CMD_CHANNEL_PRESSURE + iter.list->parameter().channel();
-		ev->buffer()[1] = (uint8_t)iter.y;
+		ev->buffer()[0] = MIDI_CMD_CHANNEL_PRESSURE + param.channel();
+		ev->buffer()[1] = (uint8_t)value;
 		break;
 
 	default:
@@ -1160,19 +1255,25 @@ Sequence<Time>::append_control_unlocked(const Parameter& param, Time time, doubl
 	/* XXX control events should use IDs */
 	update_duration_unlocked (time);
 
-	/* remember the order of controllers appended at one time (a list keeps
-	 * one value per time, so a repeated controller counts where it was last)
+	/* remember the order of controllers appended at one time, and keep any
+	 * value displaced when the same controller is appended more than once at
+	 * that time (e.g. an MPE Configuration Message followed by RPN 0 on the
+	 * global channel sharing CC 101, 100 and 6).
 	 */
+	const ParameterDescriptor& desc = _type_map.descriptor (param);
+	const double clamped = std::min ((double)desc.upper, std::max ((double)desc.lower, value));
 	if (_tie_run.empty () || time != _tie_time) {
 		typename ControlTies::const_iterator t = _control_ties.find (time);
-		_tie_run = (t == _control_ties.end ()) ? std::vector<Parameter> () : t->second;
+		_tie_run = (t == _control_ties.end ()) ? std::vector<ControlTie> () : t->second;
 		_tie_time = time;
 	}
-	typename std::vector<Parameter>::iterator p = std::find (_tie_run.begin (), _tie_run.end (), param);
-	if (p != _tie_run.end ()) {
-		_tie_run.erase (p);
+	for (auto& e : _tie_run) {
+		if (!e.displaced && e.param == param) {
+			e.displaced = true;
+			break;
+		}
 	}
-	_tie_run.push_back (param);
+	_tie_run.push_back (ControlTie (param, clamped, false));
 	if (_tie_run.size () > 1) {
 		_control_ties[time] = _tie_run;
 	}

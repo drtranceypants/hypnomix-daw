@@ -10,8 +10,12 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include "evoral/Control.h"
+#include "evoral/ControlList.h"
 #include "evoral/Event.h"
+#include "evoral/Sequence.h"
 #include "evoral/midi_events.h"
+#include "ardour/event_type_map.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/port_engine_shared.h"
 
@@ -180,6 +184,73 @@ int main ()
 		}
 	}
 	check (agree, "MidiBuffer's same-time rule and the backend sort give the same order for every pair of types", bad);
+
+	/* 7. Evoral::Sequence keeps same-time repeated controllers (MCM + RPN 0 on the global channel) in order,
+	 * including after copy and shift */
+	{
+		struct TestSeq : public Evoral::Sequence<Temporal::Beats> {
+			TestSeq () : Evoral::Sequence<Temporal::Beats> (ARDOUR::EventTypeMap::instance ()) {}
+			TestSeq (TestSeq const& o) : Evoral::ControlSet (o), Evoral::Sequence<Temporal::Beats> (o) {
+				for (auto const& kv : o.controls ()) {
+					auto c = control_factory (kv.first);
+					*c->list () = *kv.second->list ();
+					add_control (c);
+				}
+			}
+			std::shared_ptr<Evoral::Control> control_factory (const Evoral::Parameter& p) override {
+				const Evoral::ParameterDescriptor d = ARDOUR::EventTypeMap::instance ().descriptor (p);
+				Temporal::TimeDomainProvider tdp (Temporal::BeatTime);
+				auto list = std::make_shared<Evoral::ControlList> (p, d, tdp);
+				list->set_interpolation (Evoral::ControlList::Discrete);
+				return std::make_shared<Evoral::Control> (p, d, list);
+			}
+		};
+
+		TestSeq seq;
+		const Temporal::Beats t0 = Temporal::Beats::ticks (240);
+		std::vector<std::vector<uint8_t> > burst = {
+			{ 0xB0, 121, 0 },  /* reset all controllers */
+			{ 0xB0, 101, 0 },  /* MCM: RPN MSB 0 */
+			{ 0xB0, 100, 6 },  /* MCM: RPN LSB 6 */
+			{ 0xB0, 6, 15 },   /* MCM: 15 members */
+			{ 0xB0, 101, 0 },  /* RPN 0: RPN MSB 0 */
+			{ 0xB0, 100, 0 },  /* RPN 0: RPN LSB 0 */
+			{ 0xB0, 6, 2 },    /* RPN 0: 2 semitones */
+			{ 0xB0, 38, 0 },   /* RPN 0: 0 cents */
+		};
+		seq.start_write ();
+		for (size_t i = 0; i < burst.size (); ++i) {
+			Evoral::Event<Temporal::Beats> ev (Evoral::MIDI_EVENT, t0, burst[i].size (), burst[i].data (), false);
+			seq.append (ev, (Evoral::event_id_t)(i + 1));
+		}
+		seq.end_write (TestSeq::Relax);
+
+		auto dump_ccs = [] (TestSeq const& s, Temporal::Beats expected_t) {
+			std::vector<std::string> out;
+			for (auto it = s.begin (Temporal::Beats (), true); it != s.end (); ++it) {
+				if (it->is_cc ()) {
+					char buf[32];
+					snprintf (buf, sizeof buf, "%d:%d@%lld", (int)it->cc_number (), (int)it->cc_value (),
+					          (long long)(it->time ().to_ticks () - expected_t.to_ticks ()));
+					out.push_back (buf);
+				}
+			}
+			return join (out);
+		};
+
+		const std::string want = "121:0@0 101:0@0 100:6@0 6:15@0 101:0@0 100:0@0 6:2@0 38:0@0";
+		std::string got = dump_ccs (seq, t0);
+		check (got == want, "Sequence: same-time MCM + RPN 0 burst iterates back in exact order", got);
+
+		TestSeq copy (seq);
+		got = dump_ccs (copy, t0);
+		check (got == want, "Sequence: copy constructor keeps same-time MCM + RPN 0 burst", got);
+
+		const Temporal::Beats delta = Temporal::Beats::ticks (480);
+		seq.shift (delta);
+		got = dump_ccs (seq, t0 + delta);
+		check (got == want, "Sequence: shift moves same-time MCM + RPN 0 burst", got);
+	}
 
 	printf ("%d failed\n", fails);
 	return fails;

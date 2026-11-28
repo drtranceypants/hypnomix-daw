@@ -97,13 +97,10 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": PPQ // 8, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["collapsed"], "absent": ["order", "file_order"],
-        "fixed_by": "B4(a) (same-tick controllers keep the order they were written in)",
-        "flips": "collapsed (the global channel's configuration message overwritten by its RPN 0 at the same "
-                 "tick) needs a model that keeps same-tick values. On a track in MPE mode (B3, done) this clip's "
-                 "own setup is kept out of playback and the engine sends the setup itself, in order "
-                 "(mpe_track_test.py tap); this scenario plays it on a track without MPE, so it stays a failure",
-        "why": "a controller's two values at one tick keep only one (the order was fixed by B4(a))",
+        "expect": "pass",
+        "fixed_by": "B4(a) (same-tick controllers keep order and displaced values)",
+        "why": "the whole setup burst (including the global channel's configuration message and RPN 0 at one tick) "
+               "plays and is saved in specification order",
     },
     {
         "name": "setup_spaced",
@@ -124,12 +121,10 @@ SCENARIOS = [
         "spec": {"zone": "lower", "members": 15, "setup_tick": 0, "end": 2 * BAR,
                  "notes": [note(2, 60, PPQ, 2 * PPQ)]},
         "region_at": BAR, "discrete": True,
-        "expect": "xfail", "defects": ["collapsed", "file_collapsed"],
-        "absent": ["file_tick0_lost", "tick0_lost", "order", "file_order"],
-        "fixed_by": "B4(b) (an inclusive search of a control list sees its point at the start again) and B4(a)",
-        "flips": "collapsed needs B3 (as in setup_order)",
-        "why": "tick-0 controllers now play and are saved; only the global channel's collapsed configuration "
-                "message is left",
+        "expect": "pass",
+        "fixed_by": "B4(b) (inclusive start search) and B4(a) (same-tick order and displaced values)",
+        "why": "tick-0 controllers and the global channel's same-tick configuration message + RPN 0 all play and "
+               "are saved in order",
     },
     {
         "name": "dense16",

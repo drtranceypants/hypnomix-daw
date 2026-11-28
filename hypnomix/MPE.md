@@ -68,10 +68,10 @@ Damaging (each is an expected failure in the harness):
 - **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
   CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
   and RPN 0 arrived in the wrong order. They now keep the order they were written in.
-- **Collapsed setup (new finding).** A controller keeps one value per tick per channel. The global channel's
-  configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick share CC 100, 101
-  and 6, so the configuration message is lost: only the RPN 0 values survive. A clip cannot carry its own MPE
-  setup in one burst; the engine has to send it (B3).
+- **Collapsed setup (fixed).** A `ControlList` keeps one value per tick per controller, so the global channel's
+  configuration message (CC 101 0, CC 100 6, CC 6 members) and its own RPN 0 at the same tick used to overwrite
+  CC 100, 101 and 6 and lose the configuration message. `Sequence::_control_ties` now keeps displaced same-time
+  values in append order and emits them in place during iteration, so playback and re-save keep the full burst.
 - **Tick-0 loss in the rewritten file (fixed by B4(b)).** Controllers at exactly tick 0 played the first time, but
   the file the engine writes back on save lost them (68 of 75 events gone in the harness), and so did a second
   play from the region start.
@@ -137,8 +137,9 @@ it makes a virtual source every app on the Mac can see for a few seconds, and ru
 default output's own rate, no input device, nothing audible) builds `hypnomix/tests/mpe/coremidi_vsource.c` with
 clang, sends a setup burst, a 4-note chord with curves and two reused channels in real time, and checks that the
 engine lists the source by name, the track connects to it by its pretty name, the monitor shows all 266 events with
-the zone and every RPN 0, and the recording holds all but the global channel's collapsed setup (the known A1
-defect).
+the zone and every RPN 0, and the recording holds all 266 events including the global channel's same-tick setup
+(tightened when the sequence began keeping displaced same-tick values; not yet re-run with `--coremidi`, which
+needs CoreAudio).
 
 ## Track MPE mode (step B3)
 
@@ -191,8 +192,8 @@ events; that is a design choice left open.
 
 Tested by `hypnomix/tests/mpe_track_test.py` (port 4946, in `run_all.sh`, about 45 s). Its tap is a test-only Lua DSP
 plug-in in the place of the instrument that prints every MIDI event it receives (the engine runs with `--verbose`):
-recording another track cannot show the order of a one-cycle burst, because a recorded clip keeps one value per
-controller per tick and sorts same-tick controllers (B4), and the engine refuses a locate while recording.
+recording another track cannot show the order of a one-cycle burst, because a recorded clip's list keeps one value per
+controller per tick (the displaced same-tick values live beside it in the sequence), and the engine refuses a locate while recording.
 Two of its checks used to fail now and then; both were the test, not the engine (fixed 2026-11-27). "tap: the
 clip's note still plays" waited 3.1 s of wall clock for a note at 2.5 s, and the Dummy backend was measured running
 at about 0.75x real time on a loaded machine (about 36 000 samples a second in a 48 kHz session), so the note had not
@@ -226,7 +227,8 @@ For each scenario it:
 
 Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lost`, `missing`, `extra`, and from
 the rewritten file `file_order`, `file_tick0_lost`, `file_collapsed` (a tick-0 controller's second value at
-one tick, told apart from a lost one).
+one tick, told apart from a lost one); `collapsed` and `file_collapsed` no longer appear in any scenario now that
+the sequence keeps displaced same-tick values.
 
 Since B4(b) the diff expects an event due in the record-start window before the take's first event at that
 first event (where the engine now keeps it), and measures the capture offset from note-ons and note-offs, leaving
@@ -243,9 +245,9 @@ every scenario matched its expectation.
 | clean_chord | 4-note chord, 10 points of each curve per note, Discrete | pass | (control) |
 | glide | one held note, one initial bend, reset after; Linear | XFAIL glide | A2 for this file (new takes already play 1:1: `mpe_track_test.py` glide_take) |
 | glide_discrete | the same with Discrete | pass | (control for A2) |
-| setup_order | setup burst at tick 240, then a note; Discrete | XFAIL collapsed (order, file_order absent) | collapsed needs a model that keeps same-tick values; on an MPE track (B3) the clip's setup is filtered and the engine sends its own |
+| setup_order | setup burst at tick 240, then a note; Discrete | pass | B4(a) + displaced same-time values |
 | setup_spaced | the same, configuration message one tick before the RPN 0s; Discrete for every controller | pass | B4(a) |
-| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | XFAIL collapsed, file_collapsed (file_tick0_lost, tick0_lost, order, file_order absent) | collapsed needs B3 |
+| setup_tick0 | the same setup at tick 0, region one bar in; Discrete | pass | B4(b) + B4(a) displaced same-time values |
 | dense16 | 16 channels, 48 points per curve, about 2400 events; Linear | XFAIL glide (truncated absent) | A2 / B3 |
 | dense16_discrete | the same with Discrete | pass | (control for A2) |
 | dense16_long | 16 channels, 150 points per curve, about 7300 events in 2 s; Discrete | pass | B4(e) |
@@ -267,7 +269,9 @@ order (type, channel, number): CC 6 and 38 before CC 100 and 101, every channel'
 channel's reset. `Sequence` now remembers, for each time at which more than one controller was appended, the order
 they were (last) appended in, and the iterator breaks ties by it. It applies to playback (the playlist render)
 and to every rewrite of the file (save, `write_to`, `write_section_to`). Only times with a tie are stored; a
-controller repeated at one time counts where it was last (its list keeps that value). Edits that move points
+controller repeated at one time keeps its surviving value in the list, and its earlier values are kept in the tie
+record as displaced entries that the iterator emits first, in written order (an edit that removes or moves the
+surviving point drops that time's displaced values). Edits that move points
 keep working: a time with no recorded tie falls back to the old order. `Sequence::shift` (the model's
 `ShiftCommand`, used when a trim drag inserts silence at a region's start, and its undo) moves the recorded ties
 with the controllers; without that a shifted clip lost its order again (found by the independent check). Harness: `setup_order` no longer shows
@@ -281,8 +285,8 @@ skipped the point at T. Playing the clip left every list's cache at its tick-0 p
 (from tick 0, inclusive) then lost those points: 68 of 75 in the harness (and a second play from the region start
 lost them too). An inclusive search at `left == start` now re-searches; a non-inclusive search steps past a point
 at exactly `start` instead of reporting the list as ended (which a cache re-searched by another reader did).
-Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); only the collapsed
-configuration message is left (`file_collapsed`, B3).
+Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); the configuration
+message is kept too (displaced same-tick values), so `setup_tick0` passes whole.
 
 **(b) Record-start window** (`libs/ardour/disk_writer.{h,cc}`). Before, an event whose (latency-compensated) time
 fell before the take's first recordable sample was skipped. The choice: keep a bounded pre-roll rather than

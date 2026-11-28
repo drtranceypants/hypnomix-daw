@@ -311,7 +311,7 @@ def find_runs(ms, run):
 
 
 def t_tap(eng, base, scratch, C):
-    # a clip with its own setup burst (at tick 240; the engine plays it reversed and collapsed today) and one
+    # a clip with its own setup burst (at tick 240; its own setup is kept out of playback on an MPE track) and one
     # held note with an initial bend of -1 (Discrete, so the replayed value at a locate is exact)
     spec = dict(ZONE, setup_tick=PPQ // 8, end=3 * BAR, notes=[note(2, 60, PPQ, 6 * PPQ, -1.0)])
     d, written = prepared(base, scratch, "tap", spec, BAR, True)
@@ -355,7 +355,7 @@ def t_tap(eng, base, scratch, C):
         C.ok(len(st) == 1 and st[0] == 0, "tap: transport start: the setup first, once", "runs at %s" % st)
         rest = [m for i, m in enumerate(ms1) if not any(k <= i < k + len(burst) for k in st)]
         stray = [m.hex() for m in rest if setup_cc(m)]
-        C.ok(not stray, "tap: the clip's own setup (reversed and collapsed by the engine) is kept out of playback",
+        C.ok(not stray, "tap: the clip's own setup is kept out of playback",
              "stray %s" % stray[:6])
         C.ok(bytes.fromhex("913c5c") in rest, "tap: the clip's note still plays (channel 2, key 60)",
              "transport at sample %d when read" % pos1)

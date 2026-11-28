@@ -258,6 +258,7 @@ public:
 		Time choose_next(Time earliest_t);
 		void set_event();
 		bool control_earlier (ControlIterator const&, ControlIterator const&) const;
+		void pick_displaced_control ();
 
 		typedef std::vector<ControlIterator> ControlIterators;
 		enum MIDIMessageType { NIL, NOTE_ON, NOTE_OFF, CONTROL, SYSEX, PATCH_CHANGE };
@@ -278,6 +279,12 @@ public:
 		ControlIterators                      _control_iters;
 		ControlIterators::iterator            _control_iter;
 		bool                                  _force_discrete;
+		bool                                  _in_tie_time;
+		Time                                  _tie_emit_time;
+		size_t                                _tie_emit_index;
+		bool                                  _has_displaced;
+		Parameter                             _displaced_param;
+		double                                _displaced_value;
 	};
 
 	const_iterator begin (
@@ -304,6 +311,10 @@ public:
 
 	bool control_to_midi_event(std::shared_ptr< Event<Time> >& ev,
 	                           const ControlIterator&            iter) const;
+	bool control_to_midi_event(std::shared_ptr< Event<Time> >& ev,
+	                           const Parameter&                  param,
+	                           Time                              time,
+	                           double                            value) const;
 
 	bool edited() const      { return _edited; }
 	void set_edited(bool yn) { _edited = yn; }
@@ -376,17 +387,27 @@ private:
 	 */
 	int _bank[16];
 
-	/* Same-time controller order. For each time at which more than one
-	 * controller was appended, the controllers in the order they were
-	 * (last) appended. The iterator breaks ties between controllers at one
-	 * time by it, so a rewrite keeps e.g. an RPN or MPE configuration
-	 * message (CC 101, 100, 6, 38) in its original order; without it they
-	 * come out in Parameter order (type, channel, then number).
+	/* Same-time controller order and displaced values. For each time at which
+	 * more than one controller event was appended, every appended event in
+	 * order. A ControlList keeps one value per time per controller; when a
+	 * controller is appended more than once at one time (e.g. an MPE
+	 * Configuration Message and RPN 0 on the global channel sharing CC 101,
+	 * 100 and 6), the earlier entry is marked displaced with its value kept
+	 * here while the last value lives in the ControlList. The iterator breaks
+	 * ties by the non-displaced entries and emits displaced values in their
+	 * original place before the surviving values.
 	 */
-	typedef std::map<Time, std::vector<Parameter> > ControlTies;
-	ControlTies            _control_ties;
-	Time                   _tie_time;
-	std::vector<Parameter> _tie_run;
+	struct ControlTie {
+		Parameter param;
+		double    value;
+		bool      displaced;
+		ControlTie (Parameter const& p, double v = 0.0, bool d = false)
+			: param (p), value (v), displaced (d) {}
+	};
+	typedef std::map<Time, std::vector<ControlTie> > ControlTies;
+	ControlTies             _control_ties;
+	Time                    _tie_time;
+	std::vector<ControlTie> _tie_run;
 
 	const   const_iterator _end_iter;
 	bool                   _percussive;
