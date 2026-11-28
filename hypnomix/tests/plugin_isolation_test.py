@@ -103,14 +103,17 @@ def tool(name, arguments=None, timeout=60):
     return res.get("structuredContent", res), None
 
 
-def start_engine(new_session=True, tag="run1"):
+def start_engine(new_session=True, tag="run1", extra_env=None):
     out_path = os.path.join(scratch, f"engine-{tag}.out")
     err_path = os.path.join(scratch, f"engine-{tag}.err")
     cmd = [a.engine]
     if new_session:
         cmd.append("--new")
     cmd += ["--backend", "None (Dummy)", "--port", str(a.port), "--no-websockets", session_dir, "IsoDemo"]
-    proc = subprocess.Popen(cmd, env=env, cwd=scratch, stdout=open(out_path, "w"), stderr=open(err_path, "w"))
+    run_env = dict(env)
+    if extra_env:
+        run_env.update(extra_env)
+    proc = subprocess.Popen(cmd, env=run_env, cwd=scratch, stdout=open(out_path, "w"), stderr=open(err_path, "w"))
     t0 = time.time()
     while time.time() - t0 < 120:
         if os.path.exists(out_path) and "HYPNOMIX-ENGINE READY" in open(out_path).read():
@@ -181,10 +184,15 @@ try:
         stop_engine(proc)
         proc = None
 
-        # 3. Simulate crash-on-load by writing loading marker into engine config dir
+        # 3. Simulate crash-on-load with per-process markers:
+        #    - alive PID marker must be ignored (not blocklisted)
+        #    - dead PID marker must be blocklisted and cleaned up
         cfg_dir = os.path.join(home_dir, "Library", "Preferences", "Hypnomix9")
         os.makedirs(cfg_dir, exist_ok=True)
-        with open(os.path.join(cfg_dir, "plugin_loading.marker"), "w") as f:
+        alive_marker = os.path.join(cfg_dir, f"plugin_loading.{os.getpid()}.marker")
+        with open(alive_marker, "w") as f:
+            f.write("loading urn:ardour:alive-other-process\n")
+        with open(os.path.join(cfg_dir, "plugin_loading.999999.marker"), "w") as f:
             f.write("loading urn:ardour:a-delay\n")
 
         # 4. Reopen session: engine must survive, blocklist urn:ardour:a-delay, and load session with it bypassed
@@ -201,9 +209,11 @@ try:
 
             bl, bl_err = tool("plugin_blocklist", {"action": "list"})
             ids = [e.get("id") for e in (bl or {}).get("entries", [])]
-            check("plugin_blocklist lists crashed plug-in after restart",
-                  bl_err is None and "urn:ardour:a-delay" in ids,
+            check("plugin_blocklist lists crashed plug-in after restart and ignores alive PID marker",
+                  bl_err is None and "urn:ardour:a-delay" in ids and "urn:ardour:alive-other-process" not in ids,
                   bl_err or json.dumps(bl))
+            if os.path.exists(alive_marker):
+                os.unlink(alive_marker)
 
             _, add_bl_err = tool("plugin_add", {"id": track_id, "uniqueId": "urn:ardour:a-delay"})
             check("plugin_add refuses blocklisted plug-in",
@@ -234,6 +244,44 @@ try:
                 check("blocklist removal persists across restart",
                       bl3_err is None and (bl3 or {}).get("count") == 0,
                       bl3_err or json.dumps(bl3))
+
+                # 6. Watchdog bypass test: restart with tiny watchdog limit and test sleep hook
+                stop_engine(proc)
+                proc = None
+                proc, ready4, detail4 = start_engine(
+                    new_session=False,
+                    tag="run4",
+                    extra_env={
+                        "HYPNOMIX_PLUGIN_WATCHDOG_MS": "20",
+                        "HYPNOMIX_PLUGIN_WATCHDOG_STRIKES": "2",
+                        "HYPNOMIX_PLUGIN_WATCHDOG_TEST_SLEEP_MS": "40",
+                        "HYPNOMIX_PLUGIN_WATCHDOG_TEST_PLUGIN": "urn:ardour:a-delay",
+                    },
+                )
+                check("engine starts with watchdog test hook", ready4, detail4)
+                if ready4:
+                    bypassed_found = False
+                    st4 = None
+                    deadline = time.time() + 10.0
+                    while time.time() < deadline:
+                        st4, _ = tool("plugin_scan_status")
+                        byp = (st4 or {}).get("bypassed", [])
+                        if any(b.get("id") == "urn:ardour:a-delay" for b in byp):
+                            bypassed_found = True
+                            break
+                        time.sleep(0.1)
+                    check("watchdog bypasses stalling plug-in and reports it in plugin_scan_status",
+                          bypassed_found, json.dumps(st4))
+                    info4, info4_err = tool("track_get_info", {"id": track_id})
+                    delay_plugs = [p for p in (info4 or {}).get("plugins", []) if "delay" in p.get("name", "").lower()]
+                    check("watchdog sets bypassed plug-in enabled=False while track stays alive",
+                          info4_err is None and len(delay_plugs) == 1 and delay_plugs[0].get("enabled") is False,
+                          info4_err or json.dumps(info4))
+                    _, clr_err = tool("plugin_blocklist", {"action": "clear_bypassed", "id": "urn:ardour:a-delay"})
+                    st4b, _ = tool("plugin_scan_status")
+                    check("clear_bypassed clears watchdog bypassed entry",
+                          clr_err is None and not any(b.get("id") == "urn:ardour:a-delay" for b in (st4b or {}).get("bypassed", [])),
+                          clr_err or json.dumps(st4b))
 finally:
     stop_engine(proc)
 

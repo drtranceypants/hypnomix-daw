@@ -71,6 +71,7 @@ PluginInsert::PluginInsert (Session& s, Temporal::TimeDomainProvider const & tdp
 	, _latency_changed (false)
 	, _bypass_port (UINT32_MAX)
 	, _inverted_bypass_enable (false)
+	, _watchdog_strikes (0)
 {
 	_stat_reset.store (0);
 	_flush.store (0);
@@ -728,6 +729,7 @@ void
 PluginInsert::activate ()
 {
 	_timing_stats.reset ();
+	_watchdog_strikes = 0;
 	for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
 		(*i)->activate ();
 	}
@@ -772,6 +774,9 @@ PluginInsert::flush ()
 void
 PluginInsert::enable (bool yn)
 {
+	if (yn && !_plugins.empty ()) {
+		PluginManager::instance ().clear_watchdog_bypassed_for (_plugins[0]->unique_id ());
+	}
 	if (_bypass_port == UINT32_MAX) {
 		if (yn) {
 			activate ();
@@ -1358,32 +1363,41 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 #endif
 		/* run as normal if we are active or moving from inactive to active */
 
-		const int64_t wd_start_us = g_get_monotonic_time ();
+		const bool wd_active = !_session.bounce_processing () && !_plugins.empty ();
+		auto&      pm        = PluginManager::instance ();
+		const int64_t wd_start_us = wd_active ? g_get_monotonic_time () : 0;
+		if (wd_active) {
+			pm.rt_watchdog_enter (_plugins[0]->unique_id ().c_str (), _name.val ().c_str (), wd_start_us);
+			const int64_t test_sleep_ms = pm.watchdog_test_sleep_ms ();
+			if (test_sleep_ms > 0) {
+				std::string const& tp = pm.watchdog_test_plugin ();
+				if (tp.empty () || tp == _plugins[0]->unique_id ()) {
+					g_usleep (static_cast<gulong> (test_sleep_ms * 1000));
+				}
+			}
+		}
 		if (_session.transport_rolling() || _session.bounce_processing()) {
 			automate_and_run (bufs, start_sample, end_sample, speed, nframes);
 		} else {
 			PBD::Mutex::Lock lm (control_lock(), PBD::Mutex::TryLock);
 			connect_and_run (bufs, start_sample, end_sample, speed, nframes, 0, lm.locked());
 		}
-		if (!_session.bounce_processing () && !_plugins.empty ()) {
-			static int64_t wd_limit_us = [] () -> int64_t {
-				const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_MS");
-				if (env && *env) {
-					int64_t ms = g_ascii_strtoll (env, nullptr, 10);
-					if (ms > 0) {
-						return ms * 1000;
-					}
-				}
-				return 500 * 1000; /* 500 ms default stall limit */
-			} ();
+		if (wd_active) {
+			pm.rt_watchdog_exit ();
 			const int64_t wd_elapsed_us = g_get_monotonic_time () - wd_start_us;
-			if (wd_elapsed_us > wd_limit_us) {
-				_pending_active = false;
-				PluginManager::instance ().record_watchdog_bypass (
-				    _plugins[0]->unique_id (),
-				    _name,
-				    wd_elapsed_us / 1000,
-				    "Process call stalled past watchdog limit");
+			if (wd_elapsed_us > pm.watchdog_limit_us ()) {
+				++_watchdog_strikes;
+				if (_watchdog_strikes >= pm.watchdog_strikes_needed ()) {
+					_pending_active   = false;
+					_watchdog_strikes = 0;
+					pm.record_watchdog_bypass_rt (
+					    _plugins[0]->unique_id ().c_str (),
+					    _name.val ().c_str (),
+					    wd_elapsed_us / 1000,
+					    weak_from_this ());
+				}
+			} else {
+				_watchdog_strikes = 0;
 			}
 		}
 #if defined MIXBUS && defined NDEBUG

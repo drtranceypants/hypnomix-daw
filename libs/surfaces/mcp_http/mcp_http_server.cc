@@ -10288,8 +10288,14 @@ hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
 			return jsonrpc_error (id, -32602, "Missing id for plugin_blocklist remove");
 		}
 		removed = mgr.blocklist_remove (target_id);
+	} else if (action == "clear_bypassed") {
+		if (!target_id.empty ()) {
+			mgr.clear_watchdog_bypassed_for (target_id);
+		} else {
+			mgr.clear_watchdog_bypassed ();
+		}
 	} else if (action != "list") {
-		return jsonrpc_error (id, -32602, "Invalid action (expected list or remove)");
+		return jsonrpc_error (id, -32602, "Invalid action (expected list, remove, or clear_bypassed)");
 	}
 
 	auto               entries = mgr.blocklist_entries ();

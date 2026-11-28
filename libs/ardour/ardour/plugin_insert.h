@@ -392,6 +392,7 @@ private:
 	PBD::TimingStats  _timing_stats;
 	std::atomic<int> _stat_reset;
 	std::atomic<int> _flush;
+	uint32_t         _watchdog_strikes;
 };
 
 } // namespace ARDOUR
