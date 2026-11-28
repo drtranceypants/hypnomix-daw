@@ -22,13 +22,10 @@ Checks, by name:
   lua         MidiTrack:set_playback_channel_mode / set_capture_channel_mode refuse filter and force while MPE is
               on (Ardour's Lua interpreter, this tree's build; skipped when it is not built)
   plugin      adding an instrument sends the setup again; track_get_mpe names it and its MPE hint
-<<<<<<< HEAD
   midnote_chase  starting playback inside held MPE notes sends each channel's chased bend, channel pressure and CC 74
                  ahead of its chased note-on (once per note); a plain track with MPE off gets just its note-on
-=======
   stop_reset  transport stop on an MPE track re-centres bend and resets pressure (0) and CC 74 (64) on the zone's
               channels only; a track with MPE off receives none of them
->>>>>>> ad21c08cc9
 
 Exit status: number of failed checks. No audio device, no MIDI device, no microphone. See hypnomix/MPE.md.
 """
