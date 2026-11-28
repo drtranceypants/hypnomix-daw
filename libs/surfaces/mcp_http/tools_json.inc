@@ -5168,7 +5168,7 @@ R"mcp(
     {
       "name": "cue_list",
       "title": "List Cue Slots",
-      "description": "Read the Session view clip grid (Ardour's cue slots, 16 per track): for each track, its filled slots (or every slot with all_slots) with the clip's name, region id, state (stopped, waiting_to_start, running, waiting_to_switch, waiting_to_stop, ...), launch style, quantization, follow actions, gain, tempo and length, which slot is playing and how far through it is; plus the transport sample. Read only.",
+      "description": "Read the Session view clip grid (Ardour's cue slots, 16 per track): for each track, its filled slots (or every slot with all_slots) with the clip's name, region id, state (stopped, waiting_to_start, running, waiting_to_switch, waiting_to_stop, ...), launch style, quantization, follow actions, gain, tempo and length (estimatedTempo is the loader's guess and is not saved: after a reopen it reads the stored tempo), which slot is playing and how far through it is; plus the transport sample. Read only.",
       "inputSchema": {
         "type": "object",
         "properties": {

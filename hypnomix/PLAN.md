@@ -355,6 +355,15 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: a MIDI region with Discrete control lists (e.g. the right half of a split or a front-trimmed region) now
     starts with the CC, pitch bend and channel pressure values in force at `read_start` (`MidiRegion::render_range`,
     `hypnomix/tests/mpe_region_start_test.py`).
+- Save and reopen (round 3 bug hunt, branch `r23-engine-save-reopen`): `hypnomix/tests/save_reopen_test.py`
+  builds one session over MCP (track and bus kinds, group with its bus, send, sidechain, plug-ins with changed
+  parameters and bypass, every automation lane kind, clip gain, fades, envelope, warp map, takes and a comp, MIDI
+  notes with velocity and MPE, cues and a mixer scene, markers, loop and punch, tempo ramps and a meter change,
+  solo/mute/rec states, colours and names), reads it all back, then saves and reopens twice and diffs every field.
+  Fixed: `ab_list` listed a track's playlists in a different order after each reopen (now active first, then by
+  name); an automated fader read its stored value, not its automation, for about 0.1 s after READY (the engine
+  now lets a few process cycles run first). Not saved by design: a cue slot's `estimatedTempo` (the loader's
+  guess). Not covered: VCAs and solo isolate/safe have no MCP tools yet.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

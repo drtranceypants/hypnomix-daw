@@ -133,6 +133,8 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   `track_set_solo_safe`, `track_set_listen`, `session_set_solo_mode` (`in_place` / `after_fader` / `pre_fader`),
   `session_clear_solos`, and `session_set_monitor_section`, plus `soloIsolate`/`soloSafe`/`listen` in track info.
   Test `hypnomix/tests/solo_modes_test.py`.
+- Save and reopen (round 3, `hypnomix/tests/save_reopen_test.py`): everything the MCP tools can set survives two
+  save/reopen cycles field for field. Gaps: VCAs and solo isolate/safe have no MCP tools, so they are not covered.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

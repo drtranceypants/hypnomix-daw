@@ -8879,6 +8879,15 @@ hx_ab_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const
 	if (act && std::find (pls.begin (), pls.end (), act) == pls.end ()) {
 		pls.insert (pls.begin (), act);
 	}
+	std::sort (pls.begin (), pls.end (), [&act] (std::shared_ptr<ARDOUR::Playlist> const& a, std::shared_ptr<ARDOUR::Playlist> const& b) {
+		if ((a == act) != (b == act)) {
+			return a == act;
+		}
+		if (a->name () != b->name ()) {
+			return a->name () < b->name ();
+		}
+		return a->id () < b->id ();
+	});
 	for (size_t i = 0; i < pls.size (); ++i) {
 		ss << (i ? "," : "") << "{\"id\":\"" << json_escape (pls[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (pls[i]->name ())
 		   << "\",\"regions\":" << pls[i]->n_regions () << ",\"active\":" << (pls[i] == act ? "true" : "false") << "}";
