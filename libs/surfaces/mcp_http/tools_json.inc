@@ -7567,6 +7567,153 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "io_list_hardware",
+      "title": "List Hardware Audio Ports",
+      "description": "List physical audio hardware ports for the running audio backend.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "direction": { "type": "string", "enum": ["input", "output"], "description": "Port direction (default input)" }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": true, "idempotentHint": true }
+    },
+    {
+      "name": "track_get_io",
+      "title": "Get Track Audio I/O",
+      "description": "Return a track, bus, or master route's audio input and output port connections per channel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "string", "pattern": "^[0-9]+$", "description": "Route id (decimal string from tracks_list)" }
+        },
+        "required": ["track_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": true, "idempotentHint": true }
+    },
+    {
+      "name": "track_connect_input",
+      "title": "Connect Track Audio Input",
+      "description": "Connect a channel of a track's audio input to an audio source port by full name from io_list_hardware (or unique pretty name).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "string", "pattern": "^[0-9]+$" },
+          "channel": { "type": "integer", "minimum": 0, "description": "0-based audio input channel (default 0)" },
+          "port": { "type": "string", "minLength": 1 },
+          "exclusive": { "type": "boolean", "description": "Disconnect other connections on this channel first (default false)" }
+        },
+        "required": ["track_id", "port"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "track_disconnect_input",
+      "title": "Disconnect Track Audio Input",
+      "description": "Disconnect a channel of a track's audio input from one port, or from all ports when port is omitted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "string", "pattern": "^[0-9]+$" },
+          "channel": { "type": "integer", "minimum": 0, "description": "0-based audio input channel (default 0)" },
+          "port": { "type": "string", "minLength": 1 }
+        },
+        "required": ["track_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "route_connect_output",
+      "title": "Connect Route Audio Output",
+      "description": "Connect a channel of a track, bus, or master route's audio output to a destination port.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "route_id": { "type": "string", "pattern": "^[0-9]+$" },
+          "channel": { "type": "integer", "minimum": 0, "description": "0-based audio output channel (default 0)" },
+          "port": { "type": "string", "minLength": 1 },
+          "exclusive": { "type": "boolean", "description": "Disconnect other connections on this channel first (default false)" }
+        },
+        "required": ["route_id", "port"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "route_disconnect_output",
+      "title": "Disconnect Route Audio Output",
+      "description": "Disconnect a channel of a track, bus, or master route's audio output from one port, or from all ports when port is omitted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "route_id": { "type": "string", "pattern": "^[0-9]+$" },
+          "channel": { "type": "integer", "minimum": 0, "description": "0-based audio output channel (default 0)" },
+          "port": { "type": "string", "minLength": 1 }
+        },
+        "required": ["route_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "route_set_output_auto",
+      "title": "Restore Route Default Output",
+      "description": "Restore a track, bus, or master route's audio output to its default routing (master bus for tracks and buses, hardware outputs for master).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "route_id": { "type": "string", "pattern": "^[0-9]+$" }
+        },
+        "required": ["route_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "tracks_from_inputs",
+      "title": "Create Tracks From Hardware Inputs",
+      "description": "Create audio tracks connected 1:1 to the given hardware input ports in order, as one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ports": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "mono": { "type": "boolean", "description": "One mono-in track per port (default true); false pairs ports into stereo tracks" },
+          "name_prefix": { "type": "string", "description": "Optional prefix before each track's name" }
+        },
+        "required": ["ports"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": false }
+    },
+    {
+      "name": "track_set_monitoring",
+      "title": "Set Track Monitoring Mode",
+      "description": "Set a track's input monitoring mode to auto, input, or disk.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "string", "pattern": "^[0-9]+$" },
+          "mode": { "type": "string", "enum": ["auto", "input", "disk"] }
+        },
+        "required": ["track_id", "mode"],
+        "additionalProperties": false
+      },
+      "outputSchema": { "type": "object", "additionalProperties": true },
+      "annotations": { "readOnlyHint": false, "idempotentHint": true }
     }
   ]
 }

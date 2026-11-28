@@ -74,6 +74,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Audio I/O routing and monitoring over MCP** (built, branch `neon/r20-eng-io-routing`): `io_list_hardware`,
+  `track_get_io`, `track_connect_input` / `track_disconnect_input`, `route_connect_output` / `route_disconnect_output`,
+  `route_set_output_auto`, `tracks_from_inputs` (1:1 hardware inputs in one undo step), `track_set_monitoring`
+  (`auto`/`input`/`disk`, also in `track_get_info`). Test: `hypnomix/tests/io_engine_test.py` (in `run_all.sh`).
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
