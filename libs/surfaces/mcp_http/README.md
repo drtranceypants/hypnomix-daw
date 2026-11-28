@@ -439,6 +439,10 @@ No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_ad
   `Auto Release` (0/1), `Mix` (%, 100 = fully compressed). The sidechain controls are unchanged.
 - **Hypnomix Saturator** (`lv2:urn:hypnomix:saturator`): `Drive` (dB), `Curve` (0 Soft Sine, 1 Analog Clip,
   2 Hard Clip), `Output` (dB), `Mix` (%), `Enable`; the output `Signal Latency` reads 48 (samples).
+- **MIDI effects** (`category: "midi_effect"` in `plugin_list_available`, addable pre-instrument with
+  `plugin_add_by_plugin_id` at `position: 0`): **HypnoMix Chord** (`share/scripts/hx_chord.lua`),
+  **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and the shipped Lua arpeggiators (`simple_arp.lua`,
+  `barlow_arp.lua`, `raptor_arp.lua`).
 
 The new EQ and compressor controls come after the original ones, so the original controls keep their parameter
 indices and sessions saved before load with the new controls at defaults that sound exactly as before.

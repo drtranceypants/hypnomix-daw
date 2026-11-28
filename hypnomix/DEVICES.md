@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -165,6 +166,14 @@ Match target (Lua action): one round per press while the loudest part plays: Mai
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
+
+## MIDI Effects (HypnoMix Chord, HypnoMix Scale, Arpeggiators)
+
+Lua DSP MIDI processors (`category: "midi_effect"` in MCP `plugin_list_available`) that can be inserted pre-instrument on any MIDI track (`plugin_add_by_plugin_id` with `position: 0`):
+
+- **HypnoMix Chord** (`share/scripts/hx_chord.lua`): adds up to 6 semitone intervals (`Shift 1`..`Shift 6`, -36..+36, 0 = off), each with a velocity scale (`Vel 1`..`Vel 6`, 0..2), plus `Bypass`. Uses per-channel reference-counted note-off tracking so overlapping input notes and mid-note parameter changes never leave hanging notes.
+- **HypnoMix Scale** (`share/scripts/hx_scale.lua`): snaps incoming MIDI notes to `Root` (C..B) and `Scale` (Chromatic/Off, Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, Major Pentatonic, Minor Pentatonic) with `Direction` (Nearest, Down, Up) and `Bypass`. Tracks each active input note's mapped output note with reference counting so note-offs always match even if the scale changes mid-note.
+- **Arpeggiators**: the shipped Lua DSP arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) are also surfaced with `category: "midi_effect"` in `plugin_list_available`.
 
 ## Not covered yet, and where it belongs
 
