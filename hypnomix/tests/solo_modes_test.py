@@ -73,6 +73,16 @@ def write_sine_wav(path, freq=440.0, secs=8.0, sr=48000, amp=0.5):
         w.writeframes(frames)
 
 
+def until(fn, secs=3.0):
+    """Poll fn until it returns True (engine state can settle on the realtime thread a moment later)."""
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        if fn():
+            return True
+        time.sleep(0.05)
+    return bool(fn())
+
+
 def start(engine, args, port, log):
     eng = subprocess.Popen([engine, "--backend", "None (Dummy)", "--port", str(port), "--no-websockets",
                             "--parent-pid", str(os.getpid())] + args,
@@ -156,9 +166,8 @@ def main():
         # 2. Solo isolate: Lead is silent and soloed; Keys (isolated) keeps Master audible; un-isolating Keys mutes Master
         r_iso = m.call("track_set_solo_isolate", {"track_id": keys, "on": True})
         check("track_set_solo_isolate returns true", r_iso.get("soloIsolate") is True, r_iso)
-        time.sleep(0.15)
         check("track_get_info reflects soloIsolate=true",
-              m.call("track_get_info", {"id": keys}).get("soloIsolate") is True)
+              until(lambda: m.call("track_get_info", {"id": keys}).get("soloIsolate") is True))
         m.call("track_set_solo", {"id": lead, "value": True})
         time.sleep(0.15)
         master_id = next(t["id"] for t in m.call("tracks_list")["tracks"] if t["name"] == "Master")
@@ -171,9 +180,14 @@ def main():
             mt = m.call("meters_get", {"route_ids": [master_id]})
             max_master_iso = max(max_master_iso, meter_peak(mt, master_id))
         m.call("track_set_solo_isolate", {"track_id": keys, "on": False})
-        time.sleep(1.5)
-        mt = m.call("meters_get", {"route_ids": [master_id]})
-        master_muted = meter_peak(mt, master_id)
+        # The peak meter falls off over time: poll until it has dropped (or give up after 4 s)
+        master_muted = 0.0
+        for _ in range(40):
+            time.sleep(0.1)
+            mt = m.call("meters_get", {"route_ids": [master_id]})
+            master_muted = meter_peak(mt, master_id)
+            if master_muted < max_master_iso - 15.0:
+                break
         m.call("transport_stop")
         check("solo-isolated Keys keeps Master audible when Lead is soloed",
               max_master_iso > -20.0, f"master_iso={max_master_iso}")
@@ -188,17 +202,17 @@ def main():
         r_safe = m.call("track_set_solo_safe", {"track_id": bass, "on": True})
         check("track_set_solo_safe returns true", r_safe.get("soloSafe") is True, r_safe)
         check("track_get_info reflects soloSafe=true",
-              m.call("track_get_info", {"id": bass}).get("soloSafe") is True)
+              until(lambda: m.call("track_get_info", {"id": bass}).get("soloSafe") is True))
         m.call("track_set_solo", {"id": bass, "value": True})
-        time.sleep(0.1)
+        time.sleep(0.5)
         check("solo-safe Bass ignores solo",
               m.call("track_get_info", {"id": bass}).get("solo") is False)
 
         # 4. Clear solos
         r_clr = m.call("session_clear_solos")
         check("session_clear_solos returns cleared=true", r_clr.get("cleared") is True, r_clr)
-        time.sleep(0.1)
-        check("Lead solo cleared", m.call("track_get_info", {"id": lead}).get("solo") is False)
+        check("Lead solo cleared",
+              until(lambda: m.call("track_get_info", {"id": lead}).get("solo") is False))
 
         # 5. Listen and AFL/PFL refuse without monitor section
         err_listen = m.error("track_set_listen", {"track_id": lead, "on": True})
@@ -224,12 +238,11 @@ def main():
         r_lon = m.call("track_set_listen", {"track_id": lead, "on": True})
         check("track_set_listen(true) succeeds with monitor section", r_lon.get("listen") is True, r_lon)
         check("track_get_info reflects listen=true",
-              m.call("track_get_info", {"id": lead}).get("listen") is True)
+              until(lambda: m.call("track_get_info", {"id": lead}).get("listen") is True))
 
         m.call("session_clear_solos")
-        time.sleep(0.1)
         check("session_clear_solos clears listen",
-              m.call("track_get_info", {"id": lead}).get("listen") is False)
+              until(lambda: m.call("track_get_info", {"id": lead}).get("listen") is False))
 
         r_sip = m.call("session_set_solo_mode", {"mode": "in_place"})
         check("solo mode switches back to in_place", r_sip.get("mode") == "in_place", r_sip)
