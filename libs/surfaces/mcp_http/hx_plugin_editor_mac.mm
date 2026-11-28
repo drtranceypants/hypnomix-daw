@@ -11,8 +11,11 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <dlfcn.h>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <vector>
 
 #include "pbd/event_loop.h"
 #include "pbd/signals.h"
@@ -38,7 +41,11 @@ struct EditorRecord {
 	int                           width           = 0;
 	int                           height          = 0;
 	bool                          is_vst3         = false;
-	std::weak_ptr<ARDOUR::Plugin> weak_plugin;
+	bool                          closing         = false; /* closed from its title bar, teardown queued */
+	/* Strong: the plug-in must outlive its view. After an off-thread DropReferences the insert can be gone
+	 * before the queued teardown runs; a weak_ptr would then skip VST3 close_view () (VST3PI::terminate
+	 * asserts !_view) and leave an AU Cocoa view pointing at a destroyed AudioUnit. */
+	std::shared_ptr<ARDOUR::Plugin> plugin;
 	PBD::ScopedConnection         drop_conn;
 	PBD::ScopedConnection         resize_conn;
 };
@@ -57,10 +64,21 @@ stop_cocoa_pump_locked ()
 	}
 }
 
+/* GUI Studio: GDK's quartz event source already dequeues every NSEvent and hands the ones that are not
+ * its own to [NSApp sendEvent:]. Draining the queue here would steal GTK's events. [NSApp isRunning] is
+ * false there too (GDK never calls -run), so check for an open GDK display instead. */
+static bool
+hx_gdk_is_pumping ()
+{
+	typedef void* (*get_display_fn) (void);
+	static get_display_fn fn = (get_display_fn)dlsym (RTLD_DEFAULT, "gdk_display_get_default");
+	return fn != nullptr && fn () != nullptr;
+}
+
 static gboolean
 hx_cocoa_pump_cb (gpointer)
 {
-	if (NSApp == nullptr || [NSApp isRunning]) {
+	if (NSApp == nullptr || [NSApp isRunning] || hx_gdk_is_pumping ()) {
 		return G_SOURCE_CONTINUE;
 	}
 	@autoreleasepool {
@@ -104,10 +122,8 @@ teardown_record (EditorRecord& rec)
 	}
 #ifdef VST3_SUPPORT
 	if (rec.is_vst3) {
-		if (auto p = rec.weak_plugin.lock ()) {
-			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (p)) {
-				vst3->close_view (); /* calls IPlugView::removed () itself */
-			}
+		if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (rec.plugin)) {
+			vst3->close_view (); /* calls IPlugView::removed () itself */
 		}
 	}
 #endif
@@ -120,18 +136,37 @@ teardown_record (EditorRecord& rec)
 	}
 }
 
+/* only_panel: when set, tear down only if the record still holds that panel (a queued title-bar close
+ * must not close a window opened again since). The plug-in is released after the lock is dropped. */
 static void
-teardown_by_key_on_main (ARDOUR::PluginInsert* key)
+teardown_by_key_on_main (ARDOUR::PluginInsert* key, NSPanel* only_panel = nullptr)
 {
-	std::lock_guard<std::mutex> lk (g_ed_mu);
-	auto                        it = g_editors.find (key);
-	if (it != g_editors.end ()) {
-		@autoreleasepool {
-			teardown_record (it->second);
+	std::shared_ptr<ARDOUR::Plugin> keep;
+	{
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		auto                        it = g_editors.find (key);
+		if (it != g_editors.end () && (only_panel == nullptr || it->second.panel == only_panel)) {
+			@autoreleasepool {
+				teardown_record (it->second);
+			}
+			keep = std::move (it->second.plugin);
+			g_editors.erase (it);
+			stop_cocoa_pump_locked ();
 		}
-		g_editors.erase (it);
-		stop_cocoa_pump_locked ();
 	}
+}
+
+struct HxDeferredClose {
+	ARDOUR::PluginInsert* key;
+	NSPanel*              panel; /* identity only, never messaged */
+};
+
+static gboolean
+hx_deferred_close_cb (gpointer data)
+{
+	std::unique_ptr<HxDeferredClose> req (static_cast<HxDeferredClose*> (data));
+	teardown_by_key_on_main (req->key, req->panel);
+	return G_SOURCE_REMOVE;
 }
 
 #ifdef AUDIOUNIT_SUPPORT
@@ -209,6 +244,15 @@ hx_plugin_editor_open (
 	{
 		std::lock_guard<std::mutex> lk (g_ed_mu);
 		auto                        it = g_editors.find (key);
+		if (it != g_editors.end () && it->second.closing) {
+			/* closed from its title bar, teardown still queued: finish it now and open a new window */
+			std::shared_ptr<ARDOUR::Plugin> keep = std::move (it->second.plugin);
+			@autoreleasepool {
+				teardown_record (it->second);
+			}
+			g_editors.erase (it);
+			it = g_editors.end ();
+		}
 		if (it != g_editors.end () && it->second.panel != nullptr) {
 			@autoreleasepool {
 				[it->second.panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
@@ -267,7 +311,10 @@ hx_plugin_editor_open (
 					}
 					host_view = [[NSView alloc] initWithFrame:NSMakeRect (0, 0, w, h)];
 					if (view->attached ((__bridge void*)host_view, Steinberg::kPlatformTypeNSView) != Steinberg::kResultOk) {
-						view->release ();
+						/* VST3PI owns this view (_view): a bare view->release () here left VST3PI with a dangling
+						 * pointer that the next view () or terminate () would use. close_view () releases it and
+						 * clears _view; its removed () on a view that never attached is a no-op for plug-ins. */
+						vst3->close_view ();
 						[host_view release];
 						host_view = nullptr;
 					} else {
@@ -304,14 +351,23 @@ hx_plugin_editor_open (
 		rec.width                       = w;
 		rec.height                      = h;
 		rec.is_vst3                     = is_vst3;
-		rec.weak_plugin                 = plugin;
+		rec.plugin                      = plugin;
 
 		rec.close_observer = [[NSNotificationCenter defaultCenter]
 		    addObserverForName:NSWindowWillCloseNotification
 		                object:panel
 		                 queue:nullptr
 		            usingBlock:^ (NSNotification*) {
-			            teardown_by_key_on_main (key);
+			            /* Title-bar close: we are inside -[NSWindow close]. Releasing the panel here would free
+			             * it under AppKit's feet, so mark the record closed now and tear down from the main loop. */
+			            {
+				            std::lock_guard<std::mutex> lk2 (g_ed_mu);
+				            auto                        it2 = g_editors.find (key);
+				            if (it2 != g_editors.end () && it2->second.panel == panel) {
+					            it2->second.closing = true;
+				            }
+			            }
+			            g_idle_add (hx_deferred_close_cb, new HxDeferredClose{ key, panel });
 		            }];
 
 #ifdef VST3_SUPPORT
@@ -363,17 +419,20 @@ hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
 	if (!insert) {
 		return false;
 	}
-	std::lock_guard<std::mutex> lk (g_ed_mu);
-	auto                        it = g_editors.find (insert.get ());
+	std::shared_ptr<ARDOUR::Plugin> keep; /* released after the lock */
+	std::lock_guard<std::mutex>     lk (g_ed_mu);
+	auto                            it = g_editors.find (insert.get ());
 	if (it == g_editors.end ()) {
 		return false;
 	}
+	const bool was_open = !it->second.closing;
 	@autoreleasepool {
 		teardown_record (it->second);
 	}
+	keep = std::move (it->second.plugin);
 	g_editors.erase (it);
 	stop_cocoa_pump_locked ();
-	return true;
+	return was_open;
 }
 
 HxPluginEditorState
@@ -385,7 +444,7 @@ hx_plugin_editor_state (std::shared_ptr<ARDOUR::PluginInsert> insert)
 	}
 	std::lock_guard<std::mutex> lk (g_ed_mu);
 	auto                        it = g_editors.find (insert.get ());
-	if (it == g_editors.end () || it->second.panel == nullptr) {
+	if (it == g_editors.end () || it->second.panel == nullptr || it->second.closing) {
 		return st;
 	}
 	st.open   = true;
@@ -399,10 +458,12 @@ void
 hx_plugin_editor_close_all ()
 {
 	auto do_close_all = [] () {
-		std::lock_guard<std::mutex> lk (g_ed_mu);
+		std::vector<std::shared_ptr<ARDOUR::Plugin>> keep; /* released after the lock */
+		std::lock_guard<std::mutex>                  lk (g_ed_mu);
 		@autoreleasepool {
 			for (auto& kv : g_editors) {
 				teardown_record (kv.second);
+				keep.push_back (std::move (kv.second.plugin));
 			}
 		}
 		g_editors.clear ();
@@ -412,17 +473,21 @@ hx_plugin_editor_close_all ()
 	if ([NSThread isMainThread]) {
 		do_close_all ();
 	} else if (g_event_loop) {
-		std::mutex              done_mu;
-		std::condition_variable done_cv;
-		bool                    done = false;
-		g_event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
+		/* Shared, not on this stack: after the 5 s timeout the queued slot may still run later. */
+		struct Done {
+			std::mutex              mu;
+			std::condition_variable cv;
+			bool                    done = false;
+		};
+		auto d = std::make_shared<Done> ();
+		g_event_loop->call_slot (MISSING_INVALIDATOR, [d, do_close_all] () {
 			do_close_all ();
-			std::lock_guard<std::mutex> lk (done_mu);
-			done = true;
-			done_cv.notify_one ();
+			std::lock_guard<std::mutex> lk (d->mu);
+			d->done = true;
+			d->cv.notify_one ();
 		});
-		std::unique_lock<std::mutex> lk (done_mu);
-		done_cv.wait_for (lk, std::chrono::seconds (5), [&] () { return done; });
+		std::unique_lock<std::mutex> lk (d->mu);
+		d->cv.wait_for (lk, std::chrono::seconds (5), [&d] () { return d->done; });
 	}
 }
 
