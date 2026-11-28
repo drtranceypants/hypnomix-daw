@@ -109,7 +109,11 @@ bq_protect (Biquad* f)
 {
 	if (!isfinite (f->z1) || !isfinite (f->z2)) {
 		bq_reset (f);
+		return;
 	}
+	/* flush denormals left by silence */
+	if (fabs (f->z1) < 1e-30) f->z1 = 0.0;
+	if (fabs (f->z2) < 1e-30) f->z2 = 0.0;
 }
 
 static void
@@ -444,6 +448,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 			if (rms_mode) {
 				const double sq = 0.5 * (bl[b] * bl[b] + br[b] * br[b]);
 				bs->ms += a_rms * (sq - bs->ms);
+				if (bs->ms < 1e-20) bs->ms = 0.0; /* no denormals */
 				det_db = bs->ms <= 1e-12 ? -120.0 : log2 (bs->ms) * 3.010299956639812;
 			} else {
 				const double p_inst = fmax (fabs (bl[b]), fabs (br[b]));
@@ -472,6 +477,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 			} else {
 				bs->gr_db += a_rel[b] * (target_gr - bs->gr_db);
 			}
+			if (fabs (bs->gr_db) < 1e-9 && target_gr == 0.0) bs->gr_db = 0.0; /* no denormals */
 
 			const double gr_lin = fabs (bs->gr_db) < 1e-6 ? 1.0 : db_to_lin (bs->gr_db);
 			const double dyn_g  = gr_lin * bs->gain;
