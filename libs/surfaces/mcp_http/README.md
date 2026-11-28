@@ -496,7 +496,9 @@ No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_ad
   `barlow_arp.lua`, `raptor_arp.lua`).
 - **HypnoMix Sampler** (`lv2:urn:hypnomix:sampler`): one-sample instrument (one-shot and classic modes, 8 fixed
   voices). Control ports: `Root Note` (0–127), `Start` (0–1), `End` (0–1), `Loop` (0/1), `Attack` (ms),
-  `Release` (ms), `Gain` (dB), `One-Shot` (0/1). Load a sample via `plugin_set_property`:
+  `Release` (ms), `Gain` (dB), `One-Shot` (0/1). Load a sample with the generic plug-in file tools
+  (`plugin_get_files`, then `plugin_set_file {id, pluginIndex, property: "urn:hypnomix:sampler:sample", path}`; see
+  "Hypnomix: plug-in files" below), or with the older
   `plugin_set_property {id, pluginIndex, propertyUri: "urn:hypnomix:sampler:sample", value: "/path/to/file.wav", valueType: "path"}`
   (`trackId` is accepted as an alias of `id`; dispatched by `dispatch_hx_sampler_tool_call`; decodes on the LV2
   worker thread, never on the audio thread). A property the plug-in does not declare `patch:writable`, an empty
@@ -510,7 +512,7 @@ Release; Warmth: the saturator, switched off).
 ## Hypnomix: plug-in files
 
 Generic tools to list and set an LV2 plug-in's `atom:Path` properties (`patch:writable` and read-only
-`patch:readable`) by URI. The coming HypnoMix Sampler is loaded this way, and the app's drop handoff calls both
+`patch:readable`) by URI. The HypnoMix Sampler is loaded this way, and the app's drop handoff calls both
 `plugin_get_files` and `plugin_set_file`.
 
 | tool | arguments | reply | errors |
