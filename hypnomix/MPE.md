@@ -88,7 +88,8 @@ Damaging (each is an expected failure in the harness):
   one packet) and through the Dummy's MIDI loopback; the monitor counted it as `expressionAfterNoteOn` (2 per
   note). An instrument could start each note with the channel's previous bend and pressure for an instant. The
   recorded file was already in the right order, so it was live play and input monitoring that suffered. Fixed
-  (see B4(c) below): channel pressure and bend now rank after a note-off and before the note-on.
+  (see B4(c) below): note-off now ranks first, followed by controllers (CC 74) and program change, then channel
+  pressure and pitch bend, all before the note-on.
 
 Missing: no per-note data or note editor (B5); CLAP not hosted; VST3 note expression not implemented. The AU host
 now asks an Audio Unit whether it supports MPE, but only as a hint in `track_get_mpe` (B3; never run on a real AU).
@@ -325,14 +326,15 @@ pressure and bend (`cc74 on pressure bend`, 6 of 6 note-ons per send mode, 4 of 
 The plan's condition for building (c) was met.
 
 - `BackendMIDIEvent::operator<`, the sort every backend applies to a cycle's input with `std::stable_sort`
-  (CoreMIDI, Dummy, ALSA, PortAudio, PulseAudio), ranks same-timestamp events: controllers, program change,
-  note-off, **channel pressure, pitch bend**, note-on, note (poly) pressure, then system messages. Upstream had
-  pressure and bend after the note-on. A note-off still comes before them, so a reused member channel releases its
-  old note before the new note's bend; poly pressure stays after the note-on because it addresses a sounding
-  key; CC 74 (and bank select, sustain) was already first. The sort is stable, so events of one type keep their
+  (CoreMIDI, Dummy, ALSA, PortAudio, PulseAudio), ranks same-timestamp events: **note-off**, controllers (CC 74,
+  bank select, sustain), program change, **channel pressure, pitch bend**, note-on, note (poly) pressure, then
+  system messages. Upstream had pressure and bend after the note-on, and controllers / program change before
+  note-off. Ranking note-off first ensures a reused member channel releases its old note before the new note's
+  CC 74, pressure and bend are applied; poly pressure stays after the note-on because it addresses a sounding
+  key. The sort is stable, so events of one type keep their
   arrival order (note-ons in the order played). The sort orders by type across channels, so one channel's
-  order is right but events on different channels are grouped by type (all CC 74, then all pressure, all bend,
-  then the note-ons): harmless, they are separate notes.
+  order is right but events on different channels are grouped by type (all note-offs, then all CC 74, all
+  pressure, all bend, then the note-ons): harmless, they are separate notes.
 - `MidiBuffer::second_simultaneous_midi_byte_is_first` (one channel's same-time rule, used by `insert_event`,
   `merge_from` and the playlist's same-time sort) now has the same ranking, written as a rank table. Upstream bug
   found by the new check: `insert_event` passed `ev.type ()`, the status byte with its channel stripped, so the rule
@@ -348,8 +350,10 @@ Tests:
   program against the built libraries. It feeds one MPE note as a controller sends it (bend, CC 74, pressure,
   note-on at one timestamp), the same reversed, a 4-note chord plus a reused channel with its old note-off and a
   poly pressure, a sustain and a clock, through the backend sort exactly as the backends call it, and the same
-  through `MidiBuffer::insert_event`; and checks every pair of message types gives the same order in both rules.
-  13 checks pass; against the libraries built before (c) (the `mpe-input` build) 8 of the 13 fail.
+  through `MidiBuffer::insert_event`; checks back-to-back notes on one member channel (old note-off before new
+  CC 74, pressure, bend, note-on) and cross-channel sustain; and checks every pair of message types gives the
+  same order in both rules. 17 checks pass; against the libraries built before (c) (the `mpe-input` build) 8 of
+  the original 13 fail.
 - `hypnomix/tests/mpe_input_test.py`: the order is now a check, not only a report: on the Dummy loopback (in
   `run_all.sh`) for the chord and the dense 16-channel stream, and with `--coremidi` on live CoreMIDI input in both
   send modes, every note-on must arrive after its own bend, pressure and CC 74 and the monitor's

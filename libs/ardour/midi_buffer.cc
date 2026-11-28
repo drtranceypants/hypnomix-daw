@@ -333,19 +333,21 @@ MidiBuffer::silence (samplecnt_t nframes, samplecnt_t offset)
 }
 
 /* Rank of a channel message type among same-time events on one channel.
- * Hypnomix: channel pressure and pitch bend before the note-on (a note's
- * initial values, as MPE sends them); see backend_midi_same_time_rank in
- * port_engine_shared.cc, which must agree.
+ * Hypnomix: note-off first (so a reused member channel releases its old note
+ * before the new note's CC 74), then controllers / program change, channel
+ * pressure and pitch bend before the note-on (a note's initial values, as MPE
+ * sends them); see backend_midi_same_time_rank in port_engine_shared.cc,
+ * which must agree.
  */
 static int
 same_time_rank (uint8_t status)
 {
 	switch (status & 0xf0) {
-	case MIDI_CMD_CONTROL:
-		return 1;
-	case MIDI_CMD_PGM_CHANGE:
-		return 2;
 	case MIDI_CMD_NOTE_OFF:
+		return 1;
+	case MIDI_CMD_CONTROL:
+		return 2;
+	case MIDI_CMD_PGM_CHANGE:
 		return 3;
 	case MIDI_CMD_CHANNEL_PRESSURE:
 		return 4;
@@ -368,9 +370,9 @@ MidiBuffer::second_simultaneous_midi_byte_is_first (uint8_t a, uint8_t b)
 
 	   the rule is:
 
+	   Note Off          (Hypnomix: first, so a reused channel releases its old note before the new note's CC 74)
 	   Controller messages
 	   Program Change
-	   Note Off
 	   Channel Pressure  (Hypnomix: before the note-on, a note's initial value)
 	   Pitch Bend        (Hypnomix: before the note-on, a note's initial value)
 	   Note On

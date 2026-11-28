@@ -216,7 +216,9 @@ the same updater and the same virus-scanned release process. The full download c
   (c) on `mpe`):
   - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of
     its channel's pressure and bend, so live input arrived as CC 74, note-on, pressure, bend (measured on live
-    CoreMIDI and the Dummy loopback). Pressure and bend now rank after a note-off and before the note-on;
+    CoreMIDI and the Dummy loopback), and put controllers / program change ahead of note-off, so a reused member
+    channel got the next note's CC 74 before the previous note's note-off. Note-off now ranks first, then
+    controllers / program change, channel pressure and pitch bend, all before the note-on;
     `MidiBuffer`'s same-time rule matches, and `MidiBuffer::insert_event` now passes the full status byte (it
     passed the status with its channel stripped, so it ordered only against channel-1 events)
     (`hypnomix/tests/mpe/same_time_order_check.sh`, `mpe_input_test.py`).

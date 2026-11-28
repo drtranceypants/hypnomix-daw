@@ -210,27 +210,30 @@ BackendPort::update_connected_latency (bool for_playback)
 
 /* Rank of a short channel message among events with the same timestamp.
  *
- * - CC first (may include bank/patch)
+ * - Note Off          (Hypnomix: first, so a reused channel releases its old note before the new note's CC 74)
+ * - CC (may include bank/patch, CC 74)
  * - Program Change
- * - Note Off
  * - Channel Pressure  (Hypnomix: before the note-on, see below)
  * - Pitch Bend        (Hypnomix: before the note-on, see below)
  * - Note On
  * - Note Pressure
  * - SysEx/RT, etc
  *
- * A note's initial pitch bend and channel pressure must reach the instrument
- * before its note-on: MPE (MMA/AMEI RP-053) sends them first, on the note's own
- * member channel, often with the same timestamp, and an instrument that gets the
- * note-on first starts the note with the channel's previous bend and pressure.
- * Upstream ranked them after the note-on, so live input arrived as
- * "CC 74, note-on, pressure, bend". A note-off still comes first, so a reused
- * channel's old note is released before the new note's bend is applied.
+ * A note's initial CC 74, pitch bend and channel pressure must reach the
+ * instrument before its note-on: MPE (MMA/AMEI RP-053) sends them first, on
+ * the note's own member channel, often with the same timestamp, and an
+ * instrument that gets the note-on first starts the note with the channel's
+ * previous bend and pressure. Upstream ranked pressure and bend after the
+ * note-on, so live input arrived as "CC 74, note-on, pressure, bend", and
+ * ranked controllers and program change before note-off, so a reused member
+ * channel got the next note's CC 74 before the previous note's note-off.
+ * Ranking note-off first releases the old note before any of the new note's
+ * initial values (CC 74, pressure, bend) are applied.
  * Note (poly) pressure stays after the note-on: it addresses a sounding key.
  *
  * Keep this in step with MidiBuffer::second_simultaneous_midi_byte_is_first and
- * Evoral::Sequence<Time>::const_iterator::choose_next (which plays a model's
- * controllers, bend and pressure included, before a same-time note-on).
+ * Evoral::Sequence<Time>::const_iterator::choose_next (which prefers a Note-off
+ * first and plays controllers, bend and pressure before a same-time note-on).
  */
 static uint8_t
 backend_midi_same_time_rank (const uint8_t* data, size_t size)
@@ -239,11 +242,11 @@ backend_midi_same_time_rank (const uint8_t* data, size_t size)
 		return 9;
 	}
 	switch (data[0] & 0xf0) {
-		case 0xB0: /* Control Change */
-			return 1;
-		case 0xC0: /* Program Change */
-			return 2;
 		case 0x80: /* Note Off */
+			return 1;
+		case 0xB0: /* Control Change */
+			return 2;
+		case 0xC0: /* Program Change */
 			return 3;
 		case 0xD0: /* Channel Pressure */
 			return 4;
