@@ -74,6 +74,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Redux and Drive plug-ins** (branch `r16-hx-redux-drive`, 2026-11-28): new LV2s **Hypnomix Redux**
+  `urn:hypnomix:redux` (bit depth, TPDF dither, DC shift, downsample Hard/Soft, pre/post filter; zero latency) and
+  **Hypnomix Drive** `urn:hypnomix:drive` (Overdrive / Distortion / Fuzz, tone, band, dynamics; 4x oversampled,
+  48 samples latency). Tested offline by `test_redux_drive_plugins.py`; not yet loaded in the engine. A target
+  sample rate for Redux is not built; carriers are a follow-up.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

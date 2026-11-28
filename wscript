@@ -391,6 +391,8 @@ children = [
         'libs/plugins/hx-utility.lv2',
         'libs/plugins/hx-limiter.lv2',
         'libs/plugins/hx-saturator.lv2',
+        'libs/plugins/hx-redux.lv2',
+        'libs/plugins/hx-drive.lv2',
         #'libs/plugins/a-vapor.lv2',
         # arch independent data
         'share/export',
