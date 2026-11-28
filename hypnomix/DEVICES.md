@@ -146,8 +146,10 @@ upward/downward dynamics processor. Two Linkwitz-Riley 24 dB/oct crossovers (`xo
 `xover_high` 100-18000 Hz, default 2500) using RBJ Butterworth LP2 cascades with matching 2nd-order all-pass
 compensation (`LP4 + HP4 = AP2`, and Low passed through `AP2(f2)`) so all bands sum with flat magnitude and pure
 all-pass phase. Per band (Low, Mid, High): Above Threshold (-60..0 dB) + Above Ratio (1..100:1 downward
-compression), Below Threshold (-80..0 dB) + Below Ratio (0.1..10:1; > 1 upward compression, < 1 downward
-expansion), Attack (0.1-200 ms), Release (10-2000 ms), Gain (-36..+36 dB), Solo, Bypass. Global: Amount (0-100 %,
+compression), Below Threshold (-80..0 dB, held at or under Above Threshold as in Live) + Below Ratio
+(0.1..10:1; > 1 upward compression, < 1 downward expansion), Attack (0.1-200 ms), Release (10-2000 ms), Gain (-36..+36 dB),
+Solo, Bypass. Crossover moves glide over about 30 ms, stepped every 16 samples, so they do not ring at any block
+size. Global: Amount (0-100 %,
 scales every ratio toward 1), Time Scale (10-1000 %), Output (-36..+36 dB), RMS/Peak detection, Enable; output
 control ports for per-band Gain Reduction (`low_gr`, `mid_gr`, `high_gr`). Tested offline by
 `hypnomix/tests/test_multiband_plugin.py` (run_all `multiband_plugin`).

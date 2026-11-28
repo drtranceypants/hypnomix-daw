@@ -267,6 +267,23 @@ class MultibandTests(unittest.TestCase):
         diff = np.max(np.abs(np.diff(y[256:, 0])))
         self.assertLess(diff, 0.15, f"click detected: max sample jump {diff}")
 
+    def test_no_ringing_on_big_crossover_moves_any_block_size(self):
+        """A wide crossover jump glides inside the block: no overshoot at large or tiny block sizes."""
+        for blk in (4, 64, 1024, 4096):
+            x = sine_stereo(1000.0, self.SR, 1.5, amp_db=-6.0)
+            p = self.plug(xover_low=20.0, xover_high=18000.0)
+
+            def move(b, st, p=p, blk=blk):
+                if st <= self.SR // 2 < st + blk:
+                    p.set("xover_low", 4000.0)
+                    p.set("xover_high", 4400.0)
+                if st <= self.SR < st + blk:
+                    p.set("xover_low", 20.0)
+                    p.set("xover_high", 18000.0)
+
+            y = p.process(x, block=blk, on_block=move)
+            self.assertLess(peak_db(y[4096:, 0]) - peak_db(x[:, 0]), 1.0, f"block {blk}: crossover move rings")
+
     def test_cpu_bound(self):
         """Processes 10 seconds of 48 kHz stereo well under 5 % real-time."""
         x = sine_stereo(440.0, self.SR, 10.0, amp_db=-6.0)

@@ -211,6 +211,7 @@ typedef struct {
 
 	double f1, f2;
 	double f1_set, f2_set;
+	uint32_t xov_count; /* samples since the last crossover glide step */
 	double amount;   /* 0..1 */
 	double out_gain; /* linear */
 	double en;       /* 0..1, <0 means uninitialized */
@@ -270,6 +271,22 @@ design_xover (HxMultiband* self, double f1, double f2)
 	self->f2_set = f2;
 }
 
+#define HXM_XOVER_STEP 16
+
+static void
+glide_xover (HxMultiband* self, double t_f1, double t_f2, double k)
+{
+	if (self->f1 != t_f1) {
+		double lf = log (self->f1) + k * (log (t_f1) - log (self->f1));
+		self->f1  = fabs (lf - log (t_f1)) < 1e-4 ? t_f1 : exp (lf);
+	}
+	if (self->f2 != t_f2) {
+		double lf = log (self->f2) + k * (log (t_f2) - log (self->f2));
+		self->f2  = fabs (lf - log (t_f2)) < 1e-4 ? t_f2 : exp (lf);
+	}
+	design_xover (self, self->f1, self->f2);
+}
+
 static LV2_Handle
 instantiate (const LV2_Descriptor*     descriptor,
              double                    rate,
@@ -321,7 +338,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 	float* const       out_r = p[HXM_OUT_R];
 
 	const double nyq_lim = 0.45 * self->rate;
-	double t_f1 = clampf (*p[HXM_XOVER_LOW], 20.f, 4000.f);
+	double t_f1 = clampf (*p[HXM_XOVER_LOW], 20.f, (float)(nyq_lim / 1.1 < 4000.0 ? nyq_lim / 1.1 : 4000.0));
 	double t_f2 = clampf (*p[HXM_XOVER_HIGH], 100.f, (float)(nyq_lim < 18000.0 ? nyq_lim : 18000.0));
 	if (t_f2 < t_f1 * 1.1) {
 		t_f2 = t_f1 * 1.1;
@@ -360,6 +377,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 		above_slope[b] = 1.0 - 1.0 / a_rat;
 
 		below_th[b]    = clampf (*p[bp + 2], -80.f, 0.f);
+		if (below_th[b] > above_th[b]) below_th[b] = above_th[b]; /* as Live: Below never crosses Above */
 		double b_rat   = clampf (*p[bp + 3], 0.1f, 10.f);
 		below_slope[b] = 1.0 - 1.0 / b_rat;
 
@@ -392,24 +410,20 @@ run (LV2_Handle instance, uint32_t n_samples)
 		design_xover (self, self->f1, self->f2);
 	}
 
-	/* Glide crossovers in log domain once per block */
-	const double k_xov = 1.0 - exp (-(double)n_samples / (0.030 * self->rate));
-	if (self->f1 != t_f1) {
-		double lf = log (self->f1) + k_xov * (log (t_f1) - log (self->f1));
-		self->f1  = fabs (lf - log (t_f1)) < 1e-4 ? t_f1 : exp (lf);
-	}
-	if (self->f2 != t_f2) {
-		double lf = log (self->f2) + k_xov * (log (t_f2) - log (self->f2));
-		self->f2  = fabs (lf - log (t_f2)) < 1e-4 ? t_f2 : exp (lf);
-	}
-	if (self->f1 != self->f1_set || self->f2 != self->f2_set) {
-		design_xover (self, self->f1, self->f2);
-	}
-
+	/* Glide crossovers in log domain every HXM_XOVER_STEP samples, counted across blocks
+	 * (not once per block: a big block would jump the coefficients and the filters would ring) */
+	const double k_xov = 1.0 - exp (-(double)HXM_XOVER_STEP / (0.030 * self->rate));
 	const double a_sm  = self->a_smooth;
 	const double a_rms = self->a_rms;
 
 	for (uint32_t i = 0; i < n_samples; ++i) {
+		if (self->xov_count == 0 && (self->f1 != t_f1 || self->f2 != t_f2)) {
+			glide_xover (self, t_f1, t_f2, k_xov);
+		}
+		if (++self->xov_count >= HXM_XOVER_STEP) {
+			self->xov_count = 0;
+		}
+
 		self->amount   = approach (self->amount, t_amount, a_sm);
 		self->out_gain = approach (self->out_gain, t_out_gain, a_sm);
 		self->en       = approach (self->en, t_en, a_sm);

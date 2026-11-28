@@ -5,7 +5,7 @@
 @prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
 
-<http://hypnomix.com/credits>
+<urn:hypnomix:contributors>
     a foaf:Person ;
     foaf:name "HypnoMix Contributors" .
 
@@ -424,7 +424,7 @@ gain reduction meters. Zero latency.
 
     doap:name "HypnoMix Multiband" ;
     doap:license "GPL v2+" ;
-    doap:maintainer <http://hypnomix.com/credits> ;
+    doap:maintainer <urn:hypnomix:contributors> ;
 
     lv2:microVersion 0 ;
     lv2:minorVersion 1 .
