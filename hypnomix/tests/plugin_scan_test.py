@@ -27,6 +27,7 @@ ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "eng
 ap.add_argument("--port", type=int, default=5071)
 ap.add_argument("--scratch", default=None)
 a = ap.parse_args()
+a.engine = os.path.abspath(a.engine)  # the engine runs with cwd=scratch (run_all.sh passes a relative path)
 
 FAILS, PASSES = [], []
 

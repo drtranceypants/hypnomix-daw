@@ -45,6 +45,8 @@ else
 	summary+=("SKIP lua_meters_build (no build/luasession)")
 fi
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
+# the warp audio comparison helper (r4-warp-compare), on synthetic signals only
+run warp_compare "$PY" hypnomix/tests/warp/compare_test.py
 run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Demo" --record
 # sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Demo copy)
 GSRC=${GROUPS_SOURCE:-$HOME/hypnomix-daw/test-sessions/e2e/Demo}
