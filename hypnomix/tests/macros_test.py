@@ -218,6 +218,26 @@ def main():
         check(len(ml["macros"][0]["targets"]) == 2, "redo macro_unmap removed target again")
         eng.call("session_undo", {})  # keep all 3 mapped for next tests
 
+        # Undo of macro_map removes the mapping and puts back the value it overwrote; redo re-applies it
+        eq_q_idx, _ = find_param(eq_desc, "bandwidth")
+        q_before = get_param_val(eng, tid, 0, eq_q_idx)
+        m_q = eng.call("macro_map", {
+            "track_id": tid, "macro_index": 0, "plugin_index": 0,
+            "parameter_index": eq_q_idx, "min": 2.0, "max": 3.0,
+        })
+        q_mapped = get_param_val(eng, tid, 0, eq_q_idx)
+        eng.call("session_undo", {})
+        ml = eng.call("macro_list", {"track_id": tid})
+        q_undo = get_param_val(eng, tid, 0, eq_q_idx)
+        check(len(ml["macros"][0]["targets"]) == 3 and abs(q_undo - q_before) < 0.01 and abs(q_mapped - q_before) > 0.1,
+              f"undo macro_map removed mapping and restored value ({q_before:.3f} -> {q_mapped:.3f} -> {q_undo:.3f})")
+        eng.call("session_redo", {})
+        ml = eng.call("macro_list", {"track_id": tid})
+        q_redo = get_param_val(eng, tid, 0, eq_q_idx)
+        check(len(ml["macros"][0]["targets"]) == 4 and abs(q_redo - q_mapped) < 0.01,
+              f"redo macro_map re-applied mapping ({q_redo:.3f})")
+        eng.call("session_undo", {})  # back to the 3 mappings
+
         # 5. Automation write ramp on macro:0 moves targets while Dummy transport rolls
         al = eng.call("automation_list", {"track_id": tid})
         auto_ids = [c.get("control") for c in al.get("controls", [])]

@@ -609,7 +609,7 @@ Eight normalized (`0..1`) macro knobs per track (`LIVE_GAPS` #18), backed by `Ma
 |---|---|---|
 | `macro_list {track_id}` | lists all 8 macros on the track (`index`, `name`, `value`, `automationControl` `macro:<n>`, `automationState`, and `targets[]`) | read only |
 | `macro_set {track_id, macro_index, value?, name?}` | sets macro `0..7` normalized value (`0..1`) and/or display name, pushing mapped values to all target plug-in parameters | yes (one step: `MacroBankCommand`) |
-| `macro_map {track_id, macro_index, plugin_index, parameter_index \| control_id, min?, max?, curve?, replace?}` | maps a macro to a writable plug-in input parameter with optional `[min, max]` (`min > max` inverts) and `curve` (`linear`, `log`, `exp`); disables the target parameter's own automation while mapped | yes (one step: `MacroBankCommand`) |
+| `macro_map {track_id, macro_index, plugin_index, parameter_index \| control_id, min?, max?, curve?, replace?}` | maps a macro to a writable plug-in input parameter with optional `[min, max]` (`min > max` inverts) and `curve` (`linear`, `log`, `exp`); disables the target parameter's own automation while mapped | yes (one step: `MacroBankCommand`; undo also puts back the value and automation state the mapping overwrote) |
 | `macro_unmap {track_id, macro_index, mapping_id}` | removes a macro mapping and restores the target's prior automation state | yes (one step: `MacroBankCommand`) |
 
 Each macro is also exposed to `automation_list` / `automation_write` / `automation_set_state` as `macro:<n>` (`0..7`), evaluated RT-safely during playback. Removing a mapped plug-in automatically prunes its mappings.

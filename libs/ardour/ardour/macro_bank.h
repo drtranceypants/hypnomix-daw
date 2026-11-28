@@ -167,10 +167,20 @@ public:
 
 	XMLNode& get_state () const override;
 
+	/** A target value (and automation state) to put back on undo, e.g. the value a new mapping overwrote. */
+	void add_undo_value (std::shared_ptr<AutomationControl> const& c, double value, AutoState state);
+
 private:
+	struct UndoValue {
+		std::weak_ptr<AutomationControl> control;
+		double                           value;
+		AutoState                        state;
+	};
+
 	std::weak_ptr<MacroBankProcessor> _bank;
 	XMLNode                           _before;
 	XMLNode                           _after;
+	std::vector<UndoValue>            _undo_values;
 };
 
 } // namespace ARDOUR

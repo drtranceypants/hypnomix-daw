@@ -702,6 +702,22 @@ MacroBankCommand::undo ()
 	if (std::shared_ptr<MacroBankProcessor> b = _bank.lock ()) {
 		b->restore_snapshot (_before);
 	}
+	for (auto const& uv : _undo_values) {
+		if (std::shared_ptr<AutomationControl> c = uv.control.lock ()) {
+			c->set_value (uv.value, PBD::Controllable::NoGroup);
+			if (uv.state != Off) {
+				c->set_automation_state (uv.state);
+			}
+		}
+	}
+}
+
+void
+MacroBankCommand::add_undo_value (std::shared_ptr<AutomationControl> const& c, double value, AutoState state)
+{
+	if (c) {
+		_undo_values.push_back (UndoValue { c, value, state });
+	}
 }
 
 XMLNode&

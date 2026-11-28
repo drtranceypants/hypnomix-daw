@@ -10264,13 +10264,17 @@ hx_macro_map (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& r
 		}
 #endif
 		const ARDOUR::AutoState prev_state = ctrl->automation_state ();
+		const double            prev_value = ctrl->get_value ();
 
 		std::unique_ptr<XMLNode> before (bank->snapshot_state ());
 		const std::string        mapping_id = mc->add_target (t, replace);
 		std::unique_ptr<XMLNode> after (bank->snapshot_state ());
 
+		/* undo also puts back the value (and automation state) the new mapping overwrote */
+		ARDOUR::MacroBankCommand* cmd = new ARDOUR::MacroBankCommand (bank, "map macro", *before, *after);
+		cmd->add_undo_value (ctrl, prev_value, prev_state);
 		sess->begin_reversible_command ("map macro");
-		sess->add_command (new ARDOUR::MacroBankCommand (bank, "map macro", *before, *after));
+		sess->add_command (cmd);
 		sess->commit_reversible_command ();
 
 		std::ostringstream os;
