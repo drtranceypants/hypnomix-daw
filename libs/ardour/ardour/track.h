@@ -79,6 +79,8 @@ public:
 	};
 
 	FreezeState freeze_state() const;
+	std::string freeze_playlist_name() const;
+	std::vector<PBD::ID> frozen_processor_ids() const;
 
 	virtual void freeze_me (InterThreadInfo&) = 0;
 	virtual void unfreeze () = 0;

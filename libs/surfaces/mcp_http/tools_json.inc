@@ -10459,6 +10459,200 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "track_freeze_state",
+      "description": "Read a track's freeze state (no, frozen, or unfrozen). When frozen, also returns the frozen playlist name, original playlist name, and the list of frozen plug-ins. Read-only (no undo step).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID from session_get_summary or tracks_list."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "no",
+              "frozen",
+              "unfrozen"
+            ]
+          },
+          "frozen": {
+            "type": "boolean"
+          },
+          "freezing": {
+            "type": "boolean"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "playlist": {
+            "type": "string"
+          },
+          "originalPlaylist": {
+            "type": "string"
+          },
+          "processorsFrozen": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_freeze",
+      "description": "Freeze an audio track by rendering its audio through its plug-ins into a frozen playlist and deactivating those plug-ins to save CPU. Renders from the session start to its end; on a track with a send, insert or sidechain only the plug-ins before the first one are frozen (stoppedAtSend). Refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Not an undo step: use track_unfreeze to restore the original playlist and plug-ins.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Audio track ID to freeze."
+          },
+          "wait_ms": {
+            "type": "number",
+            "description": "Milliseconds to wait before returning if the freeze is still running (default 30000; poll track_freeze_state if still running)."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "frozen": {
+            "type": "boolean"
+          },
+          "freezing": {
+            "type": "boolean"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "playlist": {
+            "type": "string"
+          },
+          "originalPlaylist": {
+            "type": "string"
+          },
+          "processorsFrozen": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          },
+          "stoppedAtSend": {
+            "type": "boolean",
+            "description": "True when the track has a send, insert or sidechain: the freeze stops at the first one."
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "track_unfreeze",
+      "description": "Unfreeze a frozen track, restoring its original playlist and reactivating its frozen plug-ins. Refuses tracks that are not frozen or while recording. Not an undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Frozen track ID to unfreeze."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "frozen": {
+            "type": "boolean"
+          },
+          "freezing": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }

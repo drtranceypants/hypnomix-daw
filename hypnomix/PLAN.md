@@ -379,6 +379,7 @@ the same updater and the same virus-scanned release process. The full download c
   `plugin_blocklist` `clear_bypassed`). A call still running after `HYPNOMIX_PLUGIN_HANG_MS` (3 s) makes a non-RT
   monitor thread blocklist the plug-in and end the engine with exit code 75; the next start skips it. The audio thread
   only claims a preallocated slot (no locks, no allocation). Test: `hypnomix/tests/plugin_isolation_test.py`.
+- Track freeze over MCP (`LIVE_GAPS` #23): `track_freeze_state`, `track_freeze`, `track_unfreeze` (`hypnomix/tests/freeze_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

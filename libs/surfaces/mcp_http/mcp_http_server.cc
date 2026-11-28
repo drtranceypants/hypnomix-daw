@@ -95,6 +95,7 @@
 #include "ardour/file_source.h"
 #include "ardour/filename_extensions.h"
 #include "ardour/import_status.h"
+#include "ardour/interthread_info.h"  /* Hypnomix: track freeze */
 #include "ardour/meter.h"
 #include "ardour/operations.h"
 #include "ardour/smf_source.h"
@@ -17039,6 +17040,306 @@ dispatch_hx_plugin_scan_tool_call (const std::string& tool_name, const pt::ptree
 
 /* ---- end of Hypnomix plug-in scan ---- */
 
+/* ==== Hypnomix freeze (LIVE_GAPS #23): track_freeze_state (read-only), track_freeze, track_unfreeze.
+ * One block with its own dispatcher (dispatch_hx_freeze_tool_call). Neither freeze nor unfreeze is an undo
+ * step (matching the editor); track_unfreeze is the way back. ==== */
+
+struct HxFreezeJob {
+	std::string             track_id;
+	ARDOUR::InterThreadInfo itt;
+	std::thread             worker;
+	std::atomic<bool>       finished{ false };
+};
+
+static std::mutex                   hx_freeze_mutex;
+static std::shared_ptr<HxFreezeJob> hx_freeze_active;
+
+static const char*
+hx_freeze_state_name (ARDOUR::Track::FreezeState st)
+{
+	switch (st) {
+		case ARDOUR::Track::Frozen:
+			return "frozen";
+		case ARDOUR::Track::UnFrozen:
+			return "unfrozen";
+		case ARDOUR::Track::NoFreeze:
+		default:
+			return "no";
+	}
+}
+
+static std::string
+hx_freeze_state_json (std::shared_ptr<ARDOUR::Track> const& track)
+{
+	const std::string                tid = track->id ().to_s ();
+	const ARDOUR::Track::FreezeState st  = track->freeze_state ();
+
+	bool  freezing = false;
+	float progress = 0.0f;
+	{
+		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
+		if (hx_freeze_active && hx_freeze_active->track_id == tid && !hx_freeze_active->finished.load ()) {
+			freezing = true;
+			progress = hx_freeze_active->itt.progress;
+		}
+	}
+
+	std::ostringstream o;
+	o << "{\"trackId\":\"" << json_escape (tid) << "\""
+	  << ",\"name\":\"" << json_escape (track->name ()) << "\""
+	  << ",\"state\":\"" << hx_freeze_state_name (st) << "\""
+	  << ",\"frozen\":" << (st == ARDOUR::Track::Frozen ? "true" : "false")
+	  << ",\"freezing\":" << (freezing ? "true" : "false");
+	if (freezing) {
+		o << ",\"progress\":" << progress;
+	}
+	if (st == ARDOUR::Track::Frozen) {
+		std::shared_ptr<ARDOUR::Playlist> cur_pl = track->playlist ();
+		o << ",\"playlist\":\"" << json_escape (cur_pl ? cur_pl->name () : std::string ()) << "\""
+		  << ",\"originalPlaylist\":\"" << json_escape (track->freeze_playlist_name ()) << "\"";
+
+		const std::vector<PBD::ID> frozen_ids = track->frozen_processor_ids ();
+		o << ",\"processorsFrozen\":[";
+		bool first = true;
+		track->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+			std::shared_ptr<ARDOUR::Processor> p = wp.lock ();
+			if (!p || !std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p)) {
+				return;
+			}
+			for (PBD::ID const& fid : frozen_ids) {
+				if (p->id () == fid) {
+					if (!first) {
+						o << ",";
+					}
+					first = false;
+					o << "{\"id\":\"" << json_escape (p->id ().to_s ()) << "\""
+					  << ",\"name\":\"" << json_escape (p->name ()) << "\"}";
+					break;
+				}
+			}
+		});
+		o << "]";
+	}
+	o << "}";
+	return o.str ();
+}
+
+static std::string
+hx_track_freeze_state (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, rid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found.");
+		}
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Cannot inspect freeze state of a bus or master; only tracks can be frozen.");
+		}
+		const std::string st = hx_freeze_state_json (track);
+		return hx_result (id, std::string ("Freeze state: ") + hx_freeze_state_name (track->freeze_state ()), st);
+	});
+}
+
+static std::string
+hx_track_freeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "wait_ms", "waitMs" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	std::optional<double> wait_ms_opt;
+	if (!hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms_opt)) {
+		return jsonrpc_error (id, -32602, "wait_ms must be a number");
+	}
+	const int wait_ms = wait_ms_opt ? std::max (0, std::min (120000, (int)llround (*wait_ms_opt))) : 30000;
+
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			return jsonrpc_error (id, -32003, "Cannot freeze while an export or bounce is running.");
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
+		if (hx_freeze_active && !hx_freeze_active->finished.load ()) {
+			return jsonrpc_error (id, -32003, "Another track freeze is already running.");
+		}
+		hx_freeze_active.reset (); /* a finished job (its worker is detached) */
+	}
+
+	if (!hx_settle_queued_changes (session, loop, 10000)) {
+		PBD::warning << "MCPHttp: track_freeze: queued changes did not settle within 10 s; continuing" << endmsg;
+	}
+
+	std::shared_ptr<ARDOUR::AudioTrack> at;
+	ARDOUR::Session*                    sess = &session;
+	std::string                         prep_err = hx_run_on_ui (loop, id, 10000, [sess, rid, id, &at] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32003, "Cannot freeze while recording; stop recording first.");
+		}
+		if (s.get_export_status ()->running ()) {
+			return jsonrpc_error (id, -32003, "Cannot freeze while an export or bounce is running.");
+		}
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (s, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found.");
+		}
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Cannot freeze a bus or master; only audio tracks can be frozen.");
+		}
+		at = std::dynamic_pointer_cast<ARDOUR::AudioTrack> (track);
+		if (!at) {
+			return jsonrpc_error (id, -32602, "Only audio tracks can be frozen; bounce the MIDI track to audio instead.");
+		}
+		if (at->freeze_state () == ARDOUR::Track::Frozen) {
+			return jsonrpc_error (id, -32602, "Track is already frozen.");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = at->playlist ();
+		if (!pl || pl->empty ()) {
+			return jsonrpc_error (id, -32602, "Cannot freeze a track with no regions.");
+		}
+		if (!at->bounceable (at->main_outs (), true)) {
+			return jsonrpc_error (id, -32602, "Cannot freeze this track because its signal changes channel count before the output.");
+		}
+		if (!s.transport_stopped ()) {
+			s.request_stop ();
+			int timeout = 40;
+			while (!s.transport_stopped () && --timeout > 0) {
+				std::this_thread::sleep_for (std::chrono::microseconds (std::max<unsigned long> (1000, s.engine ().usecs_per_cycle ())));
+			}
+			if (!s.transport_stopped ()) {
+				return jsonrpc_error (id, -32003, "Transport could not be stopped before freezing.");
+			}
+		}
+		return std::string ();
+	});
+	if (!prep_err.empty ()) {
+		return prep_err;
+	}
+
+	std::shared_ptr<HxFreezeJob> job (new HxFreezeJob);
+	job->track_id = at->id ().to_s ();
+	{
+		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
+		hx_freeze_active = job;
+	}
+
+	job->worker = std::thread ([job, at] () {
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+		ARDOUR::SessionEvent::create_per_thread_pool ("freeze events", 64);
+		at->freeze_me (job->itt);
+		job->itt.done = true;
+		job->finished.store (true);
+	});
+	/* detached, as a job left running past wait_ms is never joined: a joinable std::thread in the static
+	 * hx_freeze_active would call std::terminate at exit. The lambda holds job and the track until done. */
+	job->worker.detach ();
+
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (wait_ms);
+	while (!job->finished.load () && std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		std::this_thread::sleep_for (std::chrono::milliseconds (25));
+	}
+
+	if (!job->finished.load ()) {
+		std::string st = hx_freeze_state_json (at);
+		st.insert (st.size () - 1, ",\"undoable\":false");
+		return hx_result (id, "Freeze still running (poll track_freeze_state)", st);
+	}
+
+	{
+		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
+		if (hx_freeze_active == job) {
+			hx_freeze_active.reset ();
+		}
+	}
+
+	return hx_run_on_ui (loop, id, 5000, [at, id] () -> std::string {
+		if (at->freeze_state () != ARDOUR::Track::Frozen) {
+			return jsonrpc_error (id, -32000, "Track freeze did not complete.");
+		}
+		std::string st = hx_freeze_state_json (at);
+		const bool  at_send = at->has_external_redirects ();
+		st.insert (st.size () - 1, std::string (",\"undoable\":false,\"stoppedAtSend\":") + (at_send ? "true" : "false"));
+		return hx_result (id, at_send ? "Track frozen up to its first send, insert or sidechain (not an undo step; use track_unfreeze to restore)"
+		                              : "Track frozen (not an undo step; use track_unfreeze to restore)", st);
+	});
+}
+
+static std::string
+hx_track_unfreeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	{
+		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
+		if (hx_freeze_active && !hx_freeze_active->finished.load ()) {
+			return jsonrpc_error (id, -32003, "A track freeze is currently running; wait for it to finish.");
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, rid, id] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.actively_recording ()) {
+			return jsonrpc_error (id, -32003, "Cannot unfreeze while recording; stop recording first.");
+		}
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (s, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found.");
+		}
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Cannot unfreeze a bus or master; only tracks can be frozen.");
+		}
+		if (track->freeze_state () != ARDOUR::Track::Frozen) {
+			return jsonrpc_error (id, -32602, "Track is not frozen.");
+		}
+		track->unfreeze ();
+		std::string st = hx_freeze_state_json (track);
+		st.insert (st.size () - 1, ",\"undoable\":false");
+		return hx_result (id, "Track unfrozen (not an undo step)", st);
+	});
+}
+
+static bool
+dispatch_hx_freeze_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "track/freeze_state") {
+		response = hx_guarded (id, [&] () { return hx_track_freeze_state (session, loop, root, id); });
+	} else if (tool_name == "track/freeze") {
+		response = hx_guarded (id, [&] () { return hx_track_freeze (session, loop, root, id); });
+	} else if (tool_name == "track/unfreeze") {
+		response = hx_guarded (id, [&] () { return hx_track_unfreeze (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix freeze ---- */
+
 
 } // namespace
 
@@ -22525,6 +22826,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_pscan_tool_response; /* Hypnomix: plug-in scan */
 		if (dispatch_hx_plugin_scan_tool_call (tool_name, root, id, hx_pscan_tool_response)) {
 			return hx_pscan_tool_response;
+		}
+
+		std::string hx_freeze_tool_response; /* Hypnomix: track freeze */
+		if (dispatch_hx_freeze_tool_call (_session, _event_loop, tool_name, root, id, hx_freeze_tool_response)) {
+			return hx_freeze_tool_response;
 		}
 
 		std::string midi_region_tool_response;
