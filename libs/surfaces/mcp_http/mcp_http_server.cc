@@ -118,6 +118,7 @@
 #include "ardour/port_manager.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
+#include "ardour/playlist_source.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
 #ifdef LV2_SUPPORT
@@ -16011,6 +16012,282 @@ dispatch_hx_plugfile_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, 
 
 /* ---- end of Hypnomix plug-in files ---- */
 
+/* ==== Hypnomix Consolidate (r22-eng-consolidate): region_consolidate, region_unconsolidate ==== */
+
+static bool
+hx_parse_consolidate_pos (const pt::ptree& args, const std::string& prefix, samplepos_t& out_sample)
+{
+	if (auto smp = args.get_optional<int64_t> (prefix)) {
+		out_sample = (samplepos_t) *smp;
+		return true;
+	}
+	if (auto bar_opt = args.get_optional<int32_t> (prefix + "_bar")) {
+		const int32_t bar  = *bar_opt;
+		const int32_t beat = args.get<int32_t> (prefix + "_beat", 1);
+		const int32_t tick = args.get<int32_t> (prefix + "_tick", 0);
+		if (bar < 1 || beat < 1 || tick < 0) {
+			return false;
+		}
+		out_sample = Temporal::TempoMap::use ()->sample_at (Temporal::BBT_Argument (bar, beat, tick));
+		return true;
+	}
+	if (auto bbt_node = args.get_child_optional (prefix + "_bbt")) {
+		if (auto bbt_str = bbt_node->get_value_optional<std::string> (); bbt_str && !bbt_str->empty () && bbt_node->empty ()) {
+			int32_t bar = 1, beat = 1, tick = 0;
+			if (std::sscanf (bbt_str->c_str (), "%d|%d|%d", &bar, &beat, &tick) >= 1 && bar >= 1 && beat >= 1 && tick >= 0) {
+				out_sample = Temporal::TempoMap::use ()->sample_at (Temporal::BBT_Argument (bar, beat, tick));
+				return true;
+			}
+			return false;
+		}
+		if (auto bar_opt = bbt_node->get_optional<int32_t> ("bar")) {
+			const int32_t bar  = *bar_opt;
+			const int32_t beat = bbt_node->get<int32_t> ("beat", 1);
+			const int32_t tick = bbt_node->get<int32_t> ("ticks", bbt_node->get<int32_t> ("tick", 0));
+			if (bar < 1 || beat < 1 || tick < 0) {
+				return false;
+			}
+			out_sample = Temporal::TempoMap::use ()->sample_at (Temporal::BBT_Argument (bar, beat, tick));
+			return true;
+		}
+	}
+	return false;
+}
+
+static std::string
+hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for region_consolidate.");
+	}
+	const pt::ptree& args = *args_opt;
+	std::string track_id = args.get<std::string> ("track_id", args.get<std::string> ("trackId", ""));
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "track_id is required for region_consolidate.");
+	}
+	std::string mode = args.get<std::string> ("mode", "render");
+	if (mode != "render" && mode != "combine") {
+		return jsonrpc_error (id, -32602, "mode must be 'render' or 'combine'.");
+	}
+	std::string name = args.get<std::string> ("name", "");
+
+	samplepos_t start_sample = 0;
+	samplepos_t end_sample   = 0;
+	if (!hx_parse_consolidate_pos (args, "start", start_sample) || !hx_parse_consolidate_pos (args, "end", end_sample)) {
+		return jsonrpc_error (id, -32602, "start and end are required, in samples or as bars from bar 1 (start_bar/end_bar or start_bbt/end_bbt).");
+	}
+	if (start_sample < 0 || end_sample <= start_sample) {
+		return jsonrpc_error (id, -32602, "end must be greater than start and start must be non-negative.");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, track_id, mode, name, start_sample, end_sample] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = sess->route_by_id (PBD::ID (track_id));
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Track not found: " + track_id);
+		}
+		if (sess->actively_recording () && track->rec_enable_control () && track->rec_enable_control ()->get_value () > 0.5) {
+			return jsonrpc_error (id, -32602, "Cannot consolidate while the track is recording.");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "Track has no active playlist.");
+		}
+
+		std::shared_ptr<ARDOUR::RegionList> in_range = pl->regions_touched (Temporal::timepos_t (start_sample), Temporal::timepos_t (end_sample));
+		if (!in_range || in_range->empty ()) {
+			return jsonrpc_error (id, -32602, "No regions found in the requested range.");
+		}
+		for (auto const& r : *in_range) {
+			if (r && r->locked ()) {
+				return jsonrpc_error (id, -32602, "Cannot consolidate a range containing a locked region.");
+			}
+		}
+
+		const bool is_midi = (track->data_type () == ARDOUR::DataType::MIDI);
+		const bool use_combine = (mode == "combine" && !is_midi);
+
+		sess->begin_reversible_command ("consolidate");
+		pl->clear_changes ();
+		pl->clear_owned_changes ();
+
+		std::shared_ptr<ARDOUR::Region> result_region;
+		if (use_combine) {
+			result_region = pl->combine (*in_range, track);
+			if (!result_region) {
+				sess->abort_reversible_command ();
+				return jsonrpc_error (id, -32603, "Failed to combine regions in range.");
+			}
+		} else {
+			ARDOUR::InterThreadInfo itt;
+			itt.cancel = false;
+			itt.done = false;
+			itt.progress = 0.0f;
+			std::string bounce_name = name.empty () ? (track->name () + " Consolidated") : name;
+			std::shared_ptr<ARDOUR::Region> bounced = track->bounce_range (start_sample, end_sample, itt, std::shared_ptr<ARDOUR::Processor> (), false, bounce_name, false);
+			if (!bounced) {
+				sess->abort_reversible_command ();
+				return jsonrpc_error (id, -32603, "Failed to render consolidated region.");
+			}
+			pl->freeze ();
+			std::list<ARDOUR::TimelineRange> ranges;
+			ranges.push_back (ARDOUR::TimelineRange (Temporal::timepos_t (start_sample), Temporal::timepos_t (end_sample), 0));
+			/* The pieces the cut leaves outside the range (new regions, or touched ones trimmed in place)
+			 * were continuous audio: no fade at the cut edge. Untouched neighbours keep theirs. */
+			std::shared_ptr<ARDOUR::RegionList> const before_list = pl->region_list ();
+			std::map<std::shared_ptr<ARDOUR::Region>, std::pair<samplepos_t, samplepos_t> > before_cut;
+			for (auto const& r : *before_list) {
+				before_cut[r] = std::make_pair (r->position_sample (), r->position_sample () + r->length_samples ());
+			}
+			pl->cut (ranges);
+			std::shared_ptr<ARDOUR::RegionList> const after_list = pl->region_list ();
+			for (auto const& r : *after_list) {
+				auto ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r);
+				if (!ar) {
+					continue;
+				}
+				auto const       was     = before_cut.find (r);
+				const bool       is_new  = (was == before_cut.end ());
+				samplepos_t const pos    = ar->position_sample ();
+				samplepos_t const r_end  = pos + ar->length_samples ();
+				/* Playlist::cut trims the piece before the range one sample short (Region::modify_end_unchecked):
+				 * give that sample back. */
+				if ((r_end == start_sample || r_end + 1 == start_sample) && (is_new || was->second.second > start_sample)) {
+					if (r_end != start_sample) {
+						ar->set_length (Temporal::timecnt_t (start_sample - pos));
+					}
+					ar->set_fade_out_active (false);
+				}
+				if (pos == end_sample && (is_new || was->second.first < end_sample)) {
+					ar->set_fade_in_active (false);
+				}
+			}
+			PBD::PropertyList plist;
+			plist.add (ARDOUR::Properties::whole_file, false);
+			if (!is_midi) {
+				plist.add (ARDOUR::Properties::fade_in_active, false);
+				plist.add (ARDOUR::Properties::fade_out_active, false);
+			}
+			result_region = ARDOUR::RegionFactory::create (bounced, plist);
+			if (is_midi) {
+				if (auto mr = std::dynamic_pointer_cast<ARDOUR::MidiRegion> (result_region)) {
+					if (auto ms = mr->midi_source (0)) {
+						PBD::RWLock::WriterLock lm (ms->mutex ());
+						ms->load_model (lm, true);
+					}
+					if (auto dst_model = mr->model (); dst_model && dst_model->notes ().empty ()) {
+						const Temporal::Beats range_start_b = Temporal::TempoMap::use ()->quarters_at (Temporal::timepos_t (start_sample));
+						const Temporal::Beats range_end_b   = Temporal::TempoMap::use ()->quarters_at (Temporal::timepos_t (end_sample));
+						ARDOUR::MidiModel::NoteDiffCommand* cmd = dst_model->new_note_diff_command ("consolidate notes");
+						for (auto const& r : *in_range) {
+							auto smr = std::dynamic_pointer_cast<ARDOUR::MidiRegion> (r);
+							if (!smr || !smr->model () || smr->muted ()) {
+								continue;
+							}
+							const Temporal::Beats r_pos_b = Temporal::TempoMap::use ()->quarters_at (smr->position ());
+							const Temporal::Beats r_end_b = Temporal::TempoMap::use ()->quarters_at (smr->end_position ());
+							const Temporal::Beats r_off_b = smr->start ().beats ();
+							const Temporal::Beats lim_b   = std::min (range_end_b, r_end_b);
+							for (auto const& n : smr->model ()->notes ()) {
+								if (n->time () < r_off_b) {
+									continue; /* trimmed off the region's start: not heard */
+								}
+								const Temporal::Beats abs_t = r_pos_b + (n->time () - r_off_b);
+								if (abs_t >= range_start_b && abs_t < lim_b) {
+									const Temporal::Beats rel_t = abs_t - range_start_b;
+									Temporal::Beats       len   = n->length ();
+									if (abs_t + len > lim_b) {
+										len = lim_b - abs_t;
+									}
+									if (len > Temporal::Beats ()) {
+										cmd->add (std::make_shared<Evoral::Note<Temporal::Beats> > (n->channel (), rel_t, len, n->note (), n->velocity ()));
+									}
+								}
+							}
+						}
+						dst_model->apply_diff_command_only (cmd);
+					}
+				}
+			}
+			pl->add_region (result_region, Temporal::timepos_t (start_sample));
+			pl->thaw ();
+		}
+
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		std::vector<PBD::Command*> cmds;
+		pl->rdiff (cmds);
+		sess->add_commands (cmds);
+		sess->commit_reversible_command ();
+
+		std::ostringstream os;
+		os << "{\"ok\":true,\"regionId\":\"" << result_region->id ().to_s () << "\""
+		   << ",\"name\":\"" << json_escape (result_region->name ()) << "\""
+		   << ",\"mode\":\"" << (use_combine ? "combine" : "render") << "\""
+		   << ",\"start\":" << result_region->position_sample ()
+		   << ",\"length\":" << result_region->length_samples ()
+		   << ",\"replacedCount\":" << in_range->size ()
+		   << ",\"undoable\":true}";
+		return hx_result (id, "Consolidated " + std::to_string (in_range->size ()) + " region(s) into one.", os.str ());
+	});
+}
+
+static std::string
+hx_region_unconsolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for region_unconsolidate.");
+	}
+	std::string region_id = args_opt->get<std::string> ("region_id", args_opt->get<std::string> ("regionId", ""));
+	if (region_id.empty ()) {
+		return jsonrpc_error (id, -32602, "region_id is required for region_unconsolidate.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, region_id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> region = ARDOUR::RegionFactory::region_by_id (PBD::ID (region_id));
+		if (!region) {
+			return jsonrpc_error (id, -32602, "Region not found: " + region_id);
+		}
+		if (region->data_type () == ARDOUR::DataType::MIDI) {
+			return jsonrpc_error (id, -32602, "Cannot unconsolidate a MIDI region.");
+		}
+		if (region->sources ().empty () || !std::dynamic_pointer_cast<ARDOUR::PlaylistSource> (region->source (0))) {
+			return jsonrpc_error (id, -32602, "Region is not a compound region and cannot be unconsolidated.");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = region->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "Region is not on a playlist.");
+		}
+		sess->begin_reversible_command ("unconsolidate");
+		pl->clear_changes ();
+		pl->clear_owned_changes ();
+		pl->uncombine (region);
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		std::vector<PBD::Command*> cmds;
+		pl->rdiff (cmds);
+		sess->add_commands (cmds);
+		sess->commit_reversible_command ();
+		return hx_result (id, "Unconsolidated compound region.", "{\"ok\":true,\"regionId\":\"" + region_id + "\",\"undoable\":true}");
+	});
+}
+
+static bool
+dispatch_hx_consolidate_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "region/consolidate") {
+		response = hx_guarded (id, [&] () { return hx_region_consolidate (session, loop, root, id); });
+	} else if (tool_name == "region/unconsolidate") {
+		response = hx_guarded (id, [&] () { return hx_region_unconsolidate (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix Consolidate ---- */
+
 
 } // namespace
 
@@ -21443,6 +21720,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_sampler_tool_response; /* HypnoMix: sampler / LV2 property */
 		if (dispatch_hx_sampler_tool_call (_session, _event_loop, tool_name, root, id, hx_sampler_tool_response)) {
 			return hx_sampler_tool_response;
+		}
+
+		std::string hx_consolidate_tool_response; /* Hypnomix: consolidate */
+		if (dispatch_hx_consolidate_tool_call (_session, _event_loop, tool_name, root, id, hx_consolidate_tool_response)) {
+			return hx_consolidate_tool_response;
 		}
 
 		std::string midi_region_tool_response;

@@ -10037,6 +10037,90 @@ R"mcp(
         },
         "additionalProperties": true
       }
+    },
+    {
+      "name": "region_consolidate",
+      "description": "Consolidate regions in a time range on a track into one new region (render mode writes a new audio/MIDI region without track plug-ins; combine mode creates an unconsolidatable compound region). One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer",
+            "description": "Range start in samples (or use start_bar / start_bbt)."
+          },
+          "end": {
+            "type": "integer",
+            "description": "Range end in samples (or use end_bar / end_bbt)."
+          },
+          "start_bar": {
+            "type": "integer"
+          },
+          "start_beat": {
+            "type": "integer"
+          },
+          "start_tick": {
+            "type": "integer"
+          },
+          "end_bar": {
+            "type": "integer"
+          },
+          "end_beat": {
+            "type": "integer"
+          },
+          "end_tick": {
+            "type": "integer"
+          },
+          "start_bbt": {
+            "type": "string",
+            "description": "bar|beat|tick, for example 2|1|0"
+          },
+          "end_bbt": {
+            "type": "string",
+            "description": "bar|beat|tick, for example 4|1|0"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "render",
+              "combine"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "region_unconsolidate",
+      "description": "Unconsolidate a compound region created with region_consolidate (mode: combine) back into its original regions. One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }

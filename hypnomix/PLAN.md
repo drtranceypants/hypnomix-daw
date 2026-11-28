@@ -355,3 +355,5 @@ the same updater and the same virus-scanned release process. The full download c
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
 - **Region effects over MCP (built)**: `region_fx_list`, `region_fx_add`, `region_fx_remove`, `region_fx_set_enabled`, `region_fx_get_description`, `region_fx_set_parameter`, plus `fx_count` on `region_get_info`, with undo and session persistence (`hypnomix/tests/region_fx_engine_test.py`).
+- Consolidate over MCP (`r22-eng-consolidate`): `region_consolidate` (`render` via `Track::bounce_range` or `combine`
+  via `Playlist::combine`) and `region_unconsolidate`, each one undo step (`hypnomix/tests/consolidate_test.py`).
