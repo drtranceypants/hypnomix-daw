@@ -9857,6 +9857,222 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ------------------------------------------------------------------------
+ * Hypnomix scenes: scene_list and scene_rename.
+ * Own block and dispatcher (dispatch_hx_scenes_tool_call).
+ *
+ * Scene names are stored in Session extra XML ("HypnomixScenes") as
+ * <Scene index="N" name="..."/> so save/reopen keeps them. When a scene has
+ * no custom name, scene_list returns "Scene <N+1>" (matching the Session
+ * view's default label). scene_rename records one undo step via
+ * HxSceneRenameCommand. Per-scene tempo/meter is intentionally omitted:
+ * TriggerBox and Session::trigger_cue_row have no per-scene tempo or meter
+ * and launching a scene never changes the session tempo map.
+ * ------------------------------------------------------------------------ */
+
+static const char* HX_SCENES_XML = "HypnomixScenes";
+
+static std::string
+hx_scene_trim (const std::string& s)
+{
+	const size_t first = s.find_first_not_of (" \t\r\n");
+	if (first == std::string::npos) {
+		return std::string ();
+	}
+	const size_t last = s.find_last_not_of (" \t\r\n");
+	return s.substr (first, last - first + 1);
+}
+
+static std::string
+hx_scene_default_name (int32_t index)
+{
+	return string_compose ("Scene %1", index + 1);
+}
+
+static std::string
+hx_scene_custom_name (ARDOUR::Session& session, int32_t index)
+{
+	XMLNode* root = session.extra_xml (HX_SCENES_XML);
+	if (!root) {
+		return std::string ();
+	}
+	for (auto const* child : root->children ("Scene")) {
+		int32_t idx = -1;
+		if (child->get_property ("index", idx) && idx == index) {
+			std::string nm;
+			if (child->get_property ("name", nm)) {
+				return nm;
+			}
+		}
+	}
+	return std::string ();
+}
+
+static void
+hx_scene_set_custom_name (ARDOUR::Session& session, int32_t index, const std::string& name)
+{
+	XMLNode* old = session.extra_xml (HX_SCENES_XML);
+	XMLNode* n   = new XMLNode (HX_SCENES_XML);
+	if (old) {
+		for (auto const* child : old->children ("Scene")) {
+			int32_t idx = -1;
+			if (child->get_property ("index", idx) && idx == index) {
+				continue;
+			}
+			n->add_child_copy (*child);
+		}
+	}
+	if (!name.empty ()) {
+		XMLNode* c = n->add_child ("Scene");
+		c->set_property ("index", index);
+		c->set_property ("name", name);
+	}
+	session.add_extra_xml (*n);
+	session.set_dirty ();
+}
+
+class HxSceneRenameCommand : public PBD::Command
+{
+public:
+	HxSceneRenameCommand (ARDOUR::Session& session, int32_t index, std::string before, std::string after)
+		: PBD::Command ("rename scene")
+		, _session (session)
+		, _index (index)
+		, _before (std::move (before))
+		, _after (std::move (after))
+	{
+	}
+
+	~HxSceneRenameCommand ()
+	{
+		drop_references ();
+	}
+
+	void operator() ()
+	{
+		hx_scene_set_custom_name (_session, _index, _after);
+	}
+
+	void undo ()
+	{
+		hx_scene_set_custom_name (_session, _index, _before);
+	}
+
+private:
+	ARDOUR::Session& _session;
+	int32_t          _index;
+	std::string      _before;
+	std::string      _after;
+};
+
+static std::string
+hx_scene_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& /*root*/, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		const int32_t count = ARDOUR::TriggerBox::default_triggers_per_box;
+		const double  sr    = (double) sess->sample_rate ();
+
+		struct CuePos {
+			std::string id;
+			samplepos_t samples;
+		};
+		std::map<int32_t, std::vector<CuePos> > cue_markers;
+		if (sess->locations ()) {
+			for (auto const* loc : sess->locations ()->list ()) {
+				if (loc && loc->is_cue_marker ()) {
+					const int32_t cid = loc->cue_id ();
+					if (cid >= 0 && cid < count) {
+						cue_markers[cid].push_back ({ loc->id ().to_s (), loc->start ().samples () });
+					}
+				}
+			}
+		}
+
+		std::ostringstream ss;
+		ss << "{\"count\":" << count << ",\"scenes\":[";
+		for (int32_t i = 0; i < count; ++i) {
+			const std::string custom  = hx_scene_custom_name (*sess, i);
+			const std::string display = custom.empty () ? hx_scene_default_name (i) : custom;
+			ss << (i ? "," : "") << "{\"index\":" << i
+			   << ",\"name\":\"" << json_escape (display) << "\""
+			   << ",\"customName\":" << (custom.empty () ? std::string ("null") : (std::string ("\"") + json_escape (custom) + "\""));
+
+			auto it = cue_markers.find (i);
+			if (it != cue_markers.end () && !it->second.empty ()) {
+				const samplepos_t first_samples = it->second.front ().samples;
+				ss << ",\"cueMarkerSamples\":" << first_samples
+				   << ",\"cueMarkerSeconds\":" << (sr > 0.0 ? ((double) first_samples / sr) : 0.0)
+				   << ",\"cueMarkers\":[";
+				for (size_t k = 0; k < it->second.size (); ++k) {
+					const CuePos& cp = it->second[k];
+					ss << (k ? "," : "") << "{\"id\":\"" << json_escape (cp.id) << "\""
+					   << ",\"samples\":" << cp.samples
+					   << ",\"seconds\":" << (sr > 0.0 ? ((double) cp.samples / sr) : 0.0) << "}";
+				}
+				ss << "]";
+			} else {
+				ss << ",\"cueMarkerSamples\":null,\"cueMarkerSeconds\":null,\"cueMarkers\":[]";
+			}
+			ss << "}";
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 scenes", count), ss.str ());
+	});
+}
+
+static std::string
+hx_scene_rename (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<double> v;
+	if (!hx_arg_number (root, { "index", "scene", "row" }, v) || !v || *v < 0 || *v != std::floor (*v) || *v >= ARDOUR::TriggerBox::default_triggers_per_box) {
+		return jsonrpc_error (id, -32602, string_compose ("index must be an integer from 0 to %1", ARDOUR::TriggerBox::default_triggers_per_box - 1));
+	}
+	std::optional<std::string> raw_name = hx_arg_string (root, { "name" });
+	if (!raw_name) {
+		return jsonrpc_error (id, -32602, "Missing name");
+	}
+	const std::string name = hx_scene_trim (*raw_name);
+	if (name.empty ()) {
+		return jsonrpc_error (id, -32602, "name must not be empty");
+	}
+	const int32_t    scene = (int32_t) *v;
+	ARDOUR::Session* sess  = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, scene, name, id] () -> std::string {
+		const std::string before_custom  = hx_scene_custom_name (*sess, scene);
+		const std::string before_display = before_custom.empty () ? hx_scene_default_name (scene) : before_custom;
+		const bool        changed        = (before_custom != name);
+		if (changed) {
+			sess->begin_reversible_command ("rename scene");
+			hx_scene_set_custom_name (*sess, scene, name);
+			sess->add_command (new HxSceneRenameCommand (*sess, scene, before_custom, name));
+			sess->commit_reversible_command ();
+		}
+		std::ostringstream ss;
+		ss << "{\"index\":" << scene
+		   << ",\"name\":\"" << json_escape (name) << "\""
+		   << ",\"previousName\":\"" << json_escape (before_display) << "\""
+		   << ",\"changed\":" << (changed ? "true" : "false")
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Scene %1 renamed to \"%2\"", scene + 1, name), ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_scenes_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "scene/list") {
+		response = hx_guarded (id, [&] () { return hx_scene_list (session, loop, root, id); });
+	} else if (tool_name == "scene/rename") {
+		response = hx_guarded (id, [&] () { return hx_scene_rename (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix scenes ---- */
+
 
 } // namespace
 
@@ -15090,6 +15306,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_scenes_tool_response; /* Hypnomix: scenes */
+		if (dispatch_hx_scenes_tool_call (_session, _event_loop, tool_name, root, id, hx_scenes_tool_response)) {
+			return hx_scenes_tool_response;
 		}
 
 		std::string midi_region_tool_response;

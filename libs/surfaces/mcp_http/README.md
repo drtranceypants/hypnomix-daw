@@ -601,6 +601,12 @@ In Copilot CLI:
 - URL: `http://127.0.0.1:4820/mcp`
 - HTTP transport (not SSE)
 
+## Hypnomix scenes
+
+- `scene/list` (`scene_list`): returns all 16 cue scenes (`index` 0..15), each with its display `name` (the custom name if set, otherwise `"Scene N"` matching the Session view's default label), `customName` (`null` when default), and timeline cue marker positions (`cueMarkerSamples`, `cueMarkerSeconds`, `cueMarkers`) if any cue markers point to that scene.
+- `scene/rename` (`scene_rename`): sets a scene's custom name (`index` 0..15, non-empty `name`), persisted in session extra XML (`HypnomixScenes`) so save/reopen preserves it, and recorded as one undo step.
+- **No per-scene tempo or meter**: the cue/trigger system has no per-scene tempo or meter storage, and launching a cue row (`scene/launch`) never changes the session's tempo map. Per-scene tempo/meter tools are therefore omitted rather than invented.
+
 ## Notes for Client Compatibility
 
 - Return payloads include both:

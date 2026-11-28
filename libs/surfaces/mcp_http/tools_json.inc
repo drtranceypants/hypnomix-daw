@@ -7567,6 +7567,126 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "scene/list",
+      "description": "List all cue scenes (0..15) with their display name (custom name or default \"Scene N\") and timeline cue marker positions if any.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "scenes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "customName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cueMarkerSamples": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "cueMarkerSeconds": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "cueMarkers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "samples": {
+                        "type": "integer"
+                      },
+                      "seconds": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "scene/rename",
+      "description": "Rename a cue scene (0..15). Stored with the session and recorded as one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "Zero-based scene index (0..15)."
+          },
+          "name": {
+            "type": "string",
+            "description": "New non-empty scene name."
+          }
+        },
+        "required": [
+          "index",
+          "name"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "previousName": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }
