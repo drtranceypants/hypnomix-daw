@@ -20,6 +20,7 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
 - **Warp maps, phase A** (branch `warp`, `hypnomix/WARP.md`): Live's warp markers on audio regions, rendered
   offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
   `region_clear_warp`.
+- **Region reverse & slip** (MCP `region_reverse`, `region_slip`): built in `libs/surfaces/mcp_http/mcp_http_server.cc` (one undo step each; slip refused on warped regions; `hypnomix/tests/region_edits_test.py`).
 
 - **Takes and comping** (branch `takes`, LIVE_GAPS.md step 3): one playlist per take (`<track>.take N`), each
   recording pass also kept as a new take (session option `hx-record-takes`), `comp_range` copies a range from a take

@@ -618,3 +618,8 @@ In Copilot CLI:
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## Region Edits (Hypnomix)
+
+- `region_reverse` (`region/reverse`): replaces an audio region with a reversed copy in one undo step, leaving the original audio file untouched.
+- `region_slip` (`region/slip`): shifts the audio inside an audio region by `delta_samples` without moving the region or changing its length (one undo step), refusing moves past either end of the source. Slip is refused on a warped region (`region_get_warp` / `region_set_warp`) for now; clear the warp map first before slipping.

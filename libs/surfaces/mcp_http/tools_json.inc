@@ -7567,6 +7567,115 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "region_reverse",
+      "description": "Replace an audio region with a reversed copy in one undo step, leaving the original audio file untouched.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "ID of the audio region to reverse."
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "previousRegionId": {
+            "type": "string"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "positionSamples": {
+            "type": "integer"
+          },
+          "startSamples": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "sampleRate": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "region_slip",
+      "description": "Slip the audio inside an audio region by delta_samples without moving the region or changing its length (one undo step). Refuses moves past either end of the source or on a warped region.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "ID of the audio region to slip."
+          },
+          "delta_samples": {
+            "type": "integer",
+            "description": "Signed sample offset to add to the region's start inside its source."
+          }
+        },
+        "required": [
+          "region_id",
+          "delta_samples"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "positionSamples": {
+            "type": "integer"
+          },
+          "previousStartSamples": {
+            "type": "integer"
+          },
+          "startSamples": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "deltaSamples": {
+            "type": "integer"
+          },
+          "sampleRate": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }

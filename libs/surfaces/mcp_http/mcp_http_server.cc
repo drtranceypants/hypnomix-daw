@@ -63,6 +63,7 @@
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_list.h"
 #include "ardour/automation_control.h" /* Hypnomix: automation tools */
+#include "ardour/reverse.h"            /* Hypnomix: region edits */
 #include "ardour/export_analysis.h"
 #include "ardour/export_channel_configuration.h"
 #include "ardour/export_filename.h"
@@ -9857,6 +9858,148 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ========================================================================
+ * Hypnomix region edits: region_reverse, region_slip
+ * ======================================================================== */
+
+static std::string
+hx_region_reverse (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 60000, [sess, args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Playlist> playlist = ar->playlist ();
+		if (!playlist) {
+			return jsonrpc_error (id, -32602, "Region is not on a track playlist");
+		}
+		const std::string old_id = ar->id ().to_s ();
+
+		ARDOUR::Reverse rev (*sess);
+		if (ar->apply (rev, 0) != 0 || rev.results.empty ()) {
+			return jsonrpc_error (id, -32000, "Failed to reverse audio region");
+		}
+
+		playlist->clear_changes ();
+		playlist->clear_owned_changes ();
+		sess->begin_reversible_command ("reverse region");
+		playlist->freeze ();
+		std::shared_ptr<ARDOUR::Region> new_region = rev.results.front ();
+		playlist->replace_region (ar, new_region, new_region->position ());
+		for (size_t i = 1; i < rev.results.size (); ++i) {
+			playlist->add_region (rev.results[i], rev.results[i]->position ());
+		}
+		playlist->thaw ();
+		std::vector<PBD::Command*> cmds;
+		playlist->rdiff (cmds);
+		sess->add_commands (cmds);
+		sess->add_command (new PBD::StatefulDiffCommand (playlist));
+		sess->commit_reversible_command ();
+
+		std::ostringstream st;
+		st << "{\"previousRegionId\":\"" << json_escape (old_id) << "\""
+		   << ",\"regionId\":\"" << json_escape (new_region->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (new_region->name ()) << "\""
+		   << ",\"positionSamples\":" << new_region->position_sample ()
+		   << ",\"startSamples\":" << new_region->start_sample ()
+		   << ",\"lengthSamples\":" << new_region->length_samples ()
+		   << ",\"sampleRate\":" << (long long)sess->sample_rate ()
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Reversed region %1 -> %2; one undo step", old_id, new_region->id ().to_s ()), st.str ());
+	});
+}
+
+static std::string
+hx_region_slip (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> delta_opt;
+	if (!hx_arg_number (root, { "delta_samples", "deltaSamples" }, delta_opt) || !delta_opt) {
+		return jsonrpc_error (id, -32602, "Missing or invalid delta_samples (must be an integer)");
+	}
+	if (std::floor (*delta_opt) != *delta_opt || *delta_opt < (double)std::numeric_limits<samplepos_t>::min () || *delta_opt > (double)std::numeric_limits<samplepos_t>::max ()) {
+		return jsonrpc_error (id, -32602, "delta_samples must be an integer");
+	}
+	const samplepos_t delta = (samplepos_t)llround (*delta_opt);
+
+	ARDOUR::Session* sess = &session;
+	pt::ptree        args = root;
+	return hx_run_on_ui (loop, id, 10000, [sess, args, id, delta] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		if (ar->has_warp_map ()) {
+			return jsonrpc_error (id, -32602, "Cannot slip a warped region: clear the warp map first");
+		}
+		if (ar->locked () || ar->position_locked () || ar->video_locked ()) {
+			return jsonrpc_error (id, -32602, "Region is locked");
+		}
+
+		const samplepos_t old_start = ar->start_sample ();
+		const samplecnt_t len       = ar->length_samples ();
+		if ((delta < 0 && old_start < -delta) || (delta > 0 && old_start > std::numeric_limits<samplepos_t>::max () - delta)) {
+			return jsonrpc_error (id, -32602, "Slip moves past the start of the source");
+		}
+		const samplepos_t new_start = old_start + delta;
+		if (new_start < 0) {
+			return jsonrpc_error (id, -32602, "Slip moves past the start of the source");
+		}
+		for (uint32_t n = 0; n < ar->n_channels (); ++n) {
+			const samplecnt_t src_len = ar->source_length (n).samples ();
+			if (new_start + len > src_len) {
+				return jsonrpc_error (id, -32602, "Slip moves past the end of the source");
+			}
+		}
+
+		if (delta != 0) {
+			sess->begin_reversible_command ("slip region");
+			ar->clear_changes ();
+			ar->set_start (Temporal::timepos_t (new_start));
+			sess->add_command (new PBD::StatefulDiffCommand (ar));
+			sess->commit_reversible_command ();
+		}
+
+		std::ostringstream st;
+		st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+		   << ",\"positionSamples\":" << ar->position_sample ()
+		   << ",\"previousStartSamples\":" << old_start
+		   << ",\"startSamples\":" << ar->start_sample ()
+		   << ",\"lengthSamples\":" << ar->length_samples ()
+		   << ",\"deltaSamples\":" << delta
+		   << ",\"sampleRate\":" << (long long)sess->sample_rate ()
+		   << ",\"undoable\":" << (delta != 0 ? "true" : "false") << "}";
+		return hx_result (id, string_compose ("Slipped region %1 by %2 samples (start %3 -> %4); one undo step", ar->id ().to_s (), delta, old_start, ar->start_sample ()), st.str ());
+	});
+}
+
+static bool
+dispatch_hx_region_edits_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "region/reverse" || tool_name == "region_reverse") {
+		response = hx_guarded (id, [&] () { return hx_region_reverse (session, loop, root, id); });
+	} else if (tool_name == "region/slip" || tool_name == "region_slip") {
+		response = hx_guarded (id, [&] () { return hx_region_slip (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix region edits ---- */
+
 
 } // namespace
 
@@ -15090,6 +15233,10 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+		std::string hx_region_edits_tool_response; /* Hypnomix: region edits */
+		if (dispatch_hx_region_edits_tool_call (_session, _event_loop, tool_name, root, id, hx_region_edits_tool_response)) {
+			return hx_region_edits_tool_response;
 		}
 
 		std::string midi_region_tool_response;
