@@ -58,6 +58,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **Session Save As and templates over MCP** (branch `neon/r11-session-templates`): `session_save_as`,
+  `session_save_template`, `session_list_templates` (with relative template paths only), and documented
+  `hypnomix-engine --new --template <name|path>` session creation from a saved template. Test
+  `hypnomix/tests/session_files_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
