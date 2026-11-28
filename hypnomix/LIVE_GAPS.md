@@ -115,7 +115,8 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   group's members and its feeders, so the app enforces "no automation on a mixed bus"), `automation_get`,
   `automation_write` (replace-range with guard points or replace-all; `s_curve` cosine moves; one undo step via the
   AutomationList memento; gain-like moves over 7 dB/s refused unless `force`, steepest move in every reply),
-  `automation_clear` (one undo step), `automation_set_state` (not an undo step; returns the previous state). Test
+  `automation_clear` (one undo step), `automation_set_state` (not an undo step; returns the previous state; live
+  `write`/`touch`/`latch` recording over MCP built, tested in `hypnomix/tests/automation_write_test.py`). Test
   `hypnomix/tests/automation_test.py` (playback followed: meters while rolling and a bounce within 0.5 dB; an ACE
   Amplifier parameter; save/reopen). Clip (region) automation beyond the gain envelope is not covered.
 - #15 tempo map (branch `automation`): built (MCP side). `tempo_get_map` (tempo points with BBT, bpm and bpmEnd,

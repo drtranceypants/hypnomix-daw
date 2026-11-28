@@ -8528,6 +8528,70 @@ hx_auto_state_from_name (const std::string& s, ARDOUR::AutoState& out)
 	return true;
 }
 
+/* Set a control value over MCP, routing through start_touch/stop_touch when
+ * rolling in Touch mode so fader/control rides are recorded and released
+ * cleanly after a short inactivity window (or immediately on transport stop). */
+static void
+hx_auto_touch_set_value (ARDOUR::Session& session, std::shared_ptr<ARDOUR::AutomationControl> ctl, double val, PBD::Controllable::GroupControlDisposition gcd = PBD::Controllable::NoGroup)
+{
+	if (!ctl) {
+		return;
+	}
+	if (ctl->alist () && ctl->alist ()->automation_state () == ARDOUR::Touch && session.transport_rolling ()) {
+		if (!ctl->touching ()) {
+			ctl->start_touch (Temporal::timepos_t (session.transport_sample ()));
+		}
+		struct HxTouchEntry {
+			std::weak_ptr<ARDOUR::AutomationControl> ctl;
+			std::chrono::steady_clock::time_point    deadline;
+		};
+		static std::mutex                                     touch_mu;
+		static std::map<ARDOUR::AutomationControl*, HxTouchEntry> touch_map;
+		static bool                                           timer_running = false;
+		const auto                                            until         = std::chrono::steady_clock::now () + std::chrono::milliseconds (400);
+		bool                                                  start_timer   = false;
+		{
+			std::lock_guard<std::mutex> lk (touch_mu);
+			touch_map[ctl.get ()] = HxTouchEntry { ctl, until };
+			if (!timer_running) {
+				timer_running = true;
+				start_timer   = true;
+			}
+		}
+		if (start_timer) {
+			Glib::signal_timeout ().connect ([] () -> bool {
+				std::vector<std::shared_ptr<ARDOUR::AutomationControl>> expired;
+				bool                                                    keep = false;
+				{
+					std::lock_guard<std::mutex> lk (touch_mu);
+					const auto                  now = std::chrono::steady_clock::now ();
+					for (auto it = touch_map.begin (); it != touch_map.end (); ) {
+						if (now >= it->second.deadline) {
+							if (auto c = it->second.ctl.lock ()) {
+								expired.push_back (c);
+							}
+							it = touch_map.erase (it);
+						} else {
+							++it;
+						}
+					}
+					keep = !touch_map.empty ();
+					if (!keep) {
+						timer_running = false;
+					}
+				}
+				for (auto& c : expired) {
+					if (c->touching ()) {
+						c->stop_touch (Temporal::timepos_t (c->session ().transport_sample ()));
+					}
+				}
+				return keep;
+			}, 100);
+		}
+	}
+	ctl->set_value (val, gcd);
+}
+
 static const char*
 hx_auto_interp_name (Evoral::ControlList::InterpolationStyle s)
 {
@@ -10342,7 +10406,7 @@ handle_track_set_mute_tool (ARDOUR::Session& session, const pt::ptree& root, con
 	}
 
 	/* Match OSC mute logic. */
-	route->mute_control ()->set_value (*value ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+	hx_auto_touch_set_value (session, route->mute_control (), *value ? 1.0 : 0.0, PBD::Controllable::NoGroup);
 
 	/* Route mute state can lag briefly across threads; echo the requested value on success. */
 	std::ostringstream structured;
@@ -10496,7 +10560,7 @@ handle_track_set_pan_tool (ARDOUR::Session& session, const pt::ptree& root, cons
 	}
 
 	/* Match OSC pan_stereo_position logic. */
-	pan->set_value (route->pan_azimuth_control ()->interface_to_internal (*position), PBD::Controllable::NoGroup);
+	hx_auto_touch_set_value (session, pan, route->pan_azimuth_control ()->interface_to_internal (*position), PBD::Controllable::NoGroup);
 
 	std::string structured = track_info_json (route);
 	return jsonrpc_result (
@@ -10563,7 +10627,7 @@ handle_track_set_send_level_tool (ARDOUR::Session& session, const pt::ptree& roo
 	}
 
 	internal_gain = std::max (send_gain->lower (), std::min (send_gain->upper (), internal_gain));
-	send_gain->set_value (internal_gain, PBD::Controllable::NoGroup);
+	hx_auto_touch_set_value (session, send_gain, internal_gain, PBD::Controllable::NoGroup);
 
 	std::string structured = send_level_json (route, sid);
 	return jsonrpc_result (
@@ -10652,7 +10716,7 @@ handle_track_add_send_tool (ARDOUR::Session& session, const pt::ptree& root, con
 		}
 
 		internal_gain = std::max (send_gain->lower (), std::min (send_gain->upper (), internal_gain));
-		send_gain->set_value (internal_gain, PBD::Controllable::NoGroup);
+		hx_auto_touch_set_value (session, send_gain, internal_gain, PBD::Controllable::NoGroup);
 	}
 
 	if (enabled) {
@@ -10831,7 +10895,7 @@ handle_track_set_fader_tool (ARDOUR::Session& session, const pt::ptree& root, co
 		internal_gain = std::max (gain->lower (), std::min (gain->upper (), internal_gain));
 	}
 
-	gain->set_value (internal_gain, PBD::Controllable::NoGroup);
+	hx_auto_touch_set_value (session, gain, internal_gain, PBD::Controllable::NoGroup);
 
 	std::string structured = track_fader_json (route);
 	return jsonrpc_result (
@@ -12532,7 +12596,7 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 
 		/* Clamp to control bounds to match defensive handling used elsewhere in MCP tools. */
 		new_value = std::max (c->lower (), std::min (c->upper (), new_value));
-		c->set_value (new_value, PBD::Controllable::NoGroup);
+		hx_auto_touch_set_value (session, c, new_value, PBD::Controllable::NoGroup);
 
 		const double current_value     = c->get_value ();
 		const double current_interface = c->internal_to_interface (current_value);
