@@ -16,10 +16,12 @@
 #define _ardour_surface_mcp_http_hx_meters_h_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace ARDOUR
 {
+class PluginInsert;
 class Session;
 }
 
@@ -44,9 +46,19 @@ struct HxMetersInfo {
 	std::string error;
 };
 
-int          hx_meters_start (ARDOUR::Session&);
-void         hx_meters_stop ();
-HxMetersInfo hx_meters_info ();
+struct HxDeviceWatchResult {
+	bool        ok       = false;
+	size_t      watching = 0;
+	std::string error;
+};
+
+int                 hx_meters_start (ARDOUR::Session&);
+void                hx_meters_stop ();
+HxMetersInfo        hx_meters_info ();
+HxDeviceWatchResult hx_device_watch (std::string const& route_id, int device_index,
+                                     std::shared_ptr<ARDOUR::PluginInsert> insert,
+                                     bool want_spectrum, bool want_dynamics);
+HxDeviceWatchResult hx_device_unwatch (std::string const& route_id, int device_index);
 
 } // namespace ArdourSurface
 

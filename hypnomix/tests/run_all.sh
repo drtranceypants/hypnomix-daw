@@ -127,6 +127,8 @@ run freeze "$PY" hypnomix/tests/freeze_test.py --engine hypnomix/engine/engine-d
 run midi_map "$PY" hypnomix/tests/midi_map_test.py --engine hypnomix/engine/engine-dev --port 5141 --scratch "$SCR/midi-map"
 # Native plug-in editor windows over MCP (r24-eng-plugin-editor-windows)
 run plugin_editor "$PY" hypnomix/tests/plugin_editor_test.py --engine hypnomix/engine/engine-dev --port 5162 --scratch "$SCR/plugin-editor"
+# Live device taps (r25-eng-device-taps): device_watch, device_unwatch, device_response, spectrum/dynamics in meter stream
+run device_taps "$PY" hypnomix/tests/device_taps_test.py --engine hypnomix/engine/engine-dev --port 5170 --scratch "$SCR/device-taps"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

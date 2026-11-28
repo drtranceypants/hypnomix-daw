@@ -132,6 +132,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/inline_display` (Hypnomix: renders a plug-in's inline display off the audio thread at `{width, height}` and returns `{width, height, mimeType:"image/png", pngBase64}`, or refuses if the plug-in has none; LV2 plug-ins draw their own, and Lua plug-ins' `render_inline` scripts run in a GUI-free Lua state with Cairo/Pango bindings on an image surface; rate-limited to 10 calls/s per plug-in)
 - `plugin/get_files`
 - `plugin/set_file`
+- `device/watch`, `device/unwatch` (Hypnomix: tap a plug-in's input and output for live 64-bin spectrum and/or 50 ms dynamics blocks in the meter stream under `devices["<route_id>/<device_index>"]`; cap of 8 watched devices; unwatched on session close)
+- `device/response` (Hypnomix: real 64-bin magnitude response in dB for built-in ACE EQ; `"no response"` error for other plug-ins)
 
 ## Markers and Ranges
 - `markers/list`
