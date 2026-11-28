@@ -138,6 +138,9 @@ Type (Overdrive, Distortion, Fuzz — three asymmetric waveshapers that produce 
 Reuses the 193-tap linear-phase Kaiser (beta 7.5) polyphase FIR 4x oversampler, 3 Hz DC blocker, and safety knee from
 Hypnomix Saturator so output stays under 0 dBFS at max drive and Dry/Wet 0 % equals the delayed input bit for bit.
 
+A filter that is off (Pre/Post Filter at 20000 Hz, Band High at 20000 Hz) keeps the state it would settle to, so
+switching it on mid-signal does not click.
+
 Tested offline by `hypnomix/tests/test_redux_drive_plugins.py` (run_all `redux_drive_plugins`).
 
 ## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)

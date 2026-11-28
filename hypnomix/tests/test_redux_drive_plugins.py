@@ -342,6 +342,28 @@ def test_drive_tone_band_dynamics():
     print("PASS drive_tone_band_dynamics")
 
 
+def max_step(y):
+    return float(np.max(np.abs(np.diff(y.astype(np.float64)))))
+
+
+def test_filters_switch_on_without_click():
+    """A low-pass that is switched on (or toggled) mid-signal starts from the signal: no jump to zero."""
+    x = sine(200.0, 48000, amp=0.5)
+    sig_step = max_step(x)
+    cases = (("hx-redux", "pre_filter", 20000.0, 19000.0), ("hx-redux", "post_filter", 20000.0, 19000.0),
+             ("hx-drive", "band_high", 20000.0, 15000.0))
+    for name, sym, off, on in cases:
+        p = H.Plugin(name, SR)
+        p.set("mix", 100.0)
+        # toggle every 50 blocks of 64 once the smoothers have settled (block 16 on)
+        y = p.process(stereo(x), block=64,
+                      on_block=lambda b, st, p=p, sym=sym: p.set(sym, on if b >= 16 and (b // 50) % 2 else off))
+        y = y[1024:, 0]
+        p.close()
+        assert max_step(y) < 2.0 * sig_step, f"{name} {sym} click: step {max_step(y):.4f} (signal {sig_step:.4f})"
+    print("PASS filters_switch_on_without_click")
+
+
 def main():
     test_redux_bit_depth()
     test_redux_dither_and_dc_shift()
@@ -353,6 +375,7 @@ def main():
     test_drive_aliasing_4x_vs_naive()
     test_drive_latency_and_dry_bit_exact()
     test_drive_tone_band_dynamics()
+    test_filters_switch_on_without_click()
     print("ALL PASS")
 
 

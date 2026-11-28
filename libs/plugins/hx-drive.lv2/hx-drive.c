@@ -441,11 +441,18 @@ run (LV2_Handle instance, uint32_t n_samples)
 			ch->dpos = (ch->dpos + 1 == LATENCY) ? 0 : ch->dpos + 1;
 
 			float bp = x;
+			/* a band filter that is off keeps the state it would settle to, so switching it on does not click */
 			if (use_hp) {
 				bp = svf_hp (&ch->hp, bp, hp_a1, hp_a2, hp_a3);
+			} else {
+				ch->hp.ic1eq = 0.0;
+				ch->hp.ic2eq = 0.0;
 			}
 			if (use_lp) {
 				bp = svf_lp (&ch->lp, bp, lp_a1, lp_a2, lp_a3);
+			} else {
+				ch->lp.ic1eq = 0.0;
+				ch->lp.ic2eq = (double)bp;
 			}
 
 			if (mix > 0.f) {
@@ -467,6 +474,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 					const float level = fabsf (wet);
 					const float ca = (level > ch->env) ? self->comp_att : self->comp_rel;
 					ch->env += ca * (level - ch->env);
+					if (ch->env < 1e-15f) ch->env = 0.f; /* no denormals after silence */
 					if (ch->env > COMP_THRESH) {
 						const float over = ch->env / COMP_THRESH;
 						const float gr = powf (over, -0.75f * dyn);

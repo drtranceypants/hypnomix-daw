@@ -118,6 +118,14 @@ svf_lp (Svf2* s, float x, double a1, double a2, double a3)
 	return (float)v2;
 }
 
+/* Steady state of the low-pass for a constant input x: a filter switched in later starts from the signal (no click) */
+static inline void
+svf_track (Svf2* s, float x)
+{
+	s->ic1eq = 0.0;
+	s->ic2eq = (double)x;
+}
+
 /* Fast deterministic uniform random in [0, 1) */
 static inline float
 rng_uniform (uint32_t* state)
@@ -247,6 +255,11 @@ run (LV2_Handle instance, uint32_t n_samples)
 
 			if (mix <= 0.f) {
 				out[c][i] = dry;
+				svf_track (&ch->pre, dry);
+				svf_track (&ch->soft_lp, dry);
+				svf_track (&ch->post, dry);
+				ch->hold  = dry;
+				ch->phase = 0.0;
 				continue;
 			}
 
@@ -254,6 +267,8 @@ run (LV2_Handle instance, uint32_t n_samples)
 
 			if (use_pre) {
 				y = svf_lp (&ch->pre, y, pre_a1, pre_a2, pre_a3);
+			} else {
+				svf_track (&ch->pre, y);
 			}
 
 			if (use_ds) {
@@ -265,16 +280,21 @@ run (LV2_Handle instance, uint32_t n_samples)
 				y = ch->hold;
 				if (use_soft) {
 					y = svf_lp (&ch->soft_lp, y, soft_a1, soft_a2, soft_a3);
+				} else {
+					svf_track (&ch->soft_lp, y);
 				}
 			} else {
 				ch->phase = 0.0;
 				ch->hold = y;
+				svf_track (&ch->soft_lp, y);
 			}
 
 			y = quantize (y, bits, dither, dc_shift, &ch->rng);
 
 			if (use_post) {
 				y = svf_lp (&ch->post, y, post_a1, post_a2, post_a3);
+			} else {
+				svf_track (&ch->post, y);
 			}
 
 			out[c][i] = (mix >= 1.f) ? y : dry + mix * (y - dry);
