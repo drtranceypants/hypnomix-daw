@@ -49,7 +49,8 @@ Fine:
   channels. The same pitch on two channels is two notes.
 - With **Discrete** interpolation on the source's bend, pressure and CC 74 lists, a chord with per-note curves and
   a dense 16-channel stream (2368 events) play back 1:1, on time.
-- Stop sends all-notes-off and re-centres bend on every channel.
+- Stop sends all-notes-off and sustain off on every channel; on an MPE track it also re-centres pitch bend, resets
+  channel pressure to 0 and sets CC 74 to 64 on the zone's channels.
 
 Damaging (each is an expected failure in the harness):
 
