@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -86,6 +87,55 @@ private:
 	std::vector<PBD::ID>    _original;
 };
 
+/** How a live warp stretches (hypnomix/WARP.md "Modes"). Names follow the cue slots' stretch modes. */
+enum WarpMode {
+	WarpSmooth = 0, /* RubberBand R3 (finer), standard window: vocals, pads, mixes (phase A's word) */
+	WarpMixed  = 1, /* R3, short window: guitars, keys, bass; lighter CPU */
+	WarpCrisp  = 2  /* drums: R3 short window with short joins (R2 is not used: its keyframes land late) */
+};
+
+LIBARDOUR_API std::string warp_mode_name (WarpMode);
+LIBARDOUR_API bool        warp_mode_from_name (std::string const&, WarpMode&);
+
+/** a clip beat anchor of a region that follows the tempo map: clip beat -> original frame */
+struct LIBARDOUR_API WarpBeatAnchor {
+	WarpBeatAnchor () : beat (0), source (0) {}
+	WarpBeatAnchor (double b, double s) : beat (b), source (s) {}
+	double beat;
+	double source;
+	bool operator== (WarpBeatAnchor const& o) const { return beat == o.beat && source == o.source; }
+};
+
+/** A LIVE warp (phase B): the region keeps its original files and plays them through the
+ * warp read path (ARDOUR::WarpReader). Saved as the region property "warp" (a string; empty =
+ * no live warp), so it is undoable in place and saved for every region, in a playlist or not.
+ *
+ * Not following: anchors (natural, source) exactly as WarpMap (phase A).
+ * Following the tempo map: the clip's own beat map C(beat) -> original frame: through the beat
+ * anchors when there are any, else sref + beat * (rate * 60 / bpm); clip beat 0 sits at the
+ * timeline quarter qref. The tempo map then says where every clip beat plays. */
+struct LIBARDOUR_API WarpSpec {
+	WarpSpec () : mode (WarpSmooth), follow (false), bpm (120), qref (0), sref (0) {}
+
+	WarpMode                    mode;
+	std::vector<WarpAnchor>     anchors;
+	bool                        follow;
+	double                      bpm;
+	double                      qref;
+	double                      sref;
+	std::vector<WarpBeatAnchor> beats;
+
+	/** the original frame of clip beat @p b (following) */
+	double clip_source (double b, double rate) const;
+	/** the clip beat of original frame @p s (following; inverse of clip_source) */
+	double clip_beat (double s, double rate) const;
+
+	std::string to_string () const;
+	static bool parse (std::string const&, WarpSpec&);
+
+	bool operator== (WarpSpec const& o) const;
+};
+
 namespace RegionWarp {
 
 /** Render @p anchors for @p region from its ORIGINAL source(s) (never from an earlier
@@ -113,6 +163,33 @@ LIBARDOUR_API bool original_sources (std::shared_ptr<AudioRegion> region, std::v
 
 /** crossfade length used at the joins (samples at @p rate) */
 LIBARDOUR_API samplecnt_t crossfade_length (samplecnt_t rate);
+
+/** Live warp (phase B): give @p region the live warp @p spec (anchors in natural/source
+ * frames of its original audio). Validates first. A region without a phase A render is
+ * changed in place (same id, one undo step @p what); a region that plays a phase A render is
+ * replaced by a copy that plays the original files with the live warp (new id, one undo
+ * step). An empty spec (no anchors, not following) removes the live warp.
+ * @return the region that now carries the warp, or null with @p err set. */
+LIBARDOUR_API std::shared_ptr<AudioRegion> set_live (std::shared_ptr<AudioRegion> region, WarpSpec const& spec, std::string const& what, std::string& err);
+
+/** the spec @p region gets when following the tempo is switched @p on (or off): on keeps what
+ * plays now (clip tempo = the session tempo at the region, or @p clip_bpm when > 0, which then
+ * changes the speed); off keeps what plays now as fixed anchors. false with @p err set. */
+LIBARDOUR_API bool follow_spec (std::shared_ptr<AudioRegion> region, bool on, double clip_bpm, WarpSpec& out, std::string& err);
+
+/** Bake a live warp into files (phase A style, the same samples): new region, one undo step. */
+LIBARDOUR_API std::shared_ptr<AudioRegion> bake (std::shared_ptr<AudioRegion> region, std::string& err);
+
+/** the original sources' ids as strings (unit cache keys) */
+LIBARDOUR_API std::vector<std::string> source_id_strings (std::vector<std::shared_ptr<class AudioSource> > const&);
+/** longest cluster of stretched segments rendered as one unit (30 s): longer ones are cut */
+LIBARDOUR_API samplecnt_t unit_max (samplecnt_t rate);
+/** RMS (linear) of the original around a frame, for choosing quiet cut points; -1 when unreadable */
+LIBARDOUR_API std::function<double (samplepos_t)> energy_fn (std::vector<std::shared_ptr<class AudioSource> > const&, samplecnt_t len);
+
+/** the engine new warps use: "live" (default) or "render" (phase A files) */
+LIBARDOUR_API bool default_live ();
+LIBARDOUR_API void set_default_live (bool);
 
 } // namespace RegionWarp
 

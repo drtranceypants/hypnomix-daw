@@ -4105,7 +4105,7 @@ R"mcp({
     {
       "name": "region_get_warp",
       "title": "Get Region Warp Map",
-      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, the original audio and the render it plays. Read only.",
+      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, engine (live: stretched while it plays from the original files; render: plays files rendered by phase A; null: not warped), mode (smooth, mixed, crisp), followTempo (with clipBpm, effectiveAnchors and the quarters it spans), units {count, cached, stretchedSeconds, joinSamples}, speedRange, outOfRange, the original audio and what it plays. Read only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4122,13 +4122,30 @@ R"mcp({
     {
       "name": "region_set_warp",
       "title": "Set Region Warp Map",
-      "description": "Warp an audio region (Live's warp markers). Anchors pin moments of the ORIGINAL audio (source_time) to session times (timeline_time); between anchors the audio is stretched with RubberBand, before the first and after the last it plays at normal speed. Always rendered from the original take (never from an earlier warp) into interchange/<session>/audiofiles/warped/. Spans played at normal speed (unmoved, or shifted by whole samples) are copied sample for sample from the original; only stretched spans are re-synthesised, joined with 4 ms crossfades. Put an unmoved anchor on each side of what you move. The region is replaced by a new region (new id, returned) with the same position, length, gain, envelope and fades. One undo step. An empty anchors list removes the map.",
+      "description": "Warp an audio region (Live's warp markers). Anchors pin moments of the ORIGINAL audio (source_time) to session times (timeline_time); between anchors the audio is stretched with RubberBand, before the first and after the last it plays at normal speed. Always rendered from the original take (never from an earlier warp) into interchange/<session>/audiofiles/warped/. Spans played at normal speed (unmoved, or shifted by whole samples) are copied sample for sample from the original; only stretched spans are re-synthesised, joined with 4 ms crossfades. Put an unmoved anchor on each side of what you move. engine live (the default; warp_set_options default_engine) changes the region in place (same id) and stretches while it plays, from a RAM cache filled ahead of the playhead, with the same samples as a render; engine render writes the files and replaces the region by a new region (new id, returned) with the same position, length, gain, envelope and fades. One undo step either way. An empty anchors list removes the map. Not for a region that follows the tempo (region_set_follow_tempo off first).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "region_id": {
             "type": "string",
             "description": "Region id (decimal string from track_get_regions)"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "live",
+              "render"
+            ],
+            "description": "live (default): stretched as it plays, region kept in place; render: phase A files in audiofiles/warped/"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "smooth",
+              "mixed",
+              "crisp"
+            ],
+            "description": "How stretched spans sound (live only; render is always smooth): smooth for vocals, pads and mixes, mixed for guitars, keys and bass, crisp for drums"
           },
           "anchors": {
             "type": "array",
@@ -4165,7 +4182,7 @@ R"mcp({
     {
       "name": "region_clear_warp",
       "title": "Clear Region Warp Map",
-      "description": "Remove an audio region's warp map: the region plays its original audio again, sample for sample (new region id, returned). One undo step.",
+      "description": "Remove an audio region's warp map (live or rendered, and following the tempo): the region plays its original audio again, sample for sample (a live warp is cleared in place, a render gives a new region id, returned). One undo step.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4177,6 +4194,132 @@ R"mcp({
         "required": [
           "region_id"
         ]
+      }
+    },
+    {
+      "name": "region_set_follow_tempo",
+      "title": "Region Follows Tempo",
+      "description": "Make an audio region follow the session tempo map (Live: a warped clip in an arrangement whose tempo changes), or stop. Switching on keeps what plays now: the clip tempo is the session tempo at the region (or clip_bpm, which then changes the speed), and a span where the session tempo equals the clip tempo plays the original sample for sample. After that every tempo_set_points (or tempo change in the editor) re-places and re-stretches the region so each clip beat stays on its bar and beat; undo of the tempo change puts it back exactly. Moving the region moves it to new beats. Switching off keeps what plays now as fixed anchors. In place (same region id; a rendered warp is switched to live first). One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "on": {
+            "type": "boolean",
+            "description": "true (default) to follow the tempo map, false to stop"
+          },
+          "clip_bpm": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 999,
+            "description": "The clip's own tempo; default: the session tempo at the region now (nothing changes)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "smooth",
+              "mixed",
+              "crisp"
+            ],
+            "description": "Warp mode for the stretched spans"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
+      "name": "region_set_warp_mode",
+      "title": "Set Region Warp Mode",
+      "description": "Change how a live-warped region's stretched spans sound: smooth (vocals, pads, mixes), mixed (guitars, keys, bass) or crisp (drums: shorter window and shorter joins between units). Spans that play at normal speed are unchanged. In place, one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "smooth",
+              "mixed",
+              "crisp"
+            ]
+          }
+        },
+        "required": [
+          "region_id",
+          "mode"
+        ]
+      }
+    },
+    {
+      "name": "region_bake_warp",
+      "title": "Bake Region Warp",
+      "description": "Render a live warp (or what a following region plays now) into files in audiofiles/warped/, with the same samples it plays live, and replace the region by one that plays them (new region id, returned; it no longer follows the tempo). One undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "Region id (decimal string from track_get_regions)"
+          }
+        },
+        "required": [
+          "region_id"
+        ]
+      }
+    },
+    {
+      "name": "warp_status",
+      "title": "Warp Engine Status",
+      "description": "The live warp engine: how many regions are live-warped or follow the tempo, the RAM cache (units, MB, budget), renders (total, prefetch, inline, inlineWhileRolling: units rendered on the disk thread while the transport rolled, which should stay 0; failed, cancelled, renderSeconds, worstRenderMs), prefetchSeconds, defaultEngine, dspLoad, xruns and idle. wait_idle_ms waits until nothing is queued or rendering. Read only (reset clears the counters).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_idle_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "Wait at most this long for the prefetch to finish"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "Reset the render counters and the xrun count after reading"
+          }
+        }
+      }
+    },
+    {
+      "name": "warp_set_options",
+      "title": "Set Warp Engine Options",
+      "description": "Tune the live warp engine for this run of the engine (not saved, not an undo step): cache_mb (16..16384, default 256: RAM for rendered units, least recently used dropped first), prefetch_seconds (1..120, default 10: how far ahead of the playhead units are rendered), default_engine (live or render: what region_set_warp uses when it is not told).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cache_mb": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 16384
+          },
+          "prefetch_seconds": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 120
+          },
+          "default_engine": {
+            "type": "string",
+            "enum": [
+              "live",
+              "render"
+            ]
+          }
+        }
       }
     },
     {
@@ -5292,6 +5435,10 @@ R"mcp({
             "minimum": 0,
             "maximum": 600000,
             "description": "Block until the bounce ends or this many ms pass"
+          },
+          "realtime": {
+            "type": "boolean",
+            "description": "Bounce at real-time pace instead of freewheeling (the disk thread at playback speed, as when you listen); the first few thousand samples carry the transport's start declick"
           }
         },
         "additionalProperties": false
@@ -7536,7 +7683,7 @@ R"mcp({
     {
       "name": "tempo_set_points",
       "title": "Set Tempo Points",
-      "description": "Replace tempo points as ONE undo step (session_undo restores the map). Each point sits on a beat, given by bar (and beat, default 1) or by time in seconds (read on the map as it is before this call and moved to the nearest beat). bpm counts note_type notes per minute (default 4 = quarter notes), 20 to 400. bpm_end different from bpm ramps the tempo smoothly to bpm_end at the next tempo point (the last point cannot ramp). mode replace-range (default) removes the tempo points from start to end (seconds, or start_bar/end_bar; default the first to the last given point) and adds the given ones; replace-all removes every tempo point and needs a point at bar 1. BBT markers stay. Audio regions keep their time; MIDI and music-time regions follow the bars.",
+      "description": "Replace tempo points as ONE undo step (session_undo restores the map). Each point sits on a beat, given by bar (and beat, default 1) or by time in seconds (read on the map as it is before this call and moved to the nearest beat). bpm counts note_type notes per minute (default 4 = quarter notes), 20 to 400. bpm_end different from bpm ramps the tempo smoothly to bpm_end at the next tempo point (the last point cannot ramp). mode replace-range (default) removes the tempo points from start to end (seconds, or start_bar/end_bar; default the first to the last given point) and adds the given ones; replace-all removes every tempo point and needs a point at bar 1. BBT markers stay. Audio regions keep their time, except regions that follow the tempo (region_set_follow_tempo): they are re-placed and re-stretched to stay on their beats and listed in the reply's followRegions; MIDI and music-time regions follow the bars.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -202,6 +202,7 @@ libardour_sources = [
         'resampled_source.cc',
         'region.cc',
         'region_warp.cc',
+        'warp_render.cc',
         'take_comp.cc',
         'return.cc',
         'reverse.cc',

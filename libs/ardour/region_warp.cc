@@ -53,6 +53,9 @@
 #include "ardour/session_directory.h"
 #include "ardour/source_factory.h"
 #include "ardour/utils.h"
+#include "ardour/warp_render.h"
+
+#include "temporal/tempo.h"
 
 #include "pbd/i18n.h"
 
@@ -155,150 +158,6 @@ namespace {
 
 typedef vector<std::shared_ptr<AudioSource> > AudioSources;
 
-/* read [pos, pos + cnt) of the original, zeros outside it */
-void
-read_orig (std::shared_ptr<AudioSource> const& src, samplecnt_t len, Sample* dst, samplepos_t pos, samplecnt_t cnt)
-{
-	std::fill (dst, dst + cnt, 0.f);
-	samplepos_t a = std::max<samplepos_t> (pos, 0);
-	samplepos_t b = std::min<samplepos_t> (pos + cnt, len);
-	if (b > a) {
-		src->read (dst + (a - pos), a, b - a);
-	}
-}
-
-/* One piece of the output: [x0, x1) natural frames, either a copy of the original at
- * offset off (output[x] = orig[x + off]) or the RubberBand render of a cluster. */
-struct Piece {
-	samplepos_t x0, x1;
-	bool        copy;
-	samplepos_t off;     /* copy */
-	size_t      cluster; /* !copy */
-};
-
-struct Cluster {
-	size_t                 a, b; /* anchor indices: segments a .. b-1 */
-	vector<vector<float> > out;  /* per channel, x_a .. x_b */
-};
-
-bool
-render_cluster (AudioSources const& orig, samplecnt_t len, samplecnt_t rate, vector<WarpAnchor> const& an, Cluster& c, string& err)
-{
-	using RubberBand::RubberBandStretcher;
-
-	const uint32_t    nch = orig.size ();
-	const samplecnt_t pad = rate / 2; /* context on both sides, played at speed 1 */
-	const samplepos_t in0 = an[c.a].source - pad;
-	const samplepos_t in1 = an[c.b].source + pad;
-	const samplepos_t o0  = an[c.a].natural - pad;
-	const samplecnt_t inl = in1 - in0;
-	const samplecnt_t outl = (an[c.b].natural + pad) - o0;
-
-	RubberBandStretcher::Options opt = RubberBandStretcher::OptionProcessOffline | RubberBandStretcher::OptionChannelsTogether;
-#ifdef HAVE_RUBBERBAND_3_0_0
-	opt |= RubberBandStretcher::OptionEngineFiner;
-#endif
-	RubberBandStretcher rbs (rate, nch, opt, (double)outl / (double)inl, 1.0);
-	rbs.setExpectedInputDuration (inl);
-
-	const samplecnt_t      bs = 4096;
-	vector<vector<float> > ibuf (nch, vector<float> (bs));
-	vector<float*>         ip (nch);
-	for (uint32_t ch = 0; ch < nch; ++ch) {
-		ip[ch] = &ibuf[ch][0];
-	}
-
-	for (samplepos_t p = 0; p < inl; p += bs) {
-		const samplecnt_t n = std::min (bs, inl - p);
-		for (uint32_t ch = 0; ch < nch; ++ch) {
-			read_orig (orig[ch], len, ip[ch], in0 + p, n);
-		}
-		rbs.study (&ip[0], n, p + n >= inl);
-	}
-
-	std::map<size_t, size_t> kf;
-	for (size_t k = c.a; k <= c.b; ++k) {
-		kf[(size_t)(an[k].source - in0)] = (size_t)(an[k].natural - o0);
-	}
-	rbs.setKeyFrameMap (kf);
-
-	vector<vector<float> > out (nch);
-	for (uint32_t ch = 0; ch < nch; ++ch) {
-		out[ch].reserve (outl + bs);
-	}
-	vector<vector<float> > obuf (nch, vector<float> (bs));
-	vector<float*>         op (nch);
-	for (uint32_t ch = 0; ch < nch; ++ch) {
-		op[ch] = &obuf[ch][0];
-	}
-	auto drain = [&] () {
-		int av;
-		while ((av = rbs.available ()) > 0) {
-			const size_t n = rbs.retrieve (&op[0], std::min<size_t> (bs, av));
-			for (uint32_t ch = 0; ch < nch; ++ch) {
-				out[ch].insert (out[ch].end (), op[ch], op[ch] + n);
-			}
-		}
-	};
-
-	for (samplepos_t p = 0; p < inl; p += bs) {
-		const samplecnt_t n = std::min (bs, inl - p);
-		for (uint32_t ch = 0; ch < nch; ++ch) {
-			read_orig (orig[ch], len, ip[ch], in0 + p, n);
-		}
-		rbs.process (&ip[0], n, p + n >= inl);
-		drain ();
-	}
-	/* drain until RubberBand says it is finished (-1): with a threaded engine a
-	 * premature 0 would drop the tail (LuaAPI::Rubberband::retrieve stops at 0) */
-	for (int guard = 0; guard < 20000; ++guard) {
-		const int av = rbs.available ();
-		if (av < 0) {
-			break;
-		}
-		if (av == 0) {
-			Glib::usleep (500);
-			continue;
-		}
-		drain ();
-	}
-
-	const samplecnt_t want = an[c.b].natural - an[c.a].natural;
-	c.out.assign (nch, vector<float> (want, 0.f));
-	for (uint32_t ch = 0; ch < nch; ++ch) {
-		const samplecnt_t have = (samplecnt_t)out[ch].size ();
-		if (have < pad + want / 2) {
-			err = string_compose ("RubberBand returned %1 of %2 samples", have, outl);
-			return false;
-		}
-		for (samplecnt_t i = 0; i < want && pad + i < have; ++i) {
-			c.out[ch][i] = out[ch][pad + i];
-		}
-	}
-
-	/* crossfade into / out of the speed-1 copies on both sides, inside the stretched span */
-	const samplecnt_t xf = std::min<samplecnt_t> (RegionWarp::crossfade_length (rate), want / 4);
-	if (xf > 1) {
-		const samplepos_t xa = an[c.a].natural, offa = an[c.a].source - an[c.a].natural;
-		const samplepos_t xb = an[c.b].natural, offb = an[c.b].source - an[c.b].natural;
-		vector<float>     tmp (xf);
-		for (uint32_t ch = 0; ch < nch; ++ch) {
-			read_orig (orig[ch], len, &tmp[0], xa + offa, xf);
-			for (samplecnt_t i = 0; i < xf; ++i) {
-				const float g = (float)i / (float)xf;
-				c.out[ch][i] = tmp[i] * (1.f - g) + c.out[ch][i] * g;
-			}
-			read_orig (orig[ch], len, &tmp[0], xb - xf + offb, xf);
-			for (samplecnt_t i = 0; i < xf; ++i) {
-				const float g = (float)(i + 1) / (float)xf;
-				float&      s = c.out[ch][want - xf + i];
-				s             = s * (1.f - g) + tmp[i] * g;
-			}
-		}
-	}
-	return true;
-}
-
 string
 unique_warp_basename (Session& s, string const& dir, AudioSources const& orig)
 {
@@ -330,70 +189,38 @@ unique_warp_basename (Session& s, string const& dir, AudioSources const& orig)
 	return string ();
 }
 
+/* every unit of @p plan rendered on this thread (through the unit cache, so a live region
+ * baked or re-rendered reuses what playback already rendered) */
 bool
-render (Session& s, AudioSources const& orig, vector<WarpAnchor> const& an, SourceList& nsrcs, string& err)
+render_units (AudioSources const& orig, samplecnt_t len, WarpPlan const& plan, vector<WarpUnitData>& units, string& err)
 {
-	const uint32_t    nch  = orig.size ();
-	const samplecnt_t rate = (samplecnt_t)llrint (orig.front ()->sample_rate ());
-	samplecnt_t       len  = orig.front ()->length ().samples ();
-	for (uint32_t ch = 1; ch < nch; ++ch) {
-		len = std::min<samplecnt_t> (len, orig[ch]->length ().samples ());
-	}
-
-	/* pieces and clusters */
-	vector<Piece>   pieces;
-	vector<Cluster> clusters;
-	{
-		Piece p;
-		p.x0   = 0;
-		p.x1   = std::min<samplepos_t> (an.front ().natural, len);
-		p.copy = true;
-		p.off  = an.front ().source - an.front ().natural;
-		p.cluster = 0;
-		pieces.push_back (p);
-	}
-	for (size_t i = 0; i + 1 < an.size (); ++i) {
-		const bool unity = (an[i + 1].natural - an[i].natural) == (an[i + 1].source - an[i].source);
-		if (unity) {
-			Piece p;
-			p.x0 = an[i].natural;
-			p.x1 = an[i + 1].natural;
-			p.copy = true;
-			p.off = an[i].source - an[i].natural;
-			p.cluster = 0;
-			pieces.push_back (p);
-		} else if (!pieces.empty () && !pieces.back ().copy && clusters[pieces.back ().cluster].b == i) {
-			clusters.back ().b = i + 1;
-			pieces.back ().x1  = an[i + 1].natural;
-		} else {
-			Cluster c;
-			c.a = i;
-			c.b = i + 1;
-			clusters.push_back (c);
-			Piece p;
-			p.x0 = an[i].natural;
-			p.x1 = an[i + 1].natural;
-			p.copy = false;
-			p.off = 0;
-			p.cluster = clusters.size () - 1;
-			pieces.push_back (p);
-		}
-	}
-	{
-		Piece p;
-		p.x0   = std::max<samplepos_t> (an.back ().natural, 0);
-		p.x1   = len;
-		p.copy = true;
-		p.off  = an.back ().source - an.back ().natural;
-		p.cluster = 0;
-		pieces.push_back (p);
-	}
-
-	for (vector<Cluster>::iterator c = clusters.begin (); c != clusters.end (); ++c) {
-		if (!render_cluster (orig, len, rate, an, *c, err)) {
+	WarpReadFn rd = warp_source_reader (orig, len);
+	units.clear ();
+	for (size_t u = 0; u < plan.units.size (); ++u) {
+		WarpPlan const* pp = &plan;
+		WarpUnitData    d  = WarpCache::instance ().get_or_render (
+		    plan.units[u].key, [rd, pp, u] (std::function<bool ()> const& cancelled, string& e) { return warp_render_unit (rd, *pp, u, cancelled, e); }, false);
+		if (!d) {
+			err = "a stretched part could not be rendered";
 			return false;
 		}
+		units.push_back (d);
 	}
+	return true;
+}
+
+bool
+render (Session& s, AudioSources const& orig, WarpPlan const& plan, samplecnt_t out_len, SourceList& nsrcs, string& err)
+{
+	const uint32_t    nch  = orig.size ();
+	const samplecnt_t rate = plan.rate;
+	const samplecnt_t len  = plan.src_len;
+
+	vector<WarpUnitData> units;
+	if (!render_units (orig, len, plan, units, err)) {
+		return false;
+	}
+	WarpReadFn rd = warp_source_reader (orig, len);
 
 	/* files */
 	const string dir = Glib::build_filename (s.session_directory ().sound_path (), X_("warped"));
@@ -426,18 +253,14 @@ render (Session& s, AudioSources const& orig, vector<WarpAnchor> const& an, Sour
 	vector<float>     buf (bs);
 	for (uint32_t ch = 0; ch < nch; ++ch) {
 		std::shared_ptr<AudioSource> dst = std::dynamic_pointer_cast<AudioSource> (nsrcs[ch]);
-		for (vector<Piece>::const_iterator p = pieces.begin (); p != pieces.end (); ++p) {
+		for (vector<WarpPiece>::const_iterator p = plan.pieces.begin (); p != plan.pieces.end (); ++p) {
 			const samplepos_t x0 = std::max<samplepos_t> (p->x0, 0);
-			const samplepos_t x1 = std::min<samplepos_t> (p->x1, len);
+			const samplepos_t x1 = std::min<samplepos_t> (p->x1, out_len);
 			for (samplepos_t x = x0; x < x1; x += bs) {
 				const samplecnt_t k = std::min<samplecnt_t> (bs, x1 - x);
-				if (p->copy) {
-					read_orig (orig[ch], len, &buf[0], x + p->off, k);
-				} else {
-					Cluster const&    c   = clusters[p->cluster];
-					const samplepos_t rel = x - an[c.a].natural;
-					std::copy (c.out[ch].begin () + rel, c.out[ch].begin () + rel + k, buf.begin ());
-				}
+				WarpUnitAudio const* ua = p->kind != WarpPiece::Copy ? units[p->unit].get () : 0;
+				WarpUnitAudio const* ub = p->kind == WarpPiece::Xfade ? units[p->unit + 1].get () : 0;
+				warp_fill (plan, *p, rd, ch, &buf[0], x, k, ua, ub);
 				if (dst->write (&buf[0], k) != k) {
 					err = "write failed";
 					for (SourceList::iterator i = nsrcs.begin (); i != nsrcs.end (); ++i) {
@@ -464,7 +287,7 @@ render (Session& s, AudioSources const& orig, vector<WarpAnchor> const& an, Sour
 }
 
 std::shared_ptr<AudioRegion>
-replace_in_playlist (std::shared_ptr<AudioRegion> region, SourceList const& srcs, SourceList const& master, WarpMap const& map, string const& what, string& err)
+replace_in_playlist (std::shared_ptr<AudioRegion> region, SourceList const& srcs, SourceList const& master, WarpMap const& map, string const& what, string& err, WarpSpec const* live = 0)
 {
 	std::shared_ptr<Playlist> pl = region->playlist ();
 	if (!pl) {
@@ -494,6 +317,8 @@ replace_in_playlist (std::shared_ptr<AudioRegion> region, SourceList const& srcs
 	nr->set_master_sources (master);
 	nr->set_warp_map (map);
 	nr->set_whole_file (false);
+	nr->set_live_warp (live, false);
+	nr->clear_changes ();
 
 	s.begin_reversible_command (what);
 	pl->clear_changes ();
@@ -505,6 +330,44 @@ replace_in_playlist (std::shared_ptr<AudioRegion> region, SourceList const& srcs
 }
 
 } // namespace
+
+vector<string>
+RegionWarp::source_id_strings (vector<std::shared_ptr<AudioSource> > const& orig)
+{
+	vector<string> ids;
+	for (size_t c = 0; c < orig.size (); ++c) {
+		ids.push_back (orig[c]->id ().to_s ());
+	}
+	return ids;
+}
+
+samplecnt_t
+RegionWarp::unit_max (samplecnt_t rate)
+{
+	return 30 * rate;
+}
+
+std::function<double (samplepos_t)>
+RegionWarp::energy_fn (vector<std::shared_ptr<AudioSource> > const& orig, samplecnt_t len)
+{
+	WarpReadFn rd = warp_source_reader (orig, len);
+	const uint32_t nch = orig.size ();
+	return [rd, nch] (samplepos_t at) -> double {
+		const samplecnt_t n = 2048;
+		vector<float>     b (n);
+		double            sum = 0;
+		for (uint32_t c = 0; c < nch; ++c) {
+			if (!rd (c, &b[0], at - n / 2, n)) {
+				return -1;
+			}
+			for (samplecnt_t i = 0; i < n; ++i) {
+				sum += (double)b[i] * b[i];
+			}
+		}
+		return std::sqrt (sum / (double)(n * std::max<uint32_t> (nch, 1)));
+	};
+}
+
 
 samplecnt_t
 RegionWarp::crossfade_length (samplecnt_t rate)
@@ -583,15 +446,17 @@ RegionWarp::apply (std::shared_ptr<AudioRegion> region, vector<WarpAnchor> const
 		return std::shared_ptr<AudioRegion> ();
 	}
 
-	SourceList nsrcs;
-	if (!render (s, orig, anchors, nsrcs, err)) {
-		return std::shared_ptr<AudioRegion> ();
-	}
-
 	vector<PBD::ID> ids;
 	for (size_t c = 0; c < orig.size (); ++c) {
 		ids.push_back (orig[c]->id ());
 	}
+
+	std::shared_ptr<WarpPlan> plan = WarpPlan::build (anchors, source_id_strings (orig), len, rate, orig.size (), WarpSmooth, unit_max (rate), energy_fn (orig, len));
+	SourceList                nsrcs;
+	if (!render (s, orig, *plan, len, nsrcs, err)) {
+		return std::shared_ptr<AudioRegion> ();
+	}
+
 	WarpMap m;
 	m.set (anchors, ids);
 	return replace_in_playlist (region, nsrcs, osl, m, _("warp region"), err);
@@ -601,4 +466,418 @@ std::shared_ptr<AudioRegion>
 RegionWarp::clear (std::shared_ptr<AudioRegion> region, string& err)
 {
 	return apply (region, vector<WarpAnchor> (), err);
+}
+
+/* ---- live warp (phase B) ------------------------------------------------------ */
+
+string
+ARDOUR::warp_mode_name (WarpMode m)
+{
+	switch (m) {
+		case WarpMixed:
+			return "mixed";
+		case WarpCrisp:
+			return "crisp";
+		default:
+			return "smooth";
+	}
+}
+
+bool
+ARDOUR::warp_mode_from_name (string const& n, WarpMode& m)
+{
+	string l = n;
+	std::transform (l.begin (), l.end (), l.begin (), ::tolower);
+	if (l == "smooth") {
+		m = WarpSmooth;
+	} else if (l == "mixed") {
+		m = WarpMixed;
+	} else if (l == "crisp") {
+		m = WarpCrisp;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+namespace {
+
+string
+fmt_double (double v)
+{
+	std::ostringstream o;
+	o.imbue (std::locale::classic ());
+	o.precision (17);
+	o << v;
+	return o.str ();
+}
+
+bool
+parse_double (string const& t, double& v)
+{
+	std::istringstream i (t);
+	i.imbue (std::locale::classic ());
+	i >> v;
+	return !i.fail ();
+}
+
+bool
+parse_i64 (string const& t, int64_t& v)
+{
+	std::istringstream i (t);
+	i.imbue (std::locale::classic ());
+	i >> v;
+	return !i.fail ();
+}
+
+vector<string>
+split (string const& s, char sep)
+{
+	vector<string> out;
+	string         cur;
+	for (size_t i = 0; i < s.size (); ++i) {
+		if (s[i] == sep) {
+			out.push_back (cur);
+			cur.clear ();
+		} else {
+			cur += s[i];
+		}
+	}
+	out.push_back (cur);
+	return out;
+}
+
+std::atomic<bool> s_default_live (true);
+
+} // namespace
+
+double
+WarpSpec::clip_source (double b, double rate) const
+{
+	const double spb = rate * 60.0 / bpm;
+	if (beats.empty ()) {
+		return sref + b * spb;
+	}
+	if (beats.size () == 1 || b <= beats.front ().beat) {
+		return beats.front ().source + (b - beats.front ().beat) * spb;
+	}
+	if (b >= beats.back ().beat) {
+		return beats.back ().source + (b - beats.back ().beat) * spb;
+	}
+	vector<WarpBeatAnchor>::const_iterator i = std::upper_bound (beats.begin (), beats.end (), b, [] (double v, WarpBeatAnchor const& a) { return v < a.beat; });
+	WarpBeatAnchor const& y = *i;
+	WarpBeatAnchor const& x = *(i - 1);
+	return x.source + (b - x.beat) * (y.source - x.source) / (y.beat - x.beat);
+}
+
+double
+WarpSpec::clip_beat (double s, double rate) const
+{
+	const double spb = rate * 60.0 / bpm;
+	if (beats.empty ()) {
+		return (s - sref) / spb;
+	}
+	if (beats.size () == 1 || s <= beats.front ().source) {
+		return beats.front ().beat + (s - beats.front ().source) / spb;
+	}
+	if (s >= beats.back ().source) {
+		return beats.back ().beat + (s - beats.back ().source) / spb;
+	}
+	vector<WarpBeatAnchor>::const_iterator i = std::upper_bound (beats.begin (), beats.end (), s, [] (double v, WarpBeatAnchor const& a) { return v < a.source; });
+	WarpBeatAnchor const& y = *i;
+	WarpBeatAnchor const& x = *(i - 1);
+	return x.beat + (s - x.source) * (y.beat - x.beat) / (y.source - x.source);
+}
+
+string
+WarpSpec::to_string () const
+{
+	if (anchors.empty () && !follow) {
+		return string ();
+	}
+	std::ostringstream o;
+	o.imbue (std::locale::classic ());
+	o << "v=2;mode=" << warp_mode_name (mode) << ";follow=" << (follow ? 1 : 0);
+	if (follow) {
+		o << ";bpm=" << fmt_double (bpm) << ";qref=" << fmt_double (qref) << ";sref=" << fmt_double (sref);
+		if (!beats.empty ()) {
+			o << ";b=";
+			for (size_t i = 0; i < beats.size (); ++i) {
+				o << (i ? "," : "") << fmt_double (beats[i].beat) << ":" << fmt_double (beats[i].source);
+			}
+		}
+	}
+	if (!anchors.empty ()) {
+		o << ";a=";
+		for (size_t i = 0; i < anchors.size (); ++i) {
+			o << (i ? "," : "") << anchors[i].natural << ":" << anchors[i].source;
+		}
+	}
+	return o.str ();
+}
+
+bool
+WarpSpec::parse (string const& str, WarpSpec& out)
+{
+	out = WarpSpec ();
+	if (str.empty ()) {
+		return false;
+	}
+	vector<string> f = split (str, ';');
+	for (size_t i = 0; i < f.size (); ++i) {
+		const string::size_type e = f[i].find ('=');
+		if (e == string::npos) {
+			continue;
+		}
+		const string k = f[i].substr (0, e);
+		const string v = f[i].substr (e + 1);
+		if (k == "mode") {
+			if (!warp_mode_from_name (v, out.mode)) {
+				return false;
+			}
+		} else if (k == "follow") {
+			out.follow = v == "1";
+		} else if (k == "bpm") {
+			if (!parse_double (v, out.bpm)) {
+				return false;
+			}
+		} else if (k == "qref") {
+			if (!parse_double (v, out.qref)) {
+				return false;
+			}
+		} else if (k == "sref") {
+			if (!parse_double (v, out.sref)) {
+				return false;
+			}
+		} else if (k == "a" || k == "b") {
+			vector<string> pts = split (v, ',');
+			for (size_t j = 0; j < pts.size (); ++j) {
+				vector<string> xy = split (pts[j], ':');
+				if (xy.size () != 2) {
+					return false;
+				}
+				if (k == "a") {
+					int64_t n, s;
+					if (!parse_i64 (xy[0], n) || !parse_i64 (xy[1], s)) {
+						return false;
+					}
+					out.anchors.push_back (WarpAnchor (n, s));
+				} else {
+					double b, s;
+					if (!parse_double (xy[0], b) || !parse_double (xy[1], s)) {
+						return false;
+					}
+					out.beats.push_back (WarpBeatAnchor (b, s));
+				}
+			}
+		}
+	}
+	if (!(out.bpm > 0)) {
+		return false;
+	}
+	return !out.anchors.empty () || out.follow;
+}
+
+bool
+WarpSpec::operator== (WarpSpec const& o) const
+{
+	return mode == o.mode && anchors == o.anchors && follow == o.follow && bpm == o.bpm && qref == o.qref && sref == o.sref && beats == o.beats;
+}
+
+bool
+RegionWarp::default_live ()
+{
+	return s_default_live.load ();
+}
+
+void
+RegionWarp::set_default_live (bool yn)
+{
+	s_default_live.store (yn);
+}
+
+std::shared_ptr<AudioRegion>
+RegionWarp::set_live (std::shared_ptr<AudioRegion> region, WarpSpec const& spec, string const& what, string& err)
+{
+	if (!region) {
+		err = "no region";
+		return region;
+	}
+	vector<std::shared_ptr<AudioSource> > orig;
+	if (!original_sources (region, orig, err)) {
+		return std::shared_ptr<AudioRegion> ();
+	}
+	Session&          s    = region->session ();
+	const samplecnt_t rate = (samplecnt_t)llrint (orig.front ()->sample_rate ());
+	if (rate != s.sample_rate ()) {
+		err = string_compose ("the original audio is at %1 Hz and the session at %2 Hz: warp needs them equal", rate, s.sample_rate ());
+		return std::shared_ptr<AudioRegion> ();
+	}
+	samplecnt_t len = orig.front ()->length ().samples ();
+	for (size_t c = 1; c < orig.size (); ++c) {
+		len = std::min<samplecnt_t> (len, orig[c]->length ().samples ());
+	}
+
+	const bool empty = spec.anchors.empty () && !spec.follow;
+	if (!empty) {
+		if (!spec.anchors.empty ()) {
+			err = WarpMap::validate (spec.anchors, len);
+			if (!err.empty ()) {
+				return std::shared_ptr<AudioRegion> ();
+			}
+		}
+		if (spec.follow) {
+			if (!(spec.bpm >= 20 && spec.bpm <= 999)) {
+				err = string_compose ("clip tempo %1 BPM is outside 20 .. 999", spec.bpm);
+				return std::shared_ptr<AudioRegion> ();
+			}
+			for (size_t i = 1; i < spec.beats.size (); ++i) {
+				if (!(spec.beats[i].beat > spec.beats[i - 1].beat) || !(spec.beats[i].source > spec.beats[i - 1].source)) {
+					err = "clip beat anchors must increase";
+					return std::shared_ptr<AudioRegion> ();
+				}
+			}
+		}
+	}
+
+	if (region->has_warp_map ()) {
+		/* plays a phase A render: replace it by a region on the original files */
+		if (empty) {
+			err = "the region has a rendered warp: clear it with region_clear_warp";
+			return std::shared_ptr<AudioRegion> ();
+		}
+		if (!region->playlist ()) {
+			err = "the region is not on a track (no playlist)";
+			return std::shared_ptr<AudioRegion> ();
+		}
+		SourceList osl (orig.begin (), orig.end ());
+		return replace_in_playlist (region, osl, osl, WarpMap (), what, err, &spec);
+	}
+	if (empty && !region->has_live_warp ()) {
+		err = "the region has no warp";
+		return std::shared_ptr<AudioRegion> ();
+	}
+	s.begin_reversible_command (what);
+	region->clear_changes ();
+	region->set_live_warp (empty ? 0 : &spec, true);
+	s.add_command (new StatefulDiffCommand (region));
+	s.commit_reversible_command ();
+	return region;
+}
+
+bool
+RegionWarp::follow_spec (std::shared_ptr<AudioRegion> region, bool on, double clip_bpm, WarpSpec& out, string& err)
+{
+	std::shared_ptr<WarpSpec const> cur = region->live_warp ();
+	out                                  = cur ? *cur : WarpSpec ();
+	Temporal::TempoMap::SharedPtr tm     = Temporal::TempoMap::fetch ();
+	const samplecnt_t             rate   = region->session ().sample_rate ();
+	const samplepos_t             P      = region->position_sample ();
+	const samplepos_t             S      = region->start_sample ();
+	const samplecnt_t             L      = region->length_samples ();
+
+	if (!on) {
+		if (!out.follow) {
+			err = "the region does not follow the tempo";
+			return false;
+		}
+		/* keep what plays now as a fixed warp */
+		bool                     oor = false;
+		vector<WarpAnchor>       an  = region->effective_warp_anchors (oor);
+		vector<WarpAnchor>       keep;
+		samplecnt_t              len = region->source_length (0).samples ();
+		for (uint32_t c = 1; c < region->n_channels (); ++c) {
+			len = std::min<samplecnt_t> (len, region->source_length (c).samples ());
+		}
+		for (size_t i = 0; i < an.size (); ++i) {
+			if (an[i].source >= 0 && an[i].source <= len && an[i].natural >= 0) {
+				keep.push_back (an[i]);
+			}
+		}
+		bool identity = true;
+		for (size_t i = 0; i < keep.size (); ++i) {
+			identity = identity && keep[i].natural == keep[i].source;
+		}
+		out.follow = false;
+		out.beats.clear ();
+		out.anchors = identity ? vector<WarpAnchor> () : keep;
+		if (!out.anchors.empty () && !WarpMap::validate (out.anchors, len).empty ()) {
+			out.anchors.clear ();
+		}
+		return true;
+	}
+
+	if (out.follow && clip_bpm <= 0) {
+		err = "the region already follows the tempo";
+		return false;
+	}
+	const double q0 = warp_quarters_at (*tm, (double)P, rate);
+	out.qref        = std::floor (q0 + 1e-9);
+	const double t0 = warp_sample_at (*tm, out.qref, rate);
+	out.beats.clear ();
+	const bool constant = warp_tempo_constant (*tm, std::max<samplepos_t> (0, (samplepos_t)std::floor (t0)), P + L + rate, rate);
+	if (clip_bpm > 0) {
+		out.bpm = clip_bpm;
+	} else {
+		out.bpm = tm->tempo_at (timepos_t (P)).quarter_notes_per_minute ();
+	}
+	/* the original frame that plays now at timeline sample t */
+	WarpPlan wp;
+	wp.anchors = out.anchors;
+	auto src_at = [&] (double t) { return wp.map ((double)S + (t - (double)P)); };
+	if (clip_bpm > 0) {
+		/* the clip's own tempo: beat 0 stays where it plays now, then clip_bpm */
+		out.sref = src_at (t0);
+	} else if (constant && out.anchors.empty ()) {
+		out.sref = src_at (t0);
+	} else {
+		const double q1 = warp_quarters_at (*tm, (double)(P + L), rate);
+		for (double q = out.qref - 1; q <= std::ceil (q1) + 1; q += 1) {
+			if (q < 0) {
+				continue;
+			}
+			out.beats.push_back (WarpBeatAnchor (q - out.qref, src_at (warp_sample_at (*tm, q, rate))));
+		}
+		out.sref = out.beats.empty () ? src_at (t0) : out.beats.front ().source;
+	}
+	out.follow = true;
+	out.anchors.clear ();
+	return true;
+}
+
+std::shared_ptr<AudioRegion>
+RegionWarp::bake (std::shared_ptr<AudioRegion> region, string& err)
+{
+	if (!region || !region->has_live_warp ()) {
+		err = "the region has no live warp";
+		return std::shared_ptr<AudioRegion> ();
+	}
+	if (!region->playlist ()) {
+		err = "the region is not on a track (no playlist)";
+		return std::shared_ptr<AudioRegion> ();
+	}
+	vector<std::shared_ptr<AudioSource> > orig;
+	if (!original_sources (region, orig, err)) {
+		return std::shared_ptr<AudioRegion> ();
+	}
+	std::shared_ptr<WarpPlan const> plan = region->warp_plan ();
+	if (!plan) {
+		err = "no warp plan";
+		return std::shared_ptr<AudioRegion> ();
+	}
+	const samplecnt_t out_len = std::max<samplecnt_t> (plan->src_len, region->start_sample () + region->length_samples ());
+	SourceList        nsrcs;
+	if (!render (region->session (), orig, *plan, out_len, nsrcs, err)) {
+		return std::shared_ptr<AudioRegion> ();
+	}
+	bool               oor = false;
+	vector<WarpAnchor> an  = region->effective_warp_anchors (oor);
+	vector<PBD::ID>    ids;
+	for (size_t c = 0; c < orig.size (); ++c) {
+		ids.push_back (orig[c]->id ());
+	}
+	WarpMap m;
+	m.set (an, ids);
+	SourceList osl (orig.begin (), orig.end ());
+	return replace_in_playlist (region, nsrcs, osl, m, _("bake region warp"), err, 0);
 }

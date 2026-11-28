@@ -148,6 +148,7 @@
 #include "ardour/session_playlists.h" /* Hypnomix: ab_list */
 #include "ardour/triggerbox.h"        /* Hypnomix: cue tools */
 #include "ardour/region_warp.h"
+#include "ardour/warp_render.h"
 #include "ardour/route.h"
 #include "ardour/route_group.h"
 #include "ardour/audio_port.h"
@@ -347,7 +348,8 @@ canonical_tool_name (std::string tool_name)
 		"rack",        /* Hypnomix: rack_create, rack_list, rack_set, rack_delete */
 		"midi_virtual", /* Hypnomix: midi_virtual_note, midi_virtual_panic, midi_virtual_route */
 		"midi_map",   /* Hypnomix: midi_map_learn_start, midi_map_list, ... */
-		"midi_cc"     /* Hypnomix: midi_cc_list, midi_cc_write, midi_cc_clear */
+		"midi_cc",    /* Hypnomix: midi_cc_list, midi_cc_write, midi_cc_clear */
+		"warp"        /* Hypnomix: warp_status, warp_set_options */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -1280,6 +1282,8 @@ parse_bbt_target_sample (int bar, double beat, samplepos_t& target_sample, std::
 	}
 
 	Temporal::BBT_Argument bbt ((int32_t)bar, whole_beats, ticks);
+	/* Hypnomix: this thread's tempo map copy may predate a tempo_set_points */
+	Temporal::TempoMap::fetch ();
 	target_sample = Temporal::TempoMap::use ()->sample_at (bbt);
 	return true;
 }
@@ -3498,6 +3502,10 @@ playlist_regions_json (const std::shared_ptr<ARDOUR::Playlist>& playlist, bool i
 		   << ",\"positionLocked\":" << (region->position_locked () ? "true" : "false");
 		if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
 			ss << hx_region_source_json (ar);
+			std::shared_ptr<ARDOUR::WarpSpec const> sp = ar->live_warp ();
+			ss << ",\"warped\":" << ((sp || ar->has_warp_map ()) ? "true" : "false")
+			   << ",\"warpEngine\":" << (sp ? "\"live\"" : (ar->has_warp_map () ? "\"render\"" : "null"))
+			   << ",\"followTempo\":" << (sp && sp->follow ? "true" : "false");
 		}
 		ss << "}";
 	}
@@ -5596,26 +5604,79 @@ hx_source_json (const std::shared_ptr<ARDOUR::Source>& src)
 	return ss.str ();
 }
 
+static bool hx2_unknown_args (const pt::ptree& root, std::initializer_list<const char*> allowed, std::string& bad);
+
+static std::string
+hx_anchor_list_json (std::vector<ARDOUR::WarpAnchor> const& an, samplepos_t pos, samplepos_t start, double sr)
+{
+	std::ostringstream ss;
+	ss << std::setprecision (12) << "[";
+	for (size_t i = 0; i < an.size (); ++i) {
+		const samplepos_t tl = pos + (an[i].natural - start);
+		ss << (i ? "," : "") << "{\"source_time\":" << an[i].source / sr << ",\"timeline_time\":" << tl / sr
+		   << ",\"source_sample\":" << an[i].source << ",\"timeline_sample\":" << tl << "}";
+	}
+	ss << "]";
+	return ss.str ();
+}
+
 static std::string
 hx_warp_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
 {
 	const double      sr    = ar->session ().sample_rate ();
 	const samplepos_t pos   = ar->position_sample ();
 	const samplepos_t start = ar->start_sample ();
+	std::shared_ptr<ARDOUR::WarpSpec const> live = ar->live_warp ();
+	const char*       engine = live ? "live" : (ar->has_warp_map () ? "render" : 0);
 	std::ostringstream ss;
 	ss << std::setprecision (12);
 	ss << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
-	   << ",\"warped\":" << (ar->has_warp_map () ? "true" : "false")
+	   << ",\"warped\":" << (engine ? "true" : "false")
+	   << ",\"engine\":" << (engine ? std::string ("\"") + engine + "\"" : std::string ("null"))
+	   << ",\"mode\":" << (live ? std::string ("\"") + ARDOUR::warp_mode_name (live->mode) + "\"" : std::string (ar->has_warp_map () ? "\"smooth\"" : "null"))
+	   << ",\"followTempo\":" << (live && live->follow ? "true" : "false")
 	   << ",\"sampleRate\":" << (long long)sr
-	   << ",\"positionSamples\":" << pos << ",\"startSamples\":" << start << ",\"lengthSamples\":" << ar->length_samples ()
-	   << ",\"anchors\":[";
-	std::vector<ARDOUR::WarpAnchor> const& an = ar->warp_map ().anchors ();
-	for (size_t i = 0; i < an.size (); ++i) {
-		const samplepos_t tl = pos + (an[i].natural - start);
-		ss << (i ? "," : "") << "{\"source_time\":" << an[i].source / sr << ",\"timeline_time\":" << tl / sr
-		   << ",\"source_sample\":" << an[i].source << ",\"timeline_sample\":" << tl << "}";
+	   << ",\"positionSamples\":" << pos << ",\"startSamples\":" << start << ",\"lengthSamples\":" << ar->length_samples ();
+	if (live && live->follow) {
+		double q0, q1;
+		ar->follow_edges (q0, q1);
+		ss << ",\"clipBpm\":" << live->bpm << ",\"clipBeatZeroQuarter\":" << live->qref << ",\"clipBeatAnchors\":" << live->beats.size ()
+		   << ",\"startQuarter\":" << q0 << ",\"endQuarter\":" << q1;
+	} else {
+		ss << ",\"clipBpm\":null";
 	}
-	ss << "],\"playingSources\":[";
+	bool                            oor = false;
+	std::vector<ARDOUR::WarpAnchor> eff = ar->effective_warp_anchors (oor);
+	if (live && live->follow) {
+		ss << ",\"anchors\":[],\"effectiveAnchors\":" << hx_anchor_list_json (eff, pos, start, sr);
+	} else {
+		ss << ",\"anchors\":" << hx_anchor_list_json (eff, pos, start, sr);
+	}
+	if (live) {
+		std::shared_ptr<ARDOUR::WarpPlan const> plan = ar->warp_plan ();
+		std::shared_ptr<ARDOUR::WarpReader>     wr   = ar->warp_reader ();
+		double                                  lo = 1, hi = 1;
+		if (plan) {
+			plan->speed_range (lo, hi);
+		}
+		ss << ",\"units\":{\"count\":" << (plan ? plan->units.size () : 0) << ",\"cached\":" << (plan && wr ? wr->cached_units (plan) : 0)
+		   << ",\"stretchedSeconds\":" << (plan ? plan->stretched_samples () / sr : 0.0) << ",\"joinSamples\":[";
+		if (plan) {
+			/* where one stretched unit hands over to the next (timeline samples): a short crossfade */
+			bool jf = true;
+			for (size_t u = 0; u < plan->units.size (); ++u) {
+				if (!plan->units[u].copy_head) {
+					ss << (jf ? "" : ",") << (ar->position_sample () + plan->units[u].x0 - ar->start_sample ());
+					jf = false;
+				}
+			}
+		}
+		ss << "]}"
+		   << ",\"speedRange\":[" << lo << "," << hi << "]"
+		   << ",\"outOfRange\":" << ((oor || (plan && plan->out_of_range)) ? "true" : "false")
+		   << ",\"envelopeNotRemapped\":true";
+	}
+	ss << ",\"playingSources\":[";
 	for (uint32_t c = 0; c < ar->n_channels (); ++c) {
 		ss << (c ? "," : "") << hx_source_json (ar->source (c));
 	}
@@ -5632,6 +5693,30 @@ hx_warp_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
 }
 
 static std::string
+hx_warp_summary (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	std::shared_ptr<ARDOUR::WarpSpec const> live = ar->live_warp ();
+	if (live && live->follow) {
+		return string_compose ("Region follows the tempo map (live, %1, clip tempo %2 BPM)", ARDOUR::warp_mode_name (live->mode), live->bpm);
+	}
+	if (live) {
+		return string_compose ("%1 warp anchor(s), live, %2", live->anchors.size (), ARDOUR::warp_mode_name (live->mode));
+	}
+	if (ar->has_warp_map ()) {
+		return string_compose ("%1 warp anchor(s), rendered", ar->warp_map ().anchors ().size ());
+	}
+	return "Region is not warped";
+}
+
+static std::string
+hx_warp_reply (const std::string& id, const std::string& old_id, const std::shared_ptr<ARDOUR::AudioRegion>& nr, const std::string& text)
+{
+	std::string js = hx_warp_json (nr);
+	js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\",\"undoable\":true," + js.substr (1);
+	return hx_result (id, text, js);
+}
+
+static std::string
 hx_region_get_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
 	std::string err;
@@ -5645,7 +5730,7 @@ hx_region_get_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		if (!ar) {
 			return jsonrpc_error (id, -32602, err);
 		}
-		return hx_result (id, ar->has_warp_map () ? string_compose ("%1 warp anchor(s)", ar->warp_map ().anchors ().size ()) : std::string ("Region is not warped"), hx_warp_json (ar));
+		return hx_result (id, hx_warp_summary (ar), hx_warp_json (ar));
 	});
 }
 
@@ -5655,12 +5740,55 @@ struct HxAnchorArg {
 	double timeline;
 };
 
+static bool
+hx_warp_engine_arg (const pt::ptree& root, bool& live, std::string& err)
+{
+	std::optional<std::string> e = hx_arg_string (root, { "engine" });
+	live                         = ARDOUR::RegionWarp::default_live ();
+	if (!e) {
+		return true;
+	}
+	if (*e == "live") {
+		live = true;
+	} else if (*e == "render") {
+		live = false;
+	} else {
+		err = "engine is \"live\" (stretch while playing, in place) or \"render\" (render files, new region)";
+		return false;
+	}
+	return true;
+}
+
+static bool
+hx_warp_mode_arg (const pt::ptree& root, std::optional<ARDOUR::WarpMode>& mode, std::string& err)
+{
+	std::optional<std::string> m = hx_arg_string (root, { "mode" });
+	if (!m) {
+		return true;
+	}
+	ARDOUR::WarpMode wm;
+	if (!ARDOUR::warp_mode_from_name (*m, wm)) {
+		err = "mode is smooth (vocals, pads, mixes), mixed (guitars, keys, bass) or crisp (drums)";
+		return false;
+	}
+	mode = wm;
+	return true;
+}
+
 static std::string
 hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
 	std::string err;
 	if (!hx_audio_region (root, err)) {
 		return jsonrpc_error (id, -32602, err);
+	}
+	bool                            live = true;
+	std::optional<ARDOUR::WarpMode> mode;
+	if (!hx_warp_engine_arg (root, live, err) || !hx_warp_mode_arg (root, mode, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (!live && mode && *mode != ARDOUR::WarpSmooth) {
+		return jsonrpc_error (id, -32602, "engine \"render\" renders in smooth mode only");
 	}
 	const pt::ptree* pn = hx_arg_node (root, { "anchors", "markers" });
 	if (!pn || (pn->empty () && !pn->data ().empty ())) { /* missing, or a scalar instead of an array (would clear the map) */
@@ -5695,7 +5823,7 @@ hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 
 	ARDOUR::Session* sess = &session;
 	pt::ptree        args = root;
-	return hx_run_on_ui (loop, id, 300000, [sess, args, id, in] () -> std::string {
+	return hx_run_on_ui (loop, id, 300000, [sess, args, id, in, live, mode] () -> std::string {
 		std::string err;
 		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
 		if (!ar) {
@@ -5711,17 +5839,47 @@ hx_region_set_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 			an.push_back (ARDOUR::WarpAnchor (start + ((samplepos_t)llround (tl) - pos), (samplepos_t)llround (src)));
 		}
 		std::sort (an.begin (), an.end (), [] (ARDOUR::WarpAnchor const& x, ARDOUR::WarpAnchor const& y) { return x.natural < y.natural; });
-		if (an.empty () && !ar->has_warp_map ()) {
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::WarpSpec const> cur = ar->live_warp ();
+
+		if (!live) {
+			if (an.empty () && !ar->has_warp_map () && !cur) {
+				return hx_result (id, "Region is not warped", hx_warp_json (ar));
+			}
+			if (cur) {
+				if (an.empty ()) {
+					return jsonrpc_error (id, -32602, "The region has a live warp: remove it with region_clear_warp, or render it with region_bake_warp");
+				}
+				/* the render replaces the live warp (the new region plays files, no live warp) */
+			}
+			std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::apply (ar, an, err);
+			if (!nr) {
+				return jsonrpc_error (id, -32602, std::string ("Warp not applied: ") + err);
+			}
+			return hx_warp_reply (id, old_id, nr, an.empty () ? "Warp map removed: the region plays its original audio" : string_compose ("Region warped with %1 anchor(s), rendered (new region id %2)", an.size (), nr->id ().to_s ()));
+		}
+
+		if (cur && cur->follow) {
+			return jsonrpc_error (id, -32602, "The region follows the tempo map: switch that off first (region_set_follow_tempo on=false), then set anchors");
+		}
+		ARDOUR::WarpSpec spec;
+		spec.mode    = mode ? *mode : (cur ? cur->mode : ARDOUR::WarpSmooth);
+		spec.anchors = an;
+		if (an.empty () && !cur) {
+			if (ar->has_warp_map ()) {
+				std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::clear (ar, err);
+				if (!nr) {
+					return jsonrpc_error (id, -32602, std::string ("Warp not cleared: ") + err);
+				}
+				return hx_warp_reply (id, old_id, nr, "Warp map removed: the region plays its original audio");
+			}
 			return hx_result (id, "Region is not warped", hx_warp_json (ar));
 		}
-		const std::string old_id = ar->id ().to_s ();
-		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::apply (ar, an, err);
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::set_live (ar, spec, an.empty () ? "clear region warp" : "warp region", err);
 		if (!nr) {
 			return jsonrpc_error (id, -32602, std::string ("Warp not applied: ") + err);
 		}
-		std::string js = hx_warp_json (nr);
-		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
-		return hx_result (id, an.empty () ? "Warp map removed: the region plays its original audio" : string_compose ("Region warped with %1 anchor(s) (new region id %2)", an.size (), nr->id ().to_s ()), js);
+		return hx_warp_reply (id, old_id, nr, an.empty () ? "Live warp removed: the region plays its original audio" : string_compose ("Region warped live with %1 anchor(s)%2", an.size (), nr == ar ? " (same region)" : string_compose (" (new region id %1)", nr->id ().to_s ())));
 	});
 }
 
@@ -5739,18 +5897,270 @@ hx_region_clear_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::
 		if (!ar) {
 			return jsonrpc_error (id, -32602, err);
 		}
+		const std::string old_id = ar->id ().to_s ();
+		if (ar->has_live_warp ()) {
+			std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::set_live (ar, ARDOUR::WarpSpec (), "clear region warp", err);
+			if (!nr) {
+				return jsonrpc_error (id, -32602, std::string ("Warp not cleared: ") + err);
+			}
+			return hx_warp_reply (id, old_id, nr, "Live warp removed: the region plays its original audio");
+		}
 		if (!ar->has_warp_map ()) {
 			return hx_result (id, "Region is not warped", hx_warp_json (ar));
 		}
-		const std::string old_id = ar->id ().to_s ();
 		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::clear (ar, err);
 		if (!nr) {
 			return jsonrpc_error (id, -32602, std::string ("Warp not cleared: ") + err);
 		}
-		std::string js = hx_warp_json (nr);
-		js             = std::string ("{\"previousRegionId\":\"") + json_escape (old_id) + "\"," + js.substr (1);
-		return hx_result (id, "Warp map removed: the region plays its original audio", js);
+		return hx_warp_reply (id, old_id, nr, "Warp map removed: the region plays its original audio");
 	});
+}
+
+static std::string
+hx_region_set_follow_tempo (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err, bad;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "on", "clip_bpm", "clipBpm", "mode" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const bool            on = hx_arg_bool (root, { "on" }, true);
+	std::optional<double> bpm;
+	if (!hx_arg_number (root, { "clip_bpm", "clipBpm" }, bpm) || (bpm && !(*bpm >= 20 && *bpm <= 999))) {
+		return jsonrpc_error (id, -32602, "clip_bpm is the clip's own tempo, 20 .. 999 BPM (leave it out to keep what plays now)");
+	}
+	if (bpm && !on) {
+		return jsonrpc_error (id, -32602, "clip_bpm only goes with on=true");
+	}
+	std::optional<ARDOUR::WarpMode> mode;
+	if (!hx_warp_mode_arg (root, mode, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 300000, [args, id, on, bpm, mode] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const std::string old_id = ar->id ().to_s ();
+		ARDOUR::WarpSpec  spec;
+		std::shared_ptr<ARDOUR::WarpSpec const> cur = ar->live_warp ();
+		if (!cur && ar->has_warp_map ()) {
+			/* a rendered warp: follow from what it plays now */
+			ARDOUR::WarpSpec base;
+			base.anchors = ar->warp_map ().anchors ();
+			if (!on) {
+				return jsonrpc_error (id, -32602, "the region does not follow the tempo");
+			}
+			std::shared_ptr<ARDOUR::AudioRegion> lr = ARDOUR::RegionWarp::set_live (ar, base, "warp region", err);
+			if (!lr) {
+				return jsonrpc_error (id, -32602, std::string ("Follow not set: ") + err);
+			}
+			ar = lr;
+		}
+		if (!ARDOUR::RegionWarp::follow_spec (ar, on, bpm ? *bpm : 0, spec, err)) {
+			return jsonrpc_error (id, -32602, std::string ("Follow not set: ") + err);
+		}
+		if (mode) {
+			spec.mode = *mode;
+		}
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::set_live (ar, spec, on ? "follow tempo" : "stop following tempo", err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Follow not set: ") + err);
+		}
+		return hx_warp_reply (id, old_id, nr, on ? string_compose ("Region follows the tempo map (clip tempo %1 BPM)", spec.bpm) : std::string ("Region no longer follows the tempo map (it keeps playing as it does now)"));
+	});
+}
+
+static std::string
+hx_region_set_warp_mode (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err, bad;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "mode" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<ARDOUR::WarpMode> mode;
+	if (!hx_warp_mode_arg (root, mode, err) || !mode) {
+		return jsonrpc_error (id, -32602, err.empty () ? std::string ("Missing mode (smooth, mixed or crisp)") : err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 60000, [args, id, mode] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::WarpSpec const> cur = ar->live_warp ();
+		if (!cur) {
+			return jsonrpc_error (id, -32602, ar->has_warp_map () ? "The region has a rendered warp (smooth): set it live first (region_set_warp engine=live)" : "The region is not warped");
+		}
+		if (cur->mode == *mode) {
+			return hx_result (id, string_compose ("Warp mode is already %1", ARDOUR::warp_mode_name (*mode)), hx_warp_json (ar));
+		}
+		ARDOUR::WarpSpec spec = *cur;
+		spec.mode             = *mode;
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::set_live (ar, spec, "warp mode", err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Mode not set: ") + err);
+		}
+		return hx_warp_reply (id, ar->id ().to_s (), nr, string_compose ("Warp mode %1", ARDOUR::warp_mode_name (*mode)));
+	});
+}
+
+static std::string
+hx_region_bake_warp (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err, bad;
+	if (hx2_unknown_args (root, { "region_id", "regionId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	if (!hx_audio_region (root, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	pt::ptree args = root;
+	return hx_run_on_ui (loop, id, 600000, [args, id] () -> std::string {
+		std::string err;
+		std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (args, err);
+		if (!ar) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		const std::string old_id = ar->id ().to_s ();
+		std::shared_ptr<ARDOUR::AudioRegion> nr = ARDOUR::RegionWarp::bake (ar, err);
+		if (!nr) {
+			return jsonrpc_error (id, -32602, std::string ("Warp not baked: ") + err);
+		}
+		return hx_warp_reply (id, old_id, nr, string_compose ("Live warp rendered to files (new region id %1)", nr->id ().to_s ()));
+	});
+}
+
+static std::string
+hx_warp_status_json (ARDOUR::Session& s)
+{
+	ARDOUR::WarpCache::Stats st = ARDOUR::WarpCache::instance ().stats ();
+	size_t                   live = 0, follow = 0;
+	for (auto const& r : ARDOUR::RegionFactory::all_regions ()) {
+		std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r.second);
+		if (!ar || !ar->playlist ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::WarpSpec const> sp = ar->live_warp ();
+		if (sp) {
+			++live;
+			if (sp->follow) {
+				++follow;
+			}
+		}
+	}
+	std::ostringstream ss;
+	ss << std::setprecision (6);
+	ss << "{\"liveRegions\":" << live << ",\"followingRegions\":" << follow
+	   << ",\"cache\":{\"units\":" << st.units << ",\"mb\":" << (double)st.bytes / (1024.0 * 1024.0) << ",\"budgetMb\":" << (st.budget >> 20)
+	   << ",\"queued\":" << st.queued << ",\"rendering\":" << st.in_flight << ",\"hits\":" << st.hits << ",\"misses\":" << st.misses
+	   << ",\"evictions\":" << st.evictions << "}"
+	   << ",\"renders\":{\"total\":" << st.renders << ",\"prefetch\":" << st.prefetch_renders << ",\"inline\":" << st.inline_renders
+	   << ",\"inlineWhileRolling\":" << st.inline_renders_rolling << ",\"failed\":" << st.failures << ",\"cancelled\":" << st.cancelled
+	   << ",\"renderSeconds\":" << st.render_seconds << ",\"worstRenderMs\":" << st.worst_render_ms << "}"
+	   << ",\"prefetchSeconds\":" << ARDOUR::WarpCache::instance ().prefetch_seconds ()
+	   << ",\"defaultEngine\":\"" << (ARDOUR::RegionWarp::default_live () ? "live" : "render") << "\""
+	   << ",\"dspLoad\":" << ARDOUR::AudioEngine::instance ()->get_dsp_load ()
+	   << ",\"xruns\":" << s.get_xrun_count () << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_warp_status (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "wait_idle_ms", "waitIdleMs", "reset" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> wait;
+	if (!hx_arg_number (root, { "wait_idle_ms", "waitIdleMs" }, wait) || (wait && (*wait < 0 || *wait > 600000))) {
+		return jsonrpc_error (id, -32602, "wait_idle_ms is 0 .. 600000");
+	}
+	const bool reset = hx_arg_bool (root, { "reset" }, false);
+	bool       idle  = true;
+	if (wait && *wait > 0) {
+		idle = ARDOUR::WarpCache::instance ().wait_idle ((int)*wait);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, reset, idle] () -> std::string {
+		std::string js = hx_warp_status_json (*sess);
+		js.insert (js.size () - 1, std::string (",\"idle\":") + (idle ? "true" : "false"));
+		if (reset) {
+			ARDOUR::WarpCache::instance ().reset_stats ();
+			sess->reset_xrun_count ();
+		}
+		return hx_result (id, idle ? "Warp status" : "Warp status (units still rendering)", js);
+	});
+}
+
+static std::string
+hx_warp_set_options (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "cache_mb", "cacheMb", "prefetch_seconds", "prefetchSeconds", "default_engine", "defaultEngine" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> mb, pf;
+	if (!hx_arg_number (root, { "cache_mb", "cacheMb" }, mb) || !hx_arg_number (root, { "prefetch_seconds", "prefetchSeconds" }, pf)) {
+		return jsonrpc_error (id, -32602, "cache_mb and prefetch_seconds are numbers");
+	}
+	if (mb && !(*mb >= 16 && *mb <= 16384)) {
+		return jsonrpc_error (id, -32602, "cache_mb is 16 .. 16384");
+	}
+	if (pf && !(*pf >= 1 && *pf <= 120)) {
+		return jsonrpc_error (id, -32602, "prefetch_seconds is 1 .. 120");
+	}
+	std::optional<std::string> de = hx_arg_string (root, { "default_engine", "defaultEngine" });
+	if (de && *de != "live" && *de != "render") {
+		return jsonrpc_error (id, -32602, "default_engine is live or render");
+	}
+	if (mb) {
+		ARDOUR::WarpCache::instance ().set_budget_mb ((uint32_t)*mb);
+	}
+	if (pf) {
+		ARDOUR::WarpCache::instance ().set_prefetch_seconds (*pf);
+	}
+	if (de) {
+		ARDOUR::RegionWarp::set_default_live (*de == "live");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		return hx_result (id, "Warp options set (for this run of the engine; not saved in the session)", hx_warp_status_json (*sess));
+	});
+}
+
+/* the regions that follow the tempo map, where they sit now (tempo_set_points reply) */
+static std::string
+hx_follow_regions_json ()
+{
+	std::ostringstream ss;
+	ss << "[";
+	bool first = true;
+	for (auto const& r : ARDOUR::RegionFactory::all_regions ()) {
+		std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (r.second);
+		if (!ar || !ar->playlist ()) {
+			continue;
+		}
+		std::shared_ptr<ARDOUR::WarpSpec const> sp = ar->live_warp ();
+		if (!sp || !sp->follow) {
+			continue;
+		}
+		bool oor = false;
+		ar->effective_warp_anchors (oor);
+		ss << (first ? "" : ",") << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\",\"positionSamples\":" << ar->position_sample ()
+		   << ",\"lengthSamples\":" << ar->length_samples () << ",\"outOfRange\":" << (oor ? "true" : "false") << "}";
+		first = false;
+	}
+	ss << "]";
+	return ss.str ();
 }
 
 /* ==== Hypnomix takes and comping: playlist_list, playlist_new, playlist_select, take_list, comp_range ====
@@ -8073,6 +8483,16 @@ dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 		response = hx_region_set_warp (session, loop, root, id);
 	} else if (tool_name == "region/clear_warp") {
 		response = hx_region_clear_warp (session, loop, root, id);
+	} else if (tool_name == "region/set_follow_tempo") {
+		response = hx_guarded (id, [&] { return hx_region_set_follow_tempo (session, loop, root, id); });
+	} else if (tool_name == "region/set_warp_mode") {
+		response = hx_guarded (id, [&] { return hx_region_set_warp_mode (session, loop, root, id); });
+	} else if (tool_name == "region/bake_warp") {
+		response = hx_guarded (id, [&] { return hx_region_bake_warp (session, loop, root, id); });
+	} else if (tool_name == "warp/status") {
+		response = hx_guarded (id, [&] { return hx_warp_status (session, loop, root, id); });
+	} else if (tool_name == "warp/set_options") {
+		response = hx_guarded (id, [&] { return hx_warp_set_options (session, loop, root, id); });
 	} else if (tool_name == "region/set_envelope") {
 		response = hx_region_set_envelope (session, loop, root, id);
 	} else if (tool_name == "region/mute") {
@@ -8433,7 +8853,7 @@ static std::string
 hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
 	std::string bad;
-	if (hx2_unknown_args (root, { "track_id", "trackId", "path", "start_samples", "startSamples", "end_samples", "endSamples", "bit_depth", "bitDepth", "wait_ms", "waitMs" }, bad)) {
+	if (hx2_unknown_args (root, { "track_id", "trackId", "path", "start_samples", "startSamples", "end_samples", "endSamples", "bit_depth", "bitDepth", "wait_ms", "waitMs", "realtime" }, bad)) {
 		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
 	}
 	const std::string rid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
@@ -8496,7 +8916,8 @@ hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 
 	ARDOUR::Session*  sess = &session;
 	const std::string name = PBD::basename_nosuffix (path);
-	std::string       r = hx_run_on_ui (loop, id, 30000, [sess, route, id, path, folder, name, start, end, bits] () -> std::string {
+	const bool        realtime = hx_arg_bool (root, { "realtime" }, false);
+	std::string       r = hx_run_on_ui (loop, id, 30000, [sess, route, id, path, folder, name, start, end, bits, realtime] () -> std::string {
 		ARDOUR::Session& s = *sess;
 		if (s.get_export_status ()->running ()) {
 			return jsonrpc_error (id, -32003, "The session is already exporting");
@@ -8553,7 +8974,7 @@ hx2_track_bounce (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		}
 		ARDOUR::ExportTimespanPtr span = ts.front ()->timespans->front ();
 		span->set_name (name);
-		span->set_realtime (false);
+		span->set_realtime (realtime);
 		span->set_range (start, end);
 
 		auto fms = mgr.get_formats ();
@@ -17575,7 +17996,7 @@ hx_tempo_set_points (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::p
 		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
 		std::string                   st = hx_tempo_map_json (*sess, tm);
 		st.insert (st.size () - 1, std::string (",\"mode\":\"") + mode + "\",\"set\":" + std::to_string (pts.size ()) + ",\"removed\":" + std::to_string (rm.size ()) +
-		                               ",\"keptBbtMarkers\":" + std::to_string (kept_markers) + ",\"undoable\":true");
+		                               ",\"keptBbtMarkers\":" + std::to_string (kept_markers) + ",\"followRegions\":" + hx_follow_regions_json () + ",\"undoable\":true");
 		return hx_result (id, string_compose ("Tempo map set: %1 points (%2 removed); one undo step", tm->tempos ().size (), rm.size ()), st);
 	});
 }
