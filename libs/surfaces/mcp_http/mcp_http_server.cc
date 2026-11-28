@@ -10245,6 +10245,20 @@ hx_plugin_scan_status (const std::string& id)
 	if (!scanning) {
 		counts_json = hx_plugin_scan_counts_json (ARDOUR::PluginManager::instance ());
 	}
+	auto bypassed_list = ARDOUR::PluginManager::instance ().watchdog_bypassed ();
+	std::ostringstream bypassed_json;
+	bypassed_json << "[";
+	for (size_t i = 0; i < bypassed_list.size (); ++i) {
+		if (i > 0) {
+			bypassed_json << ",";
+		}
+		bypassed_json << "{\"id\":\"" << json_escape (bypassed_list[i].id) << "\""
+		              << ",\"name\":\"" << json_escape (bypassed_list[i].name) << "\""
+		              << ",\"elapsedMs\":" << bypassed_list[i].elapsed_ms
+		              << ",\"reason\":\"" << json_escape (bypassed_list[i].reason) << "\"}";
+	}
+	bypassed_json << "]";
+
 	std::ostringstream res;
 	res << "{\"scanning\":" << (scanning ? "true" : "false")
 	    << ",\"ok\":" << (last_ok ? "true" : "false")
@@ -10254,9 +10268,83 @@ hx_plugin_scan_status (const std::string& id)
 	    << ",\"counts\":" << counts_json
 	    << ",\"failedCount\":" << failed_count
 	    << ",\"failed\":" << failed_json
+	    << ",\"bypassed\":" << bypassed_json.str ()
 	    << ",\"scanners\":" << hx_plugin_scanners_json ()
 	    << "}";
 	return hx_result (id, "Plug-in scan status", res.str ());
+}
+
+static std::string
+hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
+{
+	const std::string action = root.get<std::string> ("params.arguments.action", "list");
+	auto&             mgr    = ARDOUR::PluginManager::instance ();
+
+	bool        removed    = false;
+	std::string target_id;
+	if (action == "remove") {
+		target_id = root.get<std::string> ("params.arguments.id", "");
+		if (target_id.empty ()) {
+			return jsonrpc_error (id, -32602, "Missing id for plugin_blocklist remove");
+		}
+		removed = mgr.blocklist_remove (target_id);
+	} else if (action != "list") {
+		return jsonrpc_error (id, -32602, "Invalid action (expected list or remove)");
+	}
+
+	auto               entries = mgr.blocklist_entries ();
+	std::ostringstream arr;
+	arr << "[";
+	bool first = true;
+	for (auto const& kv : entries) {
+		if (!first) {
+			arr << ",";
+		}
+		first = false;
+		arr << "{\"id\":\"" << json_escape (kv.first) << "\",\"reason\":\"" << json_escape (kv.second) << "\"}";
+	}
+	arr << "]";
+
+	std::ostringstream res;
+	res << "{\"ok\":true"
+	    << ",\"action\":\"" << json_escape (action) << "\""
+	    << ",\"count\":" << entries.size ()
+	    << ",\"entries\":" << arr.str ();
+	if (action == "remove") {
+		res << ",\"id\":\"" << json_escape (target_id) << "\""
+		    << ",\"removed\":" << (removed ? "true" : "false");
+	}
+	res << "}";
+	return hx_result (id, "Plug-in blocklist", res.str ());
+}
+
+static bool
+hx_scan_failure_for_key (ARDOUR::PluginManager& manager, std::string const& key, std::string& reason_out)
+{
+	if (key.empty ()) {
+		return false;
+	}
+	std::vector<std::shared_ptr<ARDOUR::PluginScanLogEntry> > log;
+	manager.scan_log (log);
+	for (auto const& entry : log) {
+		if (!entry) {
+			continue;
+		}
+		const bool is_fail = (entry->result () & (ARDOUR::PluginScanLogEntry::Error | ARDOUR::PluginScanLogEntry::TimeOut)) != 0;
+		if (!is_fail) {
+			continue;
+		}
+		const std::string& p    = entry->path ();
+		const std::string  base = Glib::path_get_basename (p);
+		if (p == key || base == key || p.find (key) != std::string::npos) {
+			reason_out = hx_scan_error_reason (entry->log ());
+			if (reason_out.empty ()) {
+				reason_out = (entry->result () & ARDOUR::PluginScanLogEntry::TimeOut) ? "Plug-in scan timed out" : "Plug-in failed out-of-process scan";
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool
@@ -10266,6 +10354,8 @@ dispatch_hx_plugin_scan_tool_call (const std::string& tool_name, const pt::ptree
 		response = hx_guarded (id, [&] () { return hx_plugin_rescan (root, id); });
 	} else if (tool_name == "plugin/scan_status") {
 		response = hx_guarded (id, [&] () { return hx_plugin_scan_status (id); });
+	} else if (tool_name == "plugin/blocklist") {
+		response = hx_guarded (id, [&] () { return hx_plugin_blocklist (root, id); });
 	} else {
 		return false;
 	}
@@ -12705,7 +12795,26 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 		ARDOUR::PluginInfoPtr  info;
 		std::string            resolve_error;
 		if (!resolve_plugin_info_for_add (manager, plugin_id, type_token, unique_id, info, resolve_error)) {
+			std::string scan_reason;
+			if (hx_scan_failure_for_key (manager, unique_id, scan_reason) || hx_scan_failure_for_key (manager, plugin_id, scan_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in failed out-of-process scan: " + scan_reason);
+			}
+			std::string bl_reason;
+			if (manager.is_blocklisted (unique_id, &bl_reason) || manager.is_blocklisted (plugin_id, &bl_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in is blocklisted: " + bl_reason);
+			}
 			return jsonrpc_error (id, -32602, resolve_error.empty () ? "Could not resolve plugin" : resolve_error);
+		}
+
+		{
+			std::string bl_reason;
+			if (manager.is_blocklisted (info->unique_id, &bl_reason) || manager.is_blocklisted (info->path, &bl_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in is blocklisted: " + bl_reason);
+			}
+			std::string scan_reason;
+			if (hx_scan_failure_for_key (manager, info->path, scan_reason) || hx_scan_failure_for_key (manager, info->unique_id, scan_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in failed out-of-process scan: " + scan_reason);
+			}
 		}
 
 		std::shared_ptr<ARDOUR::Processor> processor;
@@ -12714,6 +12823,11 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 		const bool                         activation_allowed = enabled_opt ? *enabled_opt : ARDOUR::Config->get_new_plugins_active ();
 
 		auto perform_add = [&] () {
+			struct LoadMarkerGuard {
+				explicit LoadMarkerGuard (std::string const& uid) { ARDOUR::PluginManager::instance ().begin_plugin_load_marker (uid); }
+				~LoadMarkerGuard () { ARDOUR::PluginManager::instance ().end_plugin_load_marker (); }
+			} load_guard (info->unique_id);
+
 			const ARDOUR::PluginPtr plugin = info->load (_session);
 			if (!plugin) {
 				add_error = "Failed to load plugin";

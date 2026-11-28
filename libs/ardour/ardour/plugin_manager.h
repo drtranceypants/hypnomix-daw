@@ -86,6 +86,24 @@ public:
 	void refresh (bool cache_only = false);
 	bool refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au);
 
+	struct WatchdogBypassEntry {
+		std::string id;
+		std::string name;
+		int64_t     elapsed_ms;
+		std::string reason;
+	};
+
+	bool is_blocklisted (std::string const& id, std::string* reason = nullptr) const;
+	void blocklist_add (std::string const& id, std::string const& reason);
+	bool blocklist_remove (std::string const& id);
+	std::map<std::string, std::string> blocklist_entries () const;
+	void begin_plugin_load_marker (std::string const& id);
+	void end_plugin_load_marker ();
+
+	void record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason);
+	std::vector<WatchdogBypassEntry> watchdog_bypassed () const;
+	void clear_watchdog_bypassed ();
+
 	void cancel_scan_all ();
 	void cancel_scan_one ();
 	void cancel_scan_timeout_all ();
@@ -366,6 +384,15 @@ private:
 
 	PBD::ScopedConnection lua_refresh_connection;
 	PBD::Mutex _lock;
+
+	void load_blocklist ();
+	void save_blocklist_locked () const;
+	std::string blocklist_file_path () const;
+	std::string loading_marker_path () const;
+
+	mutable std::mutex _isolation_lock;
+	std::map<std::string, std::string> _blocklist;
+	std::vector<WatchdogBypassEntry> _watchdog_bypassed;
 
 	static PluginManager* _instance; // singleton
 	PluginManager ();

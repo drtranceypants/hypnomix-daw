@@ -7691,6 +7691,18 @@ R"mcp(
             }
           },
           "failedCount": { "type": "integer" },
+          "bypassed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "elapsedMs": { "type": "integer" },
+                "reason": { "type": "string" }
+              }
+            }
+          },
           "scanners": {
             "type": "object",
             "properties": {
@@ -7704,6 +7716,46 @@ R"mcp(
       },
       "annotations": {
         "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_blocklist",
+      "title": "Plug-in Blocklist",
+      "description": "List or remove plug-ins blocklisted after crashing the engine during a previous load.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["list", "remove"] },
+          "id": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": ["ok", "action", "count", "entries"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "action": { "type": "string" },
+          "count": { "type": "integer" },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "id": { "type": "string" },
+          "removed": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true
       }

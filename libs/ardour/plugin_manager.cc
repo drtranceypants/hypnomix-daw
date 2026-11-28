@@ -32,6 +32,7 @@
 #include <sys/types.h>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <regex>
 #include <sstream>
 
@@ -296,6 +297,7 @@ PluginManager::PluginManager ()
 	load_statuses ();
 	load_tags ();
 	load_stats ();
+	load_blocklist ();
 
 	Searchpath rdfs (ARDOUR::ardour_data_search_path());
 
@@ -706,6 +708,179 @@ PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool
 	PluginScanMessage (X_("closeme"), "", false);
 	detect_ambiguities ();
 	return true;
+}
+
+std::string
+PluginManager::blocklist_file_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_blocklist.txt");
+}
+
+std::string
+PluginManager::loading_marker_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_loading.marker");
+}
+
+void
+PluginManager::load_blocklist ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_blocklist.clear ();
+
+	const std::string bl_path = blocklist_file_path ();
+	if (Glib::file_test (bl_path, Glib::FILE_TEST_IS_REGULAR)) {
+		std::ifstream in (bl_path.c_str ());
+		std::string   line;
+		while (std::getline (in, line)) {
+			while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+				line.pop_back ();
+			}
+			if (line.empty ()) {
+				continue;
+			}
+			const size_t tab = line.find ('\t');
+			if (tab != std::string::npos) {
+				std::string id     = line.substr (0, tab);
+				std::string reason = line.substr (tab + 1);
+				if (!id.empty ()) {
+					_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
+				}
+			} else {
+				_blocklist[line] = "Blocklisted";
+			}
+		}
+	}
+
+	const std::string marker_path = loading_marker_path ();
+	if (Glib::file_test (marker_path, Glib::FILE_TEST_IS_REGULAR)) {
+		std::ifstream in (marker_path.c_str ());
+		std::string   line;
+		if (std::getline (in, line)) {
+			while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+				line.pop_back ();
+			}
+			const std::string prefix = "loading ";
+			if (line.rfind (prefix, 0) == 0 && line.size () > prefix.size ()) {
+				const std::string crashed_id = line.substr (prefix.size ());
+				_blocklist[crashed_id]       = "Crashed engine during previous load";
+				save_blocklist_locked ();
+				PBD::warning << "Plug-in '" << crashed_id << "' crashed engine on previous run; added to blocklist." << endmsg;
+			}
+		}
+		g_unlink (marker_path.c_str ());
+	}
+}
+
+void
+PluginManager::save_blocklist_locked () const
+{
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string bl_path = blocklist_file_path ();
+	std::ofstream     out (bl_path.c_str (), std::ios::trunc);
+	for (auto const& kv : _blocklist) {
+		out << kv.first << '\t' << kv.second << '\n';
+	}
+	out.flush ();
+}
+
+bool
+PluginManager::is_blocklisted (std::string const& id, std::string* reason) const
+{
+	if (id.empty ()) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	auto                        it = _blocklist.find (id);
+	if (it == _blocklist.end ()) {
+		return false;
+	}
+	if (reason) {
+		*reason = it->second;
+	}
+	return true;
+}
+
+void
+PluginManager::blocklist_add (std::string const& id, std::string const& reason)
+{
+	if (id.empty ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
+	save_blocklist_locked ();
+}
+
+bool
+PluginManager::blocklist_remove (std::string const& id)
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	auto                        it = _blocklist.find (id);
+	if (it == _blocklist.end ()) {
+		return false;
+	}
+	_blocklist.erase (it);
+	save_blocklist_locked ();
+	return true;
+}
+
+std::map<std::string, std::string>
+PluginManager::blocklist_entries () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	return _blocklist;
+}
+
+void
+PluginManager::begin_plugin_load_marker (std::string const& id)
+{
+	if (id.empty ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	const std::string           dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string marker_path = loading_marker_path ();
+	std::ofstream     out (marker_path.c_str (), std::ios::trunc);
+	out << "loading " << id << '\n';
+	out.flush ();
+}
+
+void
+PluginManager::end_plugin_load_marker ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	g_unlink (loading_marker_path ().c_str ());
+}
+
+void
+PluginManager::record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason)
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	for (auto& e : _watchdog_bypassed) {
+		if (e.id == id && e.name == name) {
+			e.elapsed_ms = elapsed_ms;
+			e.reason     = reason;
+			return;
+		}
+	}
+	_watchdog_bypassed.push_back (WatchdogBypassEntry { id, name, elapsed_ms, reason });
+}
+
+std::vector<PluginManager::WatchdogBypassEntry>
+PluginManager::watchdog_bypassed () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	return _watchdog_bypassed;
+}
+
+void
+PluginManager::clear_watchdog_bypassed ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_watchdog_bypassed.clear ();
 }
 
 void
