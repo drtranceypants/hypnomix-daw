@@ -313,6 +313,25 @@ Track::freeze_state() const
 	return _freeze_record.state;
 }
 
+std::string
+Track::freeze_playlist_name() const
+{
+	return _freeze_record.playlist ? _freeze_record.playlist->name() : std::string();
+}
+
+std::vector<PBD::ID>
+Track::frozen_processor_ids() const
+{
+	std::vector<PBD::ID> ids;
+	ids.reserve (_freeze_record.processor_info.size());
+	for (auto const* info : _freeze_record.processor_info) {
+		if (info) {
+			ids.push_back (info->id);
+		}
+	}
+	return ids;
+}
+
 bool
 Track::declick_in_progress () const
 {

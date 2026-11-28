@@ -427,6 +427,16 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.
 
+## Track freeze (Hypnomix)
+
+Freeze and unfreeze audio tracks over MCP (`LIVE_GAPS` #23):
+
+| tool | what it does | undo |
+|---|---|---|
+| `track_freeze_state {track_id}` | read-only: returns `state` (`no`, `frozen`, `unfrozen`), `frozen`, `freezing`, `progress` (while freezing), and when frozen: `playlist` (frozen playlist name), `originalPlaylist`, and `processorsFrozen` (`[{id, name}]`) | read only |
+| `track_freeze {track_id, wait_ms?}` | freezes an audio track by rendering its regions through its plug-ins into a frozen playlist and deactivating those plug-ins; refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Waits up to `wait_ms` (default 30000) and returns `"Freeze still running (poll track_freeze_state)"` if still rendering | no (not an undo step; use `track_unfreeze` to restore) |
+| `track_unfreeze {track_id}` | restores the original playlist and reactivates the frozen plug-ins; refuses tracks that are not frozen or while recording | no (not an undo step) |
+
 ## Hypnomix devices: EQ cuts, glue controls, saturator
 
 No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,
