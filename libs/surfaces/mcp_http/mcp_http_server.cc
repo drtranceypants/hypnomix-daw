@@ -9864,6 +9864,7 @@ static std::mutex g_hx_vkbd_mu;
 static std::vector<std::pair<uint16_t, void*> > g_hx_vkbd_active; /* (channel<<8 | note, owning connection) */
 static void*                                    g_hx_vkbd_conn = 0; /* connection of the call being served (service thread only) */
 static std::string g_hx_vkbd_route_target = "armed";
+static std::vector<std::string> g_hx_vkbd_made; /* track inputs the "armed" route connected (dropped when disarmed) */
 
 /* true when a new connection was made */
 static bool
@@ -9873,6 +9874,11 @@ hx_vkbd_connect_targets (ARDOUR::Session& session, const std::string& target)
 	auto vport = session.vkbd_output_port ();
 	if (!vport) {
 		return false;
+	}
+	bool held;
+	{
+		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+		held = !g_hx_vkbd_active.empty ();
 	}
 	auto routes = session.get_routes ();
 	if (!routes) {
@@ -9888,11 +9894,31 @@ hx_vkbd_connect_targets (ARDOUR::Session& session, const std::string& target)
 			continue;
 		}
 		bool want = (target == "armed") ? mt->rec_enable_control ()->get_value () > 0.5 : (mt->id ().to_s () == target);
-		if (want && !vport->connected_to (in_port->name ())) {
-			vport->connect (in_port->name ());
+		const std::string pn = in_port->name ();
+		bool connected = vport->connected_to (pn);
+		if (want && !connected) {
+			vport->connect (pn);
 			made = true;
-		} else if (!want && target != "armed" && vport->connected_to (in_port->name ())) {
-			vport->disconnect (in_port->name ());
+			if (target == "armed") {
+				std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+				if (std::find (g_hx_vkbd_made.begin (), g_hx_vkbd_made.end (), pn) == g_hx_vkbd_made.end ()) {
+					g_hx_vkbd_made.push_back (pn);
+				}
+			}
+		} else if (!want && connected) {
+			/* "armed": drop only connections it made itself, and not while a note is held (it would hang) */
+			bool drop = (target != "armed");
+			{
+				std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
+				auto it = std::find (g_hx_vkbd_made.begin (), g_hx_vkbd_made.end (), pn);
+				if (it != g_hx_vkbd_made.end () && (drop || !held)) {
+					drop = true;
+					g_hx_vkbd_made.erase (it);
+				}
+			}
+			if (drop) {
+				vport->disconnect (pn);
+			}
 		}
 	}
 	return made;

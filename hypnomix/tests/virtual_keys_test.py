@@ -50,6 +50,12 @@ def notes_of(eng, tid):
     return sorted(out, key=lambda n: n["startSourceBeats"])
 
 
+def vkbd_tracks(eng):
+    """Names of the tracks whose MIDI input the virtual keyboard port is connected to."""
+    ports = eng.call("midi_ports_list", {"direction": "input"}).get("ports", [])
+    return sorted(t["name"] for p in ports if p.get("virtualKeyboard") for t in p.get("tracks", []))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default=os.path.join(HERE, "..", "engine", "engine-dev"))
@@ -126,8 +132,19 @@ def main():
         check("held_channel", any(n["note"] == 65 and n["channel"] == 2 for n in held))
         check("keys_empty", notes_of(eng, keys) == [])
 
-        # route to one track by id: only it receives
+        # "armed" follows the arm: a newly armed track is connected, one it connected and now disarmed is dropped
+        check("armed_connected", vkbd_tracks(eng) == ["Lead"], vkbd_tracks(eng))
+        eng.call("track_set_rec_enable", {"id": keys, "value": True})
+        k.call("midi_virtual_note", {"note": 60, "velocity": 90, "on": True})
+        k.call("midi_virtual_note", {"note": 60, "on": False})
+        check("armed_follows_arm", vkbd_tracks(eng) == ["Keys"], vkbd_tracks(eng))
+        eng.call("track_set_rec_enable", {"id": keys, "value": False})
+
+        # route to one track by id: only it is connected
+        check("route_lead", k.call("midi_virtual_route", {"track_id": lead}).get("ok") is True)
+        check("route_lead_only", vkbd_tracks(eng) == ["Lead"], vkbd_tracks(eng))
         check("route_track", k.call("midi_virtual_route", {"track_id": keys}).get("ok") is True)
+        check("route_track_only", vkbd_tracks(eng) == ["Keys"], vkbd_tracks(eng))
         k.close()
     except Exception as e:
         check("exception", False, repr(e))
