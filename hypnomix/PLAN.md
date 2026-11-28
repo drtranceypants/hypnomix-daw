@@ -364,6 +364,11 @@ the same updater and the same virus-scanned release process. The full download c
   name); an automated fader read its stored value, not its automation, for about 0.1 s after READY (the engine
   now lets a few process cycles run first). Not saved by design: a cue slot's `estimatedTempo` (the loader's
   guess). Not covered: VCAs and solo isolate/safe have no MCP tools yet.
+- **Plug-in scanning & LV2 categories** (branch `neon/r16-eng-plugin-scan`): built. Out-of-process scanner helpers
+  (`ardour-vst3-scanner`, `ardour-vst-scanner`, `ardour-au-scanner`) are placed next to `hypnomix-engine` in the build
+  output and engine kit (`hypnomix/fix_bundle.py`), and `PluginManager` searches next to the running binary; MCP
+  `plugin_rescan` and `plugin_scan_status` run scans off the GUI/audio threads with per-plug-in timeouts and failure
+  reporting; LV2 plug-ins report their specific `lv2:*Plugin` class as `category`. Test: `hypnomix/tests/plugin_scan_test.py`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

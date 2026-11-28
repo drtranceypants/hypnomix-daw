@@ -86,12 +86,24 @@ def machos(root):
     return [p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and is_macho(p)]
 
 
-def sign_all(root):
+KIT_ENTITLEMENTS = Path(__file__).resolve().parent / "engine" / "kit.entitlements"
+KIT_ENTITLED_BINARIES = {"hypnomix-engine", "ardour-vst-scanner", "ardour-vst3-scanner", "ardour-au-scanner"}
+
+
+def sign_all(root, identity="-", use_kit_entitlements=False):
     signed = 0
     for f in sorted(machos(root), key=lambda p: -len(p.parts)):
-        if run("codesign", "--force", "--sign", "-", str(f)).returncode == 0:
+        cmd = ["codesign", "--force"]
+        if use_kit_entitlements and f.name in KIT_ENTITLED_BINARIES:
+            cmd += ["--options", "runtime", "--entitlements", str(KIT_ENTITLEMENTS)]
+        cmd += ["--sign", identity, str(f)]
+        if run(*cmd).returncode == 0:
             signed += 1
     return signed
+
+
+def sign_kit(kit, identity="-"):
+    return sign_all(kit, identity=identity, use_kit_entitlements=True)
 
 
 # ---- the bundle -----------------------------------------------------------------------------------------------
@@ -184,7 +196,8 @@ exec "$KIT/lib/hypnomix-engine" "$@"
 
 # Contents/lib entries the engine loads at run time (the rest of lib/ is copied only when something here needs it)
 KIT_MODULE_DIRS = ("surfaces", "panners", "backends", "LV2")
-KIT_EXTRA_LIBS = ("libardourvampplugins.dylib", "libardourvamppyin.dylib", "ardour-exec-wrapper")
+KIT_EXTRA_LIBS = ("libardourvampplugins.dylib", "libardourvamppyin.dylib", "ardour-exec-wrapper",
+                  "ardour-vst-scanner", "ardour-vst3-scanner", "ardour-au-scanner")
 # Contents/Resources entries that only the GUI uses
 GUI_ONLY = {"icons", "resources", "themes", "locale", "media", "hypnomix", "fonts.conf", "appIcon.icns",
             "typeArdour.icns", "InfoPlist.strings", "ArdourMono.ttf", "ArdourSans.ttf", "clearlooks.rc",
@@ -261,7 +274,7 @@ def make_kit(app, kit):
 
     (kbin / "hypnomix-engine").write_text(LAUNCHER)
     (kbin / "hypnomix-engine").chmod(0o755)
-    sign_all(kit)
+    sign_kit(kit)
     problems += check_kit(kit, quiet=True)
     size = sum(p.stat().st_size for p in kit.rglob("*") if p.is_file() and not p.is_symlink())
     print(f"engine kit {kit}: {len(machos(kit))} Mach-O files, {size / 1e6:.0f} MB")

@@ -115,6 +115,12 @@ run consolidate "$PY" hypnomix/tests/consolidate_test.py --engine hypnomix/engin
 run virtual_keys "$PY" hypnomix/tests/virtual_keys_test.py --engine hypnomix/engine/engine-dev --port 5144 --scratch "$SCR/virtual-keys"
 # Save and reopen round-trip over MCP: full session state diff across two save/reopen cycles
 run save_reopen "$PY" hypnomix/tests/save_reopen_test.py --engine hypnomix/engine/engine-dev --port 5152 --scratch "$SCR/save-reopen"
+# Plug-in scanning (r16-eng-plugin-scan): scanner helpers, plugin_rescan, plugin_scan_status, LV2 categories
+run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engine/engine-dev --port 5071 --scratch "$SCR/plugin-scan"
+# Plug-in host isolation (r24-eng-plugin-host-isolation): scan failure guard, crash blocklist, session reopen bypass
+run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypnomix/engine/engine-dev --port 5160 --scratch "$SCR/plugin-isolation"
+# macOS kit hardened runtime + disable-library-validation entitlement (r24-eng-mac-plugin-entitlement)
+run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

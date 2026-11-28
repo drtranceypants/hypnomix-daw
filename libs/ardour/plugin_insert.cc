@@ -43,6 +43,7 @@
 #include "ardour/lv2_plugin.h"
 #include "ardour/plugin.h"
 #include "ardour/plugin_insert.h"
+#include "ardour/plugin_manager.h"
 #include "ardour/port.h"
 #include "ardour/session.h"
 #include "ardour/types.h"
@@ -1357,11 +1358,33 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 #endif
 		/* run as normal if we are active or moving from inactive to active */
 
+		const int64_t wd_start_us = g_get_monotonic_time ();
 		if (_session.transport_rolling() || _session.bounce_processing()) {
 			automate_and_run (bufs, start_sample, end_sample, speed, nframes);
 		} else {
 			PBD::Mutex::Lock lm (control_lock(), PBD::Mutex::TryLock);
 			connect_and_run (bufs, start_sample, end_sample, speed, nframes, 0, lm.locked());
+		}
+		if (!_session.bounce_processing () && !_plugins.empty ()) {
+			static int64_t wd_limit_us = [] () -> int64_t {
+				const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_MS");
+				if (env && *env) {
+					int64_t ms = g_ascii_strtoll (env, nullptr, 10);
+					if (ms > 0) {
+						return ms * 1000;
+					}
+				}
+				return 500 * 1000; /* 500 ms default stall limit */
+			} ();
+			const int64_t wd_elapsed_us = g_get_monotonic_time () - wd_start_us;
+			if (wd_elapsed_us > wd_limit_us) {
+				_pending_active = false;
+				PluginManager::instance ().record_watchdog_bypass (
+				    _plugins[0]->unique_id (),
+				    _name,
+				    wd_elapsed_us / 1000,
+				    "Process call stalled past watchdog limit");
+			}
 		}
 #if defined MIXBUS && defined NDEBUG
 		if (!is_channelstrip ()) {
@@ -2716,6 +2739,16 @@ PluginInsert::set_state(const XMLNode& node, int version)
 	node.get_property ("count", count);
 
 	if (_plugins.empty()) {
+		std::string bl_reason;
+		if (PluginManager::instance ().is_blocklisted (unique_id, &bl_reason)) {
+			warning << string_compose (_("Skipping blocklisted plug-in '%1' (%2); loading session with it bypassed."), unique_id, bl_reason) << endmsg;
+			return -1;
+		}
+		struct LoadMarkerGuard {
+			explicit LoadMarkerGuard (std::string const& id) { PluginManager::instance ().begin_plugin_load_marker (id); }
+			~LoadMarkerGuard () { PluginManager::instance ().end_plugin_load_marker (); }
+		} load_guard (unique_id);
+
 		std::shared_ptr<Plugin> plugin = find_and_load_plugin (_session, node, type, unique_id, any_vst);
 		if (!plugin) {
 			return -1;

@@ -32,6 +32,7 @@
 #include <sys/types.h>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <regex>
 #include <sstream>
 
@@ -181,6 +182,33 @@ PluginManager::instance()
 	return *_instance;
 }
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+static std::string
+executable_directory ()
+{
+#ifdef __APPLE__
+	uint32_t size = 0;
+	_NSGetExecutablePath (nullptr, &size);
+	if (size > 0) {
+		std::string buf (size, '\0');
+		if (_NSGetExecutablePath (&buf[0], &size) == 0) {
+			return Glib::path_get_dirname (std::string (buf.c_str ()));
+		}
+	}
+#elif defined(__linux__)
+	char    buf[4096];
+	ssize_t n = readlink ("/proc/self/exe", buf, sizeof (buf) - 1);
+	if (n > 0) {
+		buf[n] = '\0';
+		return Glib::path_get_dirname (std::string (buf));
+	}
+#endif
+	return std::string ();
+}
+
 PluginManager::PluginManager ()
 	: _windows_vst_plugin_info(0)
 	, _lxvst_plugin_info(0)
@@ -209,6 +237,10 @@ PluginManager::PluginManager ()
 	// on Unices additional internal-use binaries are deployed to $libdir
 	vstsp += ARDOUR::ardour_dll_directory();
 #endif
+	const std::string exe_dir = executable_directory ();
+	if (!exe_dir.empty ()) {
+		vstsp += exe_dir;
+	}
 
 #if defined WINDOWS_VST_SUPPORT || defined LXVST_SUPPORT || defined MACVST_SUPPORT
 	if (!PBD::find_file (vstsp,
@@ -254,6 +286,9 @@ PluginManager::PluginManager ()
 #ifdef AUDIOUNIT_SUPPORT
 	PBD::Searchpath ausp (Glib::build_filename(ARDOUR::ardour_dll_directory(), "auscan"));
 	ausp += ARDOUR::ardour_dll_directory();
+	if (!exe_dir.empty ()) {
+		ausp += exe_dir;
+	}
 	if (!PBD::find_file (ausp, "ardour-au-scanner" , auv2_scanner_bin_path)) {
 		PBD::warning << "AUv2 scanner app (ardour-au-scanner) not found in path " << ausp.to_string() << endmsg;
 	}
@@ -262,6 +297,7 @@ PluginManager::PluginManager ()
 	load_statuses ();
 	load_tags ();
 	load_stats ();
+	load_blocklist ();
 
 	Searchpath rdfs (ARDOUR::ardour_data_search_path());
 
@@ -609,6 +645,242 @@ PluginManager::refresh (bool cache_only)
 
 	BootMessage (_("Indexing Plugins..."));
 	detect_ambiguities ();
+}
+
+bool
+PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au)
+{
+	PBD::Mutex::Lock lm (_lock, PBD::Mutex::TryLock);
+
+	if (!lm.locked()) {
+		return false;
+	}
+
+	load_scanlog ();
+	reset_scan_cancel_state ();
+
+	if (do_lv2) {
+		lv2_refresh ();
+		if (Config->get_conceal_lv1_if_lv2_exists()) {
+			conceal_duplicates (_ladspa_plugin_info, _lv2_plugin_info);
+		}
+	}
+
+#ifdef WINDOWS_VST_SUPPORT
+	if (do_vst2 && Config->get_use_windows_vst()) {
+		windows_vst_refresh (cache_only);
+	}
+#endif
+#ifdef LXVST_SUPPORT
+	if (do_vst2 && Config->get_use_lxvst()) {
+		lxvst_refresh (cache_only);
+	}
+#endif
+#ifdef MACVST_SUPPORT
+	if (do_vst2 && Config->get_use_macvst()) {
+		mac_vst_refresh (cache_only);
+	}
+#endif
+
+#ifdef VST3_SUPPORT
+	if (do_vst3 && Config->get_use_vst3()) {
+		vst3_refresh (cache_only);
+	}
+	if ((do_vst2 || do_vst3) && Config->get_conceal_vst2_if_vst3_exists()) {
+		conceal_duplicates (_windows_vst_plugin_info, _vst3_plugin_info);
+		conceal_duplicates (_lxvst_plugin_info, _vst3_plugin_info);
+		conceal_duplicates (_mac_vst_plugin_info, _vst3_plugin_info);
+	}
+#endif
+
+#ifdef AUDIOUNIT_SUPPORT
+	if (do_au && Config->get_use_audio_units()) {
+		au_refresh (cache_only);
+	}
+#endif
+
+	if (!cache_only && !cache_valid () && !cancelled ()) {
+		Config->set_plugin_cache_version (cache_version ());
+		Config->save_state();
+	}
+
+	reset_scan_cancel_state ();
+	PluginScanMessage (X_("closeme"), "", false);
+	detect_ambiguities ();
+	return true;
+}
+
+std::string
+PluginManager::blocklist_file_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_blocklist.txt");
+}
+
+std::string
+PluginManager::loading_marker_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_loading.marker");
+}
+
+void
+PluginManager::load_blocklist ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_blocklist.clear ();
+
+	const std::string bl_path = blocklist_file_path ();
+	if (Glib::file_test (bl_path, Glib::FILE_TEST_IS_REGULAR)) {
+		std::ifstream in (bl_path.c_str ());
+		std::string   line;
+		while (std::getline (in, line)) {
+			while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+				line.pop_back ();
+			}
+			if (line.empty ()) {
+				continue;
+			}
+			const size_t tab = line.find ('\t');
+			if (tab != std::string::npos) {
+				std::string id     = line.substr (0, tab);
+				std::string reason = line.substr (tab + 1);
+				if (!id.empty ()) {
+					_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
+				}
+			} else {
+				_blocklist[line] = "Blocklisted";
+			}
+		}
+	}
+
+	const std::string marker_path = loading_marker_path ();
+	if (Glib::file_test (marker_path, Glib::FILE_TEST_IS_REGULAR)) {
+		std::ifstream in (marker_path.c_str ());
+		std::string   line;
+		if (std::getline (in, line)) {
+			while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+				line.pop_back ();
+			}
+			const std::string prefix = "loading ";
+			if (line.rfind (prefix, 0) == 0 && line.size () > prefix.size ()) {
+				const std::string crashed_id = line.substr (prefix.size ());
+				_blocklist[crashed_id]       = "Crashed engine during previous load";
+				save_blocklist_locked ();
+				PBD::warning << "Plug-in '" << crashed_id << "' crashed engine on previous run; added to blocklist." << endmsg;
+			}
+		}
+		g_unlink (marker_path.c_str ());
+	}
+}
+
+void
+PluginManager::save_blocklist_locked () const
+{
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string bl_path = blocklist_file_path ();
+	std::ofstream     out (bl_path.c_str (), std::ios::trunc);
+	for (auto const& kv : _blocklist) {
+		out << kv.first << '\t' << kv.second << '\n';
+	}
+	out.flush ();
+}
+
+bool
+PluginManager::is_blocklisted (std::string const& id, std::string* reason) const
+{
+	if (id.empty ()) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	auto                        it = _blocklist.find (id);
+	if (it == _blocklist.end ()) {
+		return false;
+	}
+	if (reason) {
+		*reason = it->second;
+	}
+	return true;
+}
+
+void
+PluginManager::blocklist_add (std::string const& id, std::string const& reason)
+{
+	if (id.empty ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
+	save_blocklist_locked ();
+}
+
+bool
+PluginManager::blocklist_remove (std::string const& id)
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	auto                        it = _blocklist.find (id);
+	if (it == _blocklist.end ()) {
+		return false;
+	}
+	_blocklist.erase (it);
+	save_blocklist_locked ();
+	return true;
+}
+
+std::map<std::string, std::string>
+PluginManager::blocklist_entries () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	return _blocklist;
+}
+
+void
+PluginManager::begin_plugin_load_marker (std::string const& id)
+{
+	if (id.empty ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	const std::string           dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string marker_path = loading_marker_path ();
+	std::ofstream     out (marker_path.c_str (), std::ios::trunc);
+	out << "loading " << id << '\n';
+	out.flush ();
+}
+
+void
+PluginManager::end_plugin_load_marker ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	g_unlink (loading_marker_path ().c_str ());
+}
+
+void
+PluginManager::record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason)
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	for (auto& e : _watchdog_bypassed) {
+		if (e.id == id && e.name == name) {
+			e.elapsed_ms = elapsed_ms;
+			e.reason     = reason;
+			return;
+		}
+	}
+	_watchdog_bypassed.push_back (WatchdogBypassEntry { id, name, elapsed_ms, reason });
+}
+
+std::vector<PluginManager::WatchdogBypassEntry>
+PluginManager::watchdog_bypassed () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	return _watchdog_bypassed;
+}
+
+void
+PluginManager::clear_watchdog_bypassed ()
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_watchdog_bypassed.clear ();
 }
 
 void
@@ -1810,7 +2082,13 @@ PluginManager::mac_vst_refresh (bool cache_only)
 		_mac_vst_plugin_info = new ARDOUR::PluginInfoList();
 	}
 
-	mac_vst_discover_from_path ("~/Library/Audio/Plug-Ins/VST:/Library/Audio/Plug-Ins/VST", scanned_paths, cache_only);
+	if (const char* ov = getenv ("HYPNOMIX_VST2_PATH")) {
+		if (*ov) {
+			mac_vst_discover_from_path (ov, scanned_paths, cache_only);
+		}
+	} else {
+		mac_vst_discover_from_path ("~/Library/Audio/Plug-Ins/VST:/Library/Audio/Plug-Ins/VST", scanned_paths, cache_only);
+	}
 	if (!cache_only) {
 		/* ensure that VST path is flushed to disk */
 		Config->save_state();
@@ -2056,6 +2334,12 @@ PluginManager::vst3_refresh (bool cache_only)
 		_vst3_plugin_info = new ARDOUR::PluginInfoList();
 	}
 
+	if (const char* ov = getenv ("HYPNOMIX_VST3_PATH")) {
+		if (*ov) {
+			vst3_discover_from_path (ov, cache_only);
+		}
+		return;
+	}
 #ifdef __APPLE__
 	vst3_discover_from_path ("~/Library/Audio/Plug-Ins/VST3:/Library/Audio/Plug-Ins/VST3:/Network/Library/Audio/Plug-ins/VST3", cache_only);
 #elif defined PLATFORM_WINDOWS

@@ -16523,6 +16523,513 @@ dispatch_hx_vkbd_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 
 /* ---- end of Hypnomix Virtual Keyboard ---- */
 
+/* ==== Hypnomix plug-in scan: plugin_rescan, plugin_scan_status ====
+ * Runs out-of-process plug-in scanning off the GUI/audio threads with a per-plug-in
+ * timeout, caches results in the engine's config folder, and reports counts and failures. */
+
+struct HxPluginScanState {
+	std::mutex  mu;
+	bool        scanning        = false;
+	bool        last_ok         = true;
+	std::string last_error;
+	std::string current_type;
+	std::string current_plugin;
+	size_t      failed_count    = 0;
+	std::string last_failed_json = "[]";
+	std::string last_counts_json = "{\"vst3\":0,\"au\":0,\"vst\":0,\"lv2\":0}";
+};
+
+static HxPluginScanState&
+hx_plugin_scan_state ()
+{
+	static HxPluginScanState s;
+	return s;
+}
+
+static bool
+hx_plugin_scan_in_progress ()
+{
+	auto& st = hx_plugin_scan_state ();
+	std::lock_guard<std::mutex> lk (st.mu);
+	return st.scanning;
+}
+
+static std::string
+hx_scan_format_token (ARDOUR::PluginType t)
+{
+	switch (t) {
+		case ARDOUR::VST3:
+			return "vst3";
+		case ARDOUR::AudioUnit:
+			return "au";
+		case ARDOUR::MacVST:
+		case ARDOUR::Windows_VST:
+		case ARDOUR::LXVST:
+			return "vst";
+		case ARDOUR::LV2:
+			return "lv2";
+		case ARDOUR::LADSPA:
+			return "ladspa";
+		case ARDOUR::Lua:
+			return "lua";
+		default:
+			return "other";
+	}
+}
+
+static std::string
+hx_scan_error_reason (const std::string& text)
+{
+	std::istringstream iss (text);
+	std::string        line;
+	std::string        first_non_header;
+	while (std::getline (iss, line)) {
+		while (!line.empty () && (line.back () == '\r' || line.back () == ' ' || line.back () == '\t')) {
+			line.pop_back ();
+		}
+		size_t start = 0;
+		while (start < line.size () && (line[start] == ' ' || line[start] == '\t')) {
+			++start;
+		}
+		line = line.substr (start);
+		if (line.empty ()) {
+			continue;
+		}
+		/* Skip scanner header lines like "VST3 module-path '...'" */
+		if (line.rfind ("VST3 module-path", 0) == 0
+		    || line.rfind ("VST2 module-path", 0) == 0
+		    || line.rfind ("VST module-path", 0) == 0
+		    || line.rfind ("Scanning ", 0) == 0) {
+			continue;
+		}
+		if (first_non_header.empty ()) {
+			first_non_header = line;
+		}
+		std::string low = lower_ascii (line);
+		if (low.find ("error") != std::string::npos
+		    || low.find ("fail") != std::string::npos
+		    || low.find ("cannot") != std::string::npos
+		    || low.find ("could not") != std::string::npos
+		    || low.find ("timeout") != std::string::npos
+		    || low.find ("crash") != std::string::npos
+		    || low.find ("invalid") != std::string::npos
+		    || low.find ("blacklisted") != std::string::npos) {
+			if (line.size () > 240) {
+				line = line.substr (0, 240);
+			}
+			return line;
+		}
+	}
+	if (first_non_header.size () > 240) {
+		first_non_header = first_non_header.substr (0, 240);
+	}
+	return first_non_header;
+}
+
+static std::string
+hx_plugin_scan_counts_json (ARDOUR::PluginManager& manager)
+{
+	const size_t n_vst3 = manager.vst3_plugin_info ().size ();
+	const size_t n_au   = manager.au_plugin_info ().size ();
+	const size_t n_vst  = manager.mac_vst_plugin_info ().size ()
+	                    + manager.windows_vst_plugin_info ().size ()
+	                    + manager.lxvst_plugin_info ().size ();
+	const size_t n_lv2  = manager.lv2_plugin_info ().size ();
+	std::ostringstream out;
+	out << "{\"vst3\":" << n_vst3
+	    << ",\"au\":" << n_au
+	    << ",\"vst\":" << n_vst
+	    << ",\"lv2\":" << n_lv2 << "}";
+	return out.str ();
+}
+
+static std::string
+hx_plugin_scanners_json ()
+{
+	std::ostringstream out;
+	out << "{\"vst3\":" << (!ARDOUR::PluginManager::vst3_scanner_bin_path.empty () ? "true" : "false")
+	    << ",\"au\":" << (!ARDOUR::PluginManager::auv2_scanner_bin_path.empty () ? "true" : "false")
+	    << ",\"vst\":" << (!ARDOUR::PluginManager::vst2_scanner_bin_path.empty () ? "true" : "false") << "}";
+	return out.str ();
+}
+
+static std::string
+hx_plugin_rescan (const pt::ptree& root, const std::string& id)
+{
+	bool do_vst3 = false;
+	bool do_au   = false;
+	bool do_vst  = false;
+	bool do_lv2  = false;
+	bool any_fmt = false;
+
+	if (auto fmts = root.get_child_optional ("params.arguments.formats")) {
+		for (const auto& item : *fmts) {
+			const std::string f = lower_ascii (item.second.get_value<std::string> (""));
+			if (f == "vst3") {
+				do_vst3 = true;
+				any_fmt = true;
+			} else if (f == "au" || f == "audiounit") {
+				do_au   = true;
+				any_fmt = true;
+			} else if (f == "vst" || f == "vst2" || f == "macvst") {
+				do_vst  = true;
+				any_fmt = true;
+			} else if (f == "lv2") {
+				do_lv2  = true;
+				any_fmt = true;
+			} else {
+				return jsonrpc_error (id, -32602, "Unknown plug-in format: " + f);
+			}
+		}
+	}
+	if (!any_fmt) {
+		do_vst3 = do_au = do_vst = do_lv2 = true;
+	}
+
+	const bool force = root.get<bool> ("params.arguments.force", false);
+
+	int timeout_sec = 30;
+	if (auto tnode = root.get_child_optional ("params.arguments.timeoutSec")) {
+		const std::string raw = tnode->get_value<std::string> ("");
+		if (raw.empty () || raw.find_first_not_of ("0123456789") != std::string::npos) {
+			return jsonrpc_error (id, -32602, "Invalid timeoutSec: must be a positive integer");
+		}
+		try {
+			long v = std::stol (raw);
+			if (v <= 0 || v > 3600) {
+				return jsonrpc_error (id, -32602, "Invalid timeoutSec: must be a positive integer");
+			}
+			timeout_sec = static_cast<int> (v);
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "Invalid timeoutSec: must be a positive integer");
+		}
+	}
+
+	auto& st = hx_plugin_scan_state ();
+	{
+		std::lock_guard<std::mutex> lk (st.mu);
+		if (st.scanning) {
+			return jsonrpc_error (id, -32000, "Plug-in scan already in progress");
+		}
+		st.scanning       = true;
+		st.last_ok        = true;
+		st.last_error.clear ();
+		st.current_type.clear ();
+		st.current_plugin.clear ();
+		st.last_counts_json = hx_plugin_scan_counts_json (ARDOUR::PluginManager::instance ());
+	}
+
+	/* Run the scan asynchronously on a detached worker thread that owns all its state. */
+	std::thread ([do_lv2, do_vst, do_vst3, do_au, force, timeout_sec] () {
+		auto&                  state        = hx_plugin_scan_state ();
+		ARDOUR::PluginManager& manager      = ARDOUR::PluginManager::instance ();
+		const uint32_t         prev_timeout = ARDOUR::Config->get_plugin_scan_timeout ();
+		PBD::ScopedConnection  scan_conn;
+
+		struct ScanGuard {
+			HxPluginScanState&     s;
+			PBD::ScopedConnection& conn;
+			uint32_t               saved_timeout;
+			~ScanGuard ()
+			{
+				conn.disconnect ();
+				ARDOUR::Config->set_plugin_scan_timeout (saved_timeout);
+				std::lock_guard<std::mutex> lk (s.mu);
+				s.scanning = false;
+				s.current_type.clear ();
+				s.current_plugin.clear ();
+			}
+		} guard { state, scan_conn, prev_timeout };
+
+		try {
+			ARDOUR::Config->set_plugin_scan_timeout (static_cast<uint32_t> (timeout_sec * 10));
+			manager.enable_scan_timeout ();
+
+			if (force) {
+				if (do_vst3) {
+					manager.clear_vst3_cache ();
+					manager.clear_vst3_blacklist ();
+				}
+				if (do_au) {
+					manager.clear_au_cache ();
+					manager.clear_au_blacklist ();
+				}
+				if (do_vst) {
+					manager.clear_vst_cache ();
+					manager.clear_vst_blacklist ();
+				}
+			}
+
+			ARDOUR::PluginScanMessage.connect_same_thread (scan_conn, [] (std::string type, std::string plugin, bool /*can_cancel*/) {
+				auto& s = hx_plugin_scan_state ();
+				std::lock_guard<std::mutex> lk (s.mu);
+				if (type == "closeme") {
+					s.current_type.clear ();
+					s.current_plugin.clear ();
+				} else {
+					s.current_type   = type;
+					s.current_plugin = plugin;
+				}
+			});
+
+			const bool refreshed = manager.refresh_formats (false, do_lv2, do_vst, do_vst3, do_au);
+			if (!refreshed) {
+				std::lock_guard<std::mutex> lk (state.mu);
+				state.last_ok    = false;
+				state.last_error = "Plug-in manager busy";
+				return;
+			}
+
+			manager.clear_stale_log ();
+			std::vector<std::shared_ptr<ARDOUR::PluginScanLogEntry> > log_entries;
+			manager.scan_log (log_entries);
+
+			std::ostringstream failed_json;
+			failed_json << "[";
+			bool   first_failed = true;
+			size_t failed_count = 0;
+
+			for (const auto& entry : log_entries) {
+				if (!entry) {
+					continue;
+				}
+				const auto r       = entry->result ();
+				const bool is_fail = (r & ARDOUR::PluginScanLogEntry::Error)
+				                  || (r & ARDOUR::PluginScanLogEntry::TimeOut)
+				                  || (r & ARDOUR::PluginScanLogEntry::Incompatible)
+				                  || (r & ARDOUR::PluginScanLogEntry::Blacklisted);
+				if (!is_fail) {
+					continue;
+				}
+				const std::string fmt = hx_scan_format_token (entry->type ());
+				if ((fmt == "vst3" && !do_vst3) || (fmt == "au" && !do_au)
+				    || (fmt == "vst" && !do_vst) || (fmt == "lv2" && !do_lv2)) {
+					continue;
+				}
+				/* Skip stale entries whose bundle/file no longer exists on disk. */
+				const std::string epath = entry->path ();
+				if ((fmt == "vst3" || fmt == "vst" || fmt == "lv2") && !epath.empty ()
+				    && !Glib::file_test (epath, Glib::FILE_TEST_EXISTS)) {
+					continue;
+				}
+				std::string status = "error";
+				if (r & ARDOUR::PluginScanLogEntry::TimeOut) {
+					status = "timeout";
+				} else if (r & ARDOUR::PluginScanLogEntry::Incompatible) {
+					status = "incompatible";
+				} else if (r & ARDOUR::PluginScanLogEntry::Blacklisted) {
+					status = "blacklisted";
+				}
+				std::string reason = hx_scan_error_reason (entry->log ());
+				if (reason.empty ()) {
+					reason = (status == "timeout") ? "Scan timed out" : "Scan failed";
+				}
+				if (!first_failed) {
+					failed_json << ",";
+				}
+				first_failed = false;
+				++failed_count;
+				failed_json << "{\"format\":\"" << json_escape (fmt) << "\""
+				            << ",\"path\":\"" << json_escape (epath) << "\""
+				            << ",\"status\":\"" << json_escape (status) << "\""
+				            << ",\"reason\":\"" << json_escape (reason) << "\"}";
+			}
+			failed_json << "]";
+
+			const std::string counts_json = hx_plugin_scan_counts_json (manager);
+			{
+				std::lock_guard<std::mutex> lk (state.mu);
+				state.last_ok          = true;
+				state.last_error.clear ();
+				state.failed_count     = failed_count;
+				state.last_failed_json = failed_json.str ();
+				state.last_counts_json = counts_json;
+			}
+		} catch (std::exception const& e) {
+			std::lock_guard<std::mutex> lk (state.mu);
+			state.last_ok    = false;
+			state.last_error = std::string ("Scan error: ") + e.what ();
+		} catch (...) {
+			std::lock_guard<std::mutex> lk (state.mu);
+			state.last_ok    = false;
+			state.last_error = "Scan error: unknown exception";
+		}
+	}).detach ();
+
+	std::ostringstream fmts_out;
+	fmts_out << "[";
+	bool ff = true;
+	auto add_f = [&] (const char* name, bool en) {
+		if (!en) {
+			return;
+		}
+		if (!ff) {
+			fmts_out << ",";
+		}
+		ff = false;
+		fmts_out << "\"" << name << "\"";
+	};
+	add_f ("vst3", do_vst3);
+	add_f ("au", do_au);
+	add_f ("vst", do_vst);
+	add_f ("lv2", do_lv2);
+	fmts_out << "]";
+
+	std::ostringstream res;
+	res << "{\"ok\":true"
+	    << ",\"started\":true"
+	    << ",\"formats\":" << fmts_out.str ()
+	    << ",\"force\":" << (force ? "true" : "false")
+	    << ",\"scanners\":" << hx_plugin_scanners_json ()
+	    << "}";
+	return hx_result (id, "Plug-in scan started", res.str ());
+}
+
+static std::string
+hx_plugin_scan_status (const std::string& id)
+{
+	auto& st = hx_plugin_scan_state ();
+	bool        scanning;
+	bool        last_ok;
+	std::string last_error;
+	std::string cur_type;
+	std::string cur_plugin;
+	size_t      failed_count;
+	std::string failed_json;
+	std::string counts_json;
+	{
+		std::lock_guard<std::mutex> lk (st.mu);
+		scanning     = st.scanning;
+		last_ok      = st.last_ok;
+		last_error   = st.last_error;
+		cur_type     = st.current_type;
+		cur_plugin   = st.current_plugin;
+		failed_count = st.failed_count;
+		failed_json  = st.last_failed_json;
+		counts_json  = st.last_counts_json;
+	}
+	if (!scanning) {
+		counts_json = hx_plugin_scan_counts_json (ARDOUR::PluginManager::instance ());
+	}
+	auto bypassed_list = ARDOUR::PluginManager::instance ().watchdog_bypassed ();
+	std::ostringstream bypassed_json;
+	bypassed_json << "[";
+	for (size_t i = 0; i < bypassed_list.size (); ++i) {
+		if (i > 0) {
+			bypassed_json << ",";
+		}
+		bypassed_json << "{\"id\":\"" << json_escape (bypassed_list[i].id) << "\""
+		              << ",\"name\":\"" << json_escape (bypassed_list[i].name) << "\""
+		              << ",\"elapsedMs\":" << bypassed_list[i].elapsed_ms
+		              << ",\"reason\":\"" << json_escape (bypassed_list[i].reason) << "\"}";
+	}
+	bypassed_json << "]";
+
+	std::ostringstream res;
+	res << "{\"scanning\":" << (scanning ? "true" : "false")
+	    << ",\"ok\":" << (last_ok ? "true" : "false")
+	    << ",\"error\":\"" << json_escape (last_error) << "\""
+	    << ",\"currentFormat\":\"" << json_escape (cur_type) << "\""
+	    << ",\"currentPlugin\":\"" << json_escape (cur_plugin) << "\""
+	    << ",\"counts\":" << counts_json
+	    << ",\"failedCount\":" << failed_count
+	    << ",\"failed\":" << failed_json
+	    << ",\"bypassed\":" << bypassed_json.str ()
+	    << ",\"scanners\":" << hx_plugin_scanners_json ()
+	    << "}";
+	return hx_result (id, "Plug-in scan status", res.str ());
+}
+
+static std::string
+hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
+{
+	const std::string action = root.get<std::string> ("params.arguments.action", "list");
+	auto&             mgr    = ARDOUR::PluginManager::instance ();
+
+	bool        removed    = false;
+	std::string target_id;
+	if (action == "remove") {
+		target_id = root.get<std::string> ("params.arguments.id", "");
+		if (target_id.empty ()) {
+			return jsonrpc_error (id, -32602, "Missing id for plugin_blocklist remove");
+		}
+		removed = mgr.blocklist_remove (target_id);
+	} else if (action != "list") {
+		return jsonrpc_error (id, -32602, "Invalid action (expected list or remove)");
+	}
+
+	auto               entries = mgr.blocklist_entries ();
+	std::ostringstream arr;
+	arr << "[";
+	bool first = true;
+	for (auto const& kv : entries) {
+		if (!first) {
+			arr << ",";
+		}
+		first = false;
+		arr << "{\"id\":\"" << json_escape (kv.first) << "\",\"reason\":\"" << json_escape (kv.second) << "\"}";
+	}
+	arr << "]";
+
+	std::ostringstream res;
+	res << "{\"ok\":true"
+	    << ",\"action\":\"" << json_escape (action) << "\""
+	    << ",\"count\":" << entries.size ()
+	    << ",\"entries\":" << arr.str ();
+	if (action == "remove") {
+		res << ",\"id\":\"" << json_escape (target_id) << "\""
+		    << ",\"removed\":" << (removed ? "true" : "false");
+	}
+	res << "}";
+	return hx_result (id, "Plug-in blocklist", res.str ());
+}
+
+static bool
+hx_scan_failure_for_key (ARDOUR::PluginManager& manager, std::string const& key, std::string& reason_out)
+{
+	if (key.empty ()) {
+		return false;
+	}
+	std::vector<std::shared_ptr<ARDOUR::PluginScanLogEntry> > log;
+	manager.scan_log (log);
+	for (auto const& entry : log) {
+		if (!entry) {
+			continue;
+		}
+		const bool is_fail = (entry->result () & (ARDOUR::PluginScanLogEntry::Error | ARDOUR::PluginScanLogEntry::TimeOut)) != 0;
+		if (!is_fail) {
+			continue;
+		}
+		const std::string& p    = entry->path ();
+		const std::string  base = Glib::path_get_basename (p);
+		if (p == key || base == key || p.find (key) != std::string::npos) {
+			reason_out = hx_scan_error_reason (entry->log ());
+			if (reason_out.empty ()) {
+				reason_out = (entry->result () & ARDOUR::PluginScanLogEntry::TimeOut) ? "Plug-in scan timed out" : "Plug-in failed out-of-process scan";
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+dispatch_hx_plugin_scan_tool_call (const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/rescan") {
+		response = hx_guarded (id, [&] () { return hx_plugin_rescan (root, id); });
+	} else if (tool_name == "plugin/scan_status") {
+		response = hx_guarded (id, [&] () { return hx_plugin_scan_status (id); });
+	} else if (tool_name == "plugin/blocklist") {
+		response = hx_guarded (id, [&] () { return hx_plugin_blocklist (root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix plug-in scan ---- */
+
 
 } // namespace
 
@@ -18841,6 +19348,9 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 	PBD::EventLoop*  _event_loop = event_loop;
 
 	if (tool_name == "plugin/list_available") {
+		if (hx_plugin_scan_in_progress ()) {
+			return jsonrpc_error (id, -32000, "Plug-in scan in progress");
+		}
 		const std::string search           = root.get<std::string> ("params.arguments.search", "");
 		const std::string type_token       = root.get<std::string> ("params.arguments.type", "");
 		const bool        include_hidden   = root.get<bool> ("params.arguments.includeHidden", false);
@@ -18964,6 +19474,9 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 	}
 
 	if (tool_name == "plugin/add") {
+		if (hx_plugin_scan_in_progress ()) {
+			return jsonrpc_error (id, -32000, "Plug-in scan in progress");
+		}
 		const std::string            route_id     = root.get<std::string> ("params.arguments.id", "");
 		const std::string            plugin_id    = root.get<std::string> ("params.arguments.pluginId", "");
 		const std::string            unique_id    = root.get<std::string> ("params.arguments.uniqueId", "");
@@ -18990,7 +19503,26 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 		ARDOUR::PluginInfoPtr  info;
 		std::string            resolve_error;
 		if (!resolve_plugin_info_for_add (manager, plugin_id, type_token, unique_id, info, resolve_error)) {
+			std::string scan_reason;
+			if (hx_scan_failure_for_key (manager, unique_id, scan_reason) || hx_scan_failure_for_key (manager, plugin_id, scan_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in failed out-of-process scan: " + scan_reason);
+			}
+			std::string bl_reason;
+			if (manager.is_blocklisted (unique_id, &bl_reason) || manager.is_blocklisted (plugin_id, &bl_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in is blocklisted: " + bl_reason);
+			}
 			return jsonrpc_error (id, -32602, resolve_error.empty () ? "Could not resolve plugin" : resolve_error);
+		}
+
+		{
+			std::string bl_reason;
+			if (manager.is_blocklisted (info->unique_id, &bl_reason) || manager.is_blocklisted (info->path, &bl_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in is blocklisted: " + bl_reason);
+			}
+			std::string scan_reason;
+			if (hx_scan_failure_for_key (manager, info->path, scan_reason) || hx_scan_failure_for_key (manager, info->unique_id, scan_reason)) {
+				return jsonrpc_error (id, -32000, "Plug-in failed out-of-process scan: " + scan_reason);
+			}
 		}
 
 		std::shared_ptr<ARDOUR::Processor> processor;
@@ -18999,6 +19531,11 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 		const bool                         activation_allowed = enabled_opt ? *enabled_opt : ARDOUR::Config->get_new_plugins_active ();
 
 		auto perform_add = [&] () {
+			struct LoadMarkerGuard {
+				explicit LoadMarkerGuard (std::string const& uid) { ARDOUR::PluginManager::instance ().begin_plugin_load_marker (uid); }
+				~LoadMarkerGuard () { ARDOUR::PluginManager::instance ().end_plugin_load_marker (); }
+			} load_guard (info->unique_id);
+
 			const ARDOUR::PluginPtr plugin = info->load (_session);
 			if (!plugin) {
 				add_error = "Failed to load plugin";
@@ -21968,6 +22505,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_vkbd_tool_response; /* Hypnomix: virtual keyboard */
 		if (dispatch_hx_vkbd_tool_call (_session, _event_loop, tool_name, root, id, hx_vkbd_tool_response)) {
 			return hx_vkbd_tool_response;
+		}
+
+		std::string hx_pscan_tool_response; /* Hypnomix: plug-in scan */
+		if (dispatch_hx_plugin_scan_tool_call (tool_name, root, id, hx_pscan_tool_response)) {
+			return hx_pscan_tool_response;
 		}
 
 		std::string midi_region_tool_response;

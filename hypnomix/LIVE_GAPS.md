@@ -135,6 +135,9 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   Test `hypnomix/tests/solo_modes_test.py`.
 - Save and reopen (round 3, `hypnomix/tests/save_reopen_test.py`): everything the MCP tools can set survives two
   save/reopen cycles field for field. Gaps: VCAs and solo isolate/safe have no MCP tools, so they are not covered.
+- Third-party plug-in scanning & LV2 categories (branch `neon/r16-eng-plugin-scan`): built. Scanner helpers shipped
+  next to `hypnomix-engine` in build and engine kit, MCP `plugin_rescan` / `plugin_scan_status`, and specific LV2
+  categories (`hypnomix/tests/plugin_scan_test.py`).
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 
