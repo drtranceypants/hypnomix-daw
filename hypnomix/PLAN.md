@@ -241,6 +241,9 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- Latency and buffer info (branch `neon/r12-latency-info`): read-only MCP tools `engine_get_latency` and
+  `track_get_latency` (samples and ms), plus `buffer_size` on `session_get_info`, tested by
+  `hypnomix/tests/latency_test.py` on the Dummy backend.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

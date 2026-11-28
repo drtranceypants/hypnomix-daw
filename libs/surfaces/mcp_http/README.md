@@ -52,6 +52,7 @@ The server applies port changes immediately after committing the setting.
 - `session/export_mix`, `export/status` (Hypnomix)
 - `session/list_snapshots` (Hypnomix)
 - `session/get_card`, `session/set_card` (Hypnomix: the song card)
+- `engine/get_latency`, `track/get_latency` (Hypnomix: read-only latency and buffer info in samples and ms; `session/get_info` also includes `buffer_size`)
 
 ## Transport
 - `transport/get_state`
