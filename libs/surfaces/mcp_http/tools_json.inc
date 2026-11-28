@@ -7567,6 +7567,172 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "session_insert_time",
+      "description": "Insert time into the timeline at a bar or sample position, shifting later regions, automation, markers, and tempo map in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "at_sample": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Insert position in samples (provide either at_sample or at_bar)"
+          },
+          "at_bar": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Insert position as a 1-based bar number (provide either at_sample or at_bar)"
+          },
+          "length_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Amount of time to insert in samples (provide either length_samples or length_bars)"
+          },
+          "length_bars": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Amount of time to insert in bars (provide either length_samples or length_bars)"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of track IDs or names to affect (defaults to all non-hidden tracks and buses)"
+          },
+          "move_markers": {
+            "type": "boolean",
+            "default": true,
+            "description": "Shift unlocked markers and ranges at or after the insert point"
+          },
+          "move_tempo": {
+            "type": "boolean",
+            "default": true,
+            "description": "Shift the tempo map at the insert point"
+          },
+          "move_automation": {
+            "type": "boolean",
+            "default": true,
+            "description": "Shift automation points on affected tracks"
+          },
+          "split": {
+            "type": "boolean",
+            "default": true,
+            "description": "Split regions that cross the insert point before shifting"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "atSample": { "type": "integer" },
+          "lengthSamples": { "type": "integer" },
+          "tracksAffected": { "type": "integer" },
+          "playlistsAffected": { "type": "integer" },
+          "markersMoved": { "type": "integer" },
+          "tempoMoved": { "type": "boolean" },
+          "automationMoved": { "type": "boolean" },
+          "split": { "type": "boolean" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "session_delete_time",
+      "description": "Delete a time range from the timeline and close the gap across regions, automation, markers, and tempo map in one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Range start in samples (alias: start_sample; provide either start or start_bar)"
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Range end in samples (alias: end_sample; provide either end or end_bar)"
+          },
+          "start_sample": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Range start in samples"
+          },
+          "end_sample": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Range end in samples"
+          },
+          "start_bar": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Range start as a 1-based bar number"
+          },
+          "end_bar": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Range end as a 1-based bar number"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of track IDs or names to affect (defaults to all non-hidden tracks and buses)"
+          },
+          "move_markers": {
+            "type": "boolean",
+            "default": true,
+            "description": "Remove unlocked markers inside the range and shift later ones earlier"
+          },
+          "move_tempo": {
+            "type": "boolean",
+            "default": true,
+            "description": "Remove time from the tempo map over the deleted range"
+          },
+          "move_automation": {
+            "type": "boolean",
+            "default": true,
+            "description": "Shift automation points on affected tracks to close the gap"
+          },
+          "split": {
+            "type": "boolean",
+            "default": true,
+            "description": "Cut regions crossing the deleted range before closing the gap"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "startSample": { "type": "integer" },
+          "endSample": { "type": "integer" },
+          "lengthSamples": { "type": "integer" },
+          "tracksAffected": { "type": "integer" },
+          "playlistsAffected": { "type": "integer" },
+          "markersMoved": { "type": "integer" },
+          "markersRemoved": { "type": "integer" },
+          "tempoMoved": { "type": "boolean" },
+          "automationMoved": { "type": "boolean" },
+          "split": { "type": "boolean" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false
+      }
     }
   ]
 }

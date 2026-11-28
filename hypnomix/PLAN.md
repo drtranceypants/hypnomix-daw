@@ -242,3 +242,6 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- Ripple time (`neon/r11-ripple-time`): `session_insert_time` and `session_delete_time` in their own `Hypnomix time`
+  block (`dispatch_hx_time_tool_call`), shifting regions (with optional split), automation, unlocked markers/ranges,
+  and tempo map as one undo step, with optional `tracks` subset (`hypnomix/tests/ripple_time_test.py`).

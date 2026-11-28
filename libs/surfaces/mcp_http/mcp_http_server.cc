@@ -9857,6 +9857,389 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix time: session_insert_time, session_delete_time. One block with its own dispatcher
+ * (dispatch_hx_time_tool_call). Mirrors Editor::insert_time and Editor::remove_time without the GUI,
+ * as one reversible command (including the tempo map change when move_tempo is true). ==== */
+
+static bool
+hx_time_resolve_tracks (ARDOUR::Session& sess, const pt::ptree& root, std::vector<std::shared_ptr<ARDOUR::Route>>& out, std::string& err)
+{
+	out.clear ();
+	auto args_opt = root.get_child_optional ("params.arguments");
+	auto trk_opt  = args_opt ? args_opt->get_child_optional ("tracks") : boost::optional<const pt::ptree&> ();
+	auto all      = sess.get_routes ();
+	if (!trk_opt) {
+		for (auto const& r : *all) {
+			if (!r || r->is_monitor () || r->is_auditioner () || r->presentation_info ().hidden ()) {
+				continue;
+			}
+			out.push_back (r);
+		}
+		return true;
+	}
+	std::set<ARDOUR::Route*> seen;
+	for (auto const& item : *trk_opt) {
+		const std::string key = item.second.get_value<std::string> ();
+		std::shared_ptr<ARDOUR::Route> found;
+		for (auto const& r : *all) {
+			if (!r) {
+				continue;
+			}
+			if (r->id ().to_s () == key || r->name () == key) {
+				found = r;
+				break;
+			}
+		}
+		if (!found) {
+			err = "track not found: " + key;
+			return false;
+		}
+		if (seen.insert (found.get ()).second) {
+			out.push_back (found);
+		}
+	}
+	return true;
+}
+
+static std::string
+hx_session_insert_time (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "at_sample", "at_bar", "length_samples", "length_bars", "tracks", "move_markers", "move_tempo", "move_automation", "split" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> at_sample, at_bar, length_samples, length_bars;
+	if (!hx_arg_number (root, { "at_sample" }, at_sample) || !hx_arg_number (root, { "at_bar" }, at_bar) ||
+	    !hx_arg_number (root, { "length_samples" }, length_samples) || !hx_arg_number (root, { "length_bars" }, length_bars)) {
+		return jsonrpc_error (id, -32602, "at_sample, at_bar, length_samples and length_bars must be numbers");
+	}
+	if ((bool)at_sample == (bool)at_bar) {
+		return jsonrpc_error (id, -32602, "provide exactly one of at_sample or at_bar");
+	}
+	if ((bool)length_samples == (bool)length_bars) {
+		return jsonrpc_error (id, -32602, "provide exactly one of length_samples or length_bars");
+	}
+	if (at_sample && (*at_sample < 0 || std::floor (*at_sample) != *at_sample)) {
+		return jsonrpc_error (id, -32602, "at_sample must be a non-negative integer");
+	}
+	if (at_bar && (*at_bar < 1 || std::floor (*at_bar) != *at_bar || *at_bar > 100000)) {
+		return jsonrpc_error (id, -32602, "at_bar must be a whole number from 1");
+	}
+	if (length_samples && (*length_samples <= 0 || std::floor (*length_samples) != *length_samples)) {
+		return jsonrpc_error (id, -32602, "length_samples must be a positive integer");
+	}
+	if (length_bars && (*length_bars <= 0 || std::floor (*length_bars) != *length_bars || *length_bars > 100000)) {
+		return jsonrpc_error (id, -32602, "length_bars must be a positive whole number");
+	}
+
+	const bool move_markers    = hx_arg_bool (root, { "move_markers" }, true);
+	const bool move_tempo      = hx_arg_bool (root, { "move_tempo" }, true);
+	const bool move_automation = hx_arg_bool (root, { "move_automation" }, true);
+	const bool split           = hx_arg_bool (root, { "split" }, true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, &root, id, at_sample, at_bar, length_samples, length_bars, move_markers, move_tempo, move_automation, split] () -> std::string {
+		std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+		std::string                                 err;
+		if (!hx_time_resolve_tracks (*sess, root, routes, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+
+		Temporal::TempoMap::SharedPtr tm           = Temporal::TempoMap::fetch ();
+		ARDOUR::samplepos_t           start_sample = 0;
+		if (at_bar) {
+			start_sample = tm->sample_at (Temporal::BBT_Argument ((int)*at_bar, 1, 0));
+		} else {
+			start_sample = (ARDOUR::samplepos_t)std::llround (*at_sample);
+		}
+
+		ARDOUR::samplecnt_t len_samples = 0;
+		if (length_bars) {
+			const int           lb = (int)*length_bars;
+			ARDOUR::samplepos_t end_sample;
+			if (at_bar) {
+				end_sample = tm->sample_at (Temporal::BBT_Argument ((int)*at_bar + lb, 1, 0));
+			} else {
+				const Temporal::BBT_Time b = tm->bbt_at (Temporal::timepos_t (start_sample));
+				end_sample                 = tm->sample_at (Temporal::BBT_Argument (b.bars + lb, b.beats, b.ticks));
+			}
+			len_samples = end_sample - start_sample;
+		} else {
+			len_samples = (ARDOUR::samplecnt_t)std::llround (*length_samples);
+		}
+		if (len_samples <= 0) {
+			return jsonrpc_error (id, -32602, "computed insert length must be positive");
+		}
+
+		const Temporal::timepos_t pos (start_sample);
+		const Temporal::timecnt_t distance (len_samples, pos);
+
+		sess->begin_reversible_command ("insert time");
+
+		std::set<std::shared_ptr<ARDOUR::Playlist>> playlists;
+		for (auto const& r : routes) {
+			std::shared_ptr<ARDOUR::Track> trk = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+			if (trk && trk->playlist ()) {
+				playlists.insert (trk->playlist ());
+			}
+		}
+
+		for (auto const& pl : playlists) {
+			pl->clear_changes ();
+			pl->clear_owned_changes ();
+			if (split) {
+				pl->split (pos);
+			}
+			pl->shift (pos, distance, false);
+			std::vector<PBD::Command*> cmds;
+			pl->rdiff (cmds);
+			sess->add_commands (cmds);
+			sess->add_command (new PBD::StatefulDiffCommand (pl));
+		}
+
+		if (move_automation) {
+			for (auto const& r : routes) {
+				r->shift (pos, distance);
+			}
+		}
+
+		bool tempo_moved = false;
+		if (move_tempo) {
+			Temporal::TempoMap::WritableSharedPtr tmap (Temporal::TempoMap::write_copy ());
+			XMLNode&                              before (tmap->get_state ());
+			tmap->shift (pos, distance);
+			XMLNode& after (tmap->get_state ());
+			sess->add_command (new Temporal::TempoCommand ("insert time", &before, &after));
+			Temporal::TempoMap::update (tmap);
+			tempo_moved = true;
+		}
+
+		int markers_moved = 0;
+		if (move_markers) {
+			XMLNode&                       before (sess->locations ()->get_state ());
+			ARDOUR::Locations::LocationList copy (sess->locations ()->list ());
+			for (auto const& loc : copy) {
+				if (loc->locked ()) {
+					continue;
+				}
+				if (loc->start () >= pos) {
+					if (!loc->is_mark ()) {
+						loc->set_end (loc->end () + distance, false);
+					}
+					loc->set_start (loc->start () + distance, false);
+					++markers_moved;
+				}
+			}
+			if (markers_moved > 0) {
+				XMLNode& after (sess->locations ()->get_state ());
+				sess->add_command (new MementoCommand<ARDOUR::Locations> (*sess->locations (), &before, &after));
+			} else {
+				delete &before;
+			}
+		}
+
+		sess->commit_reversible_command ();
+
+		std::ostringstream st;
+		st << "{\"atSample\":" << start_sample << ",\"lengthSamples\":" << len_samples
+		   << ",\"tracksAffected\":" << routes.size () << ",\"playlistsAffected\":" << playlists.size ()
+		   << ",\"markersMoved\":" << markers_moved << ",\"tempoMoved\":" << (tempo_moved ? "true" : "false")
+		   << ",\"automationMoved\":" << (move_automation ? "true" : "false") << ",\"split\":" << (split ? "true" : "false")
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Inserted %1 samples at sample %2 (%3 tracks, %4 markers moved); one undo step", len_samples, start_sample, routes.size (), markers_moved), st.str ());
+	});
+}
+
+static std::string
+hx_session_delete_time (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "start", "end", "start_sample", "end_sample", "start_bar", "end_bar", "tracks", "move_markers", "move_tempo", "move_automation", "split" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<double> start_s, end_s, start_bar, end_bar;
+	if (!hx_arg_number (root, { "start", "start_sample" }, start_s) || !hx_arg_number (root, { "end", "end_sample" }, end_s) ||
+	    !hx_arg_number (root, { "start_bar" }, start_bar) || !hx_arg_number (root, { "end_bar" }, end_bar)) {
+		return jsonrpc_error (id, -32602, "start, end, start_bar and end_bar must be numbers");
+	}
+	if ((bool)start_s == (bool)start_bar) {
+		return jsonrpc_error (id, -32602, "provide exactly one of start (or start_sample) or start_bar");
+	}
+	if ((bool)end_s == (bool)end_bar) {
+		return jsonrpc_error (id, -32602, "provide exactly one of end (or end_sample) or end_bar");
+	}
+	if (start_s && (*start_s < 0 || std::floor (*start_s) != *start_s)) {
+		return jsonrpc_error (id, -32602, "start must be a non-negative integer");
+	}
+	if (end_s && (*end_s <= 0 || std::floor (*end_s) != *end_s)) {
+		return jsonrpc_error (id, -32602, "end must be a positive integer");
+	}
+	if (start_bar && (*start_bar < 1 || std::floor (*start_bar) != *start_bar || *start_bar > 100000)) {
+		return jsonrpc_error (id, -32602, "start_bar must be a whole number from 1");
+	}
+	if (end_bar && (*end_bar < 1 || std::floor (*end_bar) != *end_bar || *end_bar > 100000)) {
+		return jsonrpc_error (id, -32602, "end_bar must be a whole number from 1");
+	}
+
+	const bool move_markers    = hx_arg_bool (root, { "move_markers" }, true);
+	const bool move_tempo      = hx_arg_bool (root, { "move_tempo" }, true);
+	const bool move_automation = hx_arg_bool (root, { "move_automation" }, true);
+	const bool split           = hx_arg_bool (root, { "split" }, true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, &root, id, start_s, end_s, start_bar, end_bar, move_markers, move_tempo, move_automation, split] () -> std::string {
+		std::vector<std::shared_ptr<ARDOUR::Route>> routes;
+		std::string                                 err;
+		if (!hx_time_resolve_tracks (*sess, root, routes, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+
+		Temporal::TempoMap::SharedPtr tm           = Temporal::TempoMap::fetch ();
+		ARDOUR::samplepos_t           start_sample = start_bar ? tm->sample_at (Temporal::BBT_Argument ((int)*start_bar, 1, 0)) : (ARDOUR::samplepos_t)std::llround (*start_s);
+		ARDOUR::samplepos_t           end_sample   = end_bar ? tm->sample_at (Temporal::BBT_Argument ((int)*end_bar, 1, 0)) : (ARDOUR::samplepos_t)std::llround (*end_s);
+		if (end_sample <= start_sample) {
+			return jsonrpc_error (id, -32602, "end must be greater than start");
+		}
+
+		const ARDOUR::samplecnt_t len_samples = end_sample - start_sample;
+		const Temporal::timepos_t pos (start_sample);
+		const Temporal::timecnt_t duration (len_samples, pos);
+
+		sess->begin_reversible_command ("delete time");
+
+		std::set<std::shared_ptr<ARDOUR::Playlist>> playlists;
+		for (auto const& r : routes) {
+			std::shared_ptr<ARDOUR::Track> trk = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+			if (trk && trk->playlist ()) {
+				playlists.insert (trk->playlist ());
+			}
+		}
+
+		for (auto const& pl : playlists) {
+			XMLNode& before = pl->get_state ();
+			if (split) {
+				std::list<ARDOUR::TimelineRange> rl;
+				rl.push_back (ARDOUR::TimelineRange (pos, pos + duration, 0));
+				pl->cut (rl);
+				pl->shift (pos, -duration, true);
+			} else {
+				pl->shift (pos, -duration, false);
+			}
+			XMLNode& after = pl->get_state ();
+			sess->add_command (new MementoCommand<ARDOUR::Playlist> (*pl, &before, &after));
+		}
+
+		if (move_automation) {
+			for (auto const& r : routes) {
+				r->shift (pos, -duration);
+			}
+		}
+
+		int markers_moved   = 0;
+		int markers_removed = 0;
+		if (move_markers) {
+			XMLNode&                        before (sess->locations ()->get_state ());
+			ARDOUR::Locations::LocationList copy (sess->locations ()->list ());
+			std::list<ARDOUR::Location*>    kill_list;
+			bool                            changed = false;
+
+			for (auto const& loc : copy) {
+				if (loc->locked ()) {
+					continue;
+				}
+				if (!loc->is_mark ()) {
+					if (loc->start () >= pos && loc->end () < pos + duration) {
+						kill_list.push_back (loc);
+						++markers_removed;
+						changed = true;
+					} else {
+						bool loc_moved = false;
+						if (loc->start () >= pos && loc->start () < pos + duration) {
+							loc->set_start (pos, false);
+							loc_moved = true;
+						} else if (loc->start () >= pos + duration) {
+							loc->set_start (loc->start ().earlier (duration), false);
+							loc_moved = true;
+						}
+						if (loc->end () >= pos && loc->end () < pos + duration) {
+							loc->set_end (pos, false);
+							loc_moved = true;
+						} else if (loc->end () >= pos + duration) {
+							loc->set_end (loc->end ().earlier (duration), false);
+							loc_moved = true;
+						}
+						if (loc_moved) {
+							++markers_moved;
+							changed = true;
+						}
+					}
+				} else if (loc->start () >= pos && loc->start () < pos + duration) {
+					kill_list.push_back (loc);
+					++markers_removed;
+					changed = true;
+				} else if (loc->start () >= pos) {
+					loc->set_start (loc->start ().earlier (duration), false);
+					++markers_moved;
+					changed = true;
+				}
+			}
+
+			for (auto* loc : kill_list) {
+				sess->locations ()->remove (loc);
+			}
+
+			if (changed) {
+				XMLNode& after (sess->locations ()->get_state ());
+				sess->add_command (new MementoCommand<ARDOUR::Locations> (*sess->locations (), &before, &after));
+			} else {
+				delete &before;
+			}
+		}
+
+		bool tempo_moved = false;
+		if (move_tempo) {
+			Temporal::TempoMap::WritableSharedPtr tmap (Temporal::TempoMap::write_copy ());
+			XMLNode&                              before (tmap->get_state ());
+			if (tmap->remove_time (pos, duration)) {
+				XMLNode& after (tmap->get_state ());
+				sess->add_command (new Temporal::TempoCommand ("delete time", &before, &after));
+				Temporal::TempoMap::update (tmap);
+				tempo_moved = true;
+			} else {
+				delete &before;
+				Temporal::TempoMap::abort_update ();
+				Temporal::TempoMap::fetch ();
+			}
+		}
+
+		sess->commit_reversible_command ();
+
+		std::ostringstream st;
+		st << "{\"startSample\":" << start_sample << ",\"endSample\":" << end_sample << ",\"lengthSamples\":" << len_samples
+		   << ",\"tracksAffected\":" << routes.size () << ",\"playlistsAffected\":" << playlists.size ()
+		   << ",\"markersMoved\":" << markers_moved << ",\"markersRemoved\":" << markers_removed
+		   << ",\"tempoMoved\":" << (tempo_moved ? "true" : "false")
+		   << ",\"automationMoved\":" << (move_automation ? "true" : "false") << ",\"split\":" << (split ? "true" : "false")
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Deleted %1 samples from sample %2 to %3 (%4 tracks, %5 markers moved, %6 removed); one undo step", len_samples, start_sample, end_sample, routes.size (), markers_moved, markers_removed), st.str ());
+	});
+}
+
+static bool
+dispatch_hx_time_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "session/insert_time") {
+		response = hx_guarded (id, [&] () { return hx_session_insert_time (session, loop, root, id); });
+	} else if (tool_name == "session/delete_time") {
+		response = hx_guarded (id, [&] () { return hx_session_delete_time (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix time ---- */
+
 
 } // namespace
 
@@ -15090,6 +15473,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_time_tool_response; /* Hypnomix: insert/delete time */
+		if (dispatch_hx_time_tool_call (_session, _event_loop, tool_name, root, id, hx_time_tool_response)) {
+			return hx_time_tool_response;
 		}
 
 		std::string midi_region_tool_response;

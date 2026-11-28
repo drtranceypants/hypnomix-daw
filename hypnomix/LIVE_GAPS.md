@@ -159,3 +159,4 @@ format the user's free plug-ins come in.
   (`std::map<size_t,size_t>` plus an optional progress functor, guarded `if (_cb && ...)`).
 - A `set_mapping` render does not remap the gain envelope or fades and covers only the region's extent: remap both
   through the warp map and render from a whole-file region of the master source.
+- **Delete time / Insert time** (gap survey §3): built (`session_insert_time`, `session_delete_time` in `Hypnomix time` block, `hypnomix/tests/ripple_time_test.py`).

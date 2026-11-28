@@ -427,6 +427,16 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.
 
+## Hypnomix time
+
+Gap survey section 3 (Delete time / Insert time). Own block in `mcp_http_server.cc` (`dispatch_hx_time_tool_call`). Test:
+`hypnomix/tests/ripple_time_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `session_insert_time {at_sample \| at_bar, length_samples \| length_bars, tracks?, move_markers?, move_tempo?, move_automation?, split?}` | inserts time at the given sample or bar, optionally splitting intersected regions (`split`, default `true`), shifting regions, automation (`move_automation`, default `true`), unlocked markers/ranges (`move_markers`, default `true`), and the tempo map (`move_tempo`, default `true`); `tracks` limits region and automation shifts to a subset of track IDs or names (default all). Locked markers and regions stay put | yes: one undo step (including tempo map) |
+| `session_delete_time {start \| start_sample \| start_bar, end \| end_sample \| end_bar, tracks?, move_markers?, move_tempo?, move_automation?, split?}` | removes the time range and closes the gap across regions, automation, unlocked markers/ranges, and the tempo map; same options as `session_insert_time`. Locked markers and regions stay put | yes: one undo step (including tempo map) |
+
 ## Hypnomix devices: EQ cuts, glue controls, saturator
 
 No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,
