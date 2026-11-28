@@ -84,8 +84,9 @@ Notes:
 - On activation the MCP surface briefly tries the default port 4820 before moving to `--port`
   (upstream `new_mcp_http_protocol` starts the server before its state is set); it logs an error
   to stderr when 4820 is taken, and is harmless otherwise.
-- The WebSockets surface (upstream code) listens on all interfaces on port 3818, not only localhost.
-  Use `--no-websockets` until it is limited to 127.0.0.1 like MCP.
+- Both the WebSockets surface (fixed port 3818) and the MCP HTTP surface (default port 4820, `--port <n>`)
+  listen on `127.0.0.1` only, so other computers on the network cannot reach them. Neither surface has a
+  setting to change the bind address. Use `--no-websockets` to disable the WebSockets surface.
 - `session_export_mix` first lets the process thread run everything queued before it (mutes, faders, plug-in
   parameters, a playlist change's buffer refill) and then >= 100 ms of audio, so their declick ramps are not
   in the bounce.
