@@ -11493,7 +11493,7 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 }
 
 static bool
-dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	/* Hypnomix: an export rolls the transport itself; a stop or locate in the middle silently cuts the bounce
 	 * short (a scan would then judge a half-silent mix). Only reading the state is allowed meanwhile. */
@@ -15091,7 +15091,7 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		}
 
 		std::string transport_tool_response;
-		if (dispatch_transport_tool_call (_session, tool_name, root, id, transport_tool_response)) {
+		if (dispatch_transport_tool_call (_session, _event_loop, tool_name, root, id, transport_tool_response)) {
 			return transport_tool_response;
 		}
 
