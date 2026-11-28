@@ -58,6 +58,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **Richer plug-in control descriptions and inline displays** (branch `neon/r16-eng-plugin-controls`):
+  `plugin_get_description` adds `default`, `unit`, `step`, `stepKind`, and `group` (LV2 port group / Lua parameter
+  group) to each parameter; new `plugin_inline_display` renders a plug-in's inline display off the audio thread as a
+  base64 PNG (rate-limited to 10 calls/s per plug-in). Test: `hypnomix/tests/plugin_controls_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 

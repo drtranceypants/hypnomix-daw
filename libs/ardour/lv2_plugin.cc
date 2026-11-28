@@ -2097,6 +2097,60 @@ LV2Plugin::get_property_descriptor(uint32_t id) const
 	return Plugin::get_property_descriptor(id);
 }
 
+std::string
+LV2Plugin::parameter_group (uint32_t port_index) const
+{
+	const LilvPort* pport = lilv_plugin_get_port_by_index (_impl->plugin, port_index);
+	if (!pport) {
+		return std::string ();
+	}
+	std::string group_name;
+	LilvNodes* groups = lilv_port_get_value (_impl->plugin, pport, _world.groups_group);
+	if (groups) {
+		if (lilv_nodes_size (groups) > 0) {
+			const LilvNode* group   = lilv_nodes_get_first (groups);
+			LilvNode*       grpname = lilv_world_get (_world.world, group, _world.rdfs_label, NULL);
+			if (grpname) {
+				group_name = lilv_node_as_string (grpname);
+				lilv_node_free (grpname);
+			}
+		}
+		lilv_nodes_free (groups);
+	}
+	return group_name;
+}
+
+/* Hypnomix: the LV2 units ParameterDescriptor::Unit has no value for (units:ms, units:pc) */
+std::string
+LV2Plugin::parameter_unit (uint32_t port_index) const
+{
+	const LilvPort* pport = lilv_plugin_get_port_by_index (_impl->plugin, port_index);
+	if (!pport) {
+		return std::string ();
+	}
+	std::string unit;
+	LilvNodes*  units = lilv_port_get_value (_impl->plugin, pport, _world.units_unit);
+	if (units) {
+		LILV_FOREACH (nodes, i, units) {
+			const LilvNode* u = lilv_nodes_get (units, i);
+			if (!lilv_node_is_uri (u)) {
+				continue;
+			}
+			const std::string uri = lilv_node_as_uri (u);
+			if (uri == LV2_UNITS_PREFIX "ms") {
+				unit = "ms";
+			} else if (uri == LV2_UNITS_PREFIX "pc") {
+				unit = "%";
+			}
+			if (!unit.empty ()) {
+				break;
+			}
+		}
+		lilv_nodes_free (units);
+	}
+	return unit;
+}
+
 static void
 load_parameter_descriptor_units(LilvWorld* lworld, ParameterDescriptor& desc, const LilvNodes* units)
 {
