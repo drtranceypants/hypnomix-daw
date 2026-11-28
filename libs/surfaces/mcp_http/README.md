@@ -625,6 +625,19 @@ In Copilot CLI:
 - Selected-region targeting is not implemented yet.
 - This surface is experimental and will evolve based on user feedback.
 
+## Hypnomix solo
+
+Solo isolate, solo safe, listen (AFL/PFL through the monitor section), solo mode switching, and clearing all solos:
+
+- `track_set_solo_isolate(track_id, on)`: keep a track or bus audible when another track is soloed.
+- `track_set_solo_safe(track_id, on)`: prevent a track or bus from being soloed.
+- `track_set_listen(track_id, on)`: toggle AFL/PFL listen on a track or bus (requires the monitor section and solo mode `after_fader` or `pre_fader`; the monitor bus then carries only the listened routes).
+- `session_set_solo_mode(mode)`: switch solo mode between `in_place`, `after_fader`, and `pre_fader` (`after_fader`/`pre_fader` require the monitor section).
+- `session_clear_solos()`: clear all active solos and listens across the session.
+- `session_set_monitor_section(on)`: add or remove the session monitor section.
+
+`track_get_info` also includes `soloIsolate`, `soloSafe`, and `listen`; `session_get_info` includes `soloMode` and `monitorSection`.
+
 ## Safety
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.

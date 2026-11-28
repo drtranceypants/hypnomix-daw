@@ -66,6 +66,8 @@ run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
 # Latency and buffer info over MCP: engine_get_latency, track_get_latency, session_get_info.buffer_size
 run latency "$PY" hypnomix/tests/latency_test.py --engine hypnomix/engine/engine-dev --port 5027 --scratch "$SCR/latency"
+# Solo isolate, solo safe, listen (AFL/PFL), solo modes, clear solos, monitor section
+run solo_modes "$PY" hypnomix/tests/solo_modes_test.py --engine hypnomix/engine/engine-dev --port 5029 --scratch "$SCR/solo-modes"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

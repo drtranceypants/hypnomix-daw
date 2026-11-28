@@ -8078,6 +8078,241 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "track_set_solo_isolate",
+      "description": "Enable or disable solo isolate on a track or bus. A solo-isolated track stays audible when other tracks are soloed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route ID from tracks_list."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "True to enable solo isolate, false to disable."
+          }
+        },
+        "required": [
+          "track_id",
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "soloIsolate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_set_solo_safe",
+      "description": "Enable or disable solo safe on a track or bus. A solo-safe track ignores solo commands.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route ID from tracks_list."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "True to enable solo safe, false to disable."
+          }
+        },
+        "required": [
+          "track_id",
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "soloSafe": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_set_listen",
+      "description": "Enable or disable pre/after-fader listen on a track or bus through the monitor section. Requires the monitor section and solo mode after_fader or pre_fader (session_set_solo_mode).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route ID from tracks_list."
+          },
+          "on": {
+            "type": "boolean",
+            "description": "True to enable listen, false to disable."
+          }
+        },
+        "required": [
+          "track_id",
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "boolean"
+          },
+          "listenPosition": {
+            "type": "string",
+            "enum": [
+              "after_fader",
+              "pre_fader"
+            ]
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_set_solo_mode",
+      "description": "Set the session solo mode to in_place, after_fader, or pre_fader. after_fader and pre_fader require the monitor section.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "in_place",
+              "after_fader",
+              "pre_fader"
+            ],
+            "description": "Solo mode: in_place (SIP), after_fader (AFL), or pre_fader (PFL)."
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "monitorSection": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_clear_solos",
+      "description": "Clear all active solos and listens across the session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "cleared": {
+            "type": "boolean"
+          },
+          "soloing": {
+            "type": "boolean"
+          },
+          "listening": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_set_monitor_section",
+      "description": "Enable or disable the session monitor section (needed for after-fader and pre-fader listen).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "description": "True to add the monitor section, false to remove it."
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "monitorSection": {
+            "type": "boolean"
+          },
+          "soloMode": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

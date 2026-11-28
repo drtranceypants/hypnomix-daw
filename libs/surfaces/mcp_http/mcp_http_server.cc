@@ -114,6 +114,8 @@
 #include "ardour/audio_port.h"
 #include "ardour/port_set.h"
 #include "ardour/send.h"
+#include "ardour/solo_isolate_control.h"
+#include "ardour/solo_safe_control.h"
 #include "ardour/bundle.h"
 #include "ardour/io.h"
 #include "ardour/selection.h"
@@ -521,6 +523,10 @@ transport_tempo_bpm (ARDOUR::Session& session)
 static std::string
 session_info_json (ARDOUR::Session& session)
 {
+	const char* solo_mode = "in_place";
+	if (ARDOUR::Config->get_solo_control_is_listen_control ()) {
+		solo_mode = (ARDOUR::Config->get_listen_position () == ARDOUR::PreFaderListen) ? "pre_fader" : "after_fader";
+	}
 	ARDOUR::AudioEngine* ae       = ARDOUR::AudioEngine::instance ();
 	const uint32_t       buf_size = ae ? ae->samples_per_cycle () : 0;
 	std::ostringstream   ss;
@@ -529,6 +535,8 @@ session_info_json (ARDOUR::Session& session)
 	   << ",\"buffer_size\":" << buf_size
 	   << ",\"tempoBpm\":" << transport_tempo_bpm (session)
 	   << ",\"transport\":" << transport_state_json (session)
+	   << ",\"soloMode\":\"" << solo_mode << "\""
+	   << ",\"monitorSection\":" << (session.monitor_out () ? "true" : "false")
 	   << "}";
 	return ss.str ();
 }
@@ -2900,6 +2908,30 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 		ss << (solo->get_value () > 0.5 ? "true" : "false");
 	} else {
 		ss << "null";
+	}
+
+	std::shared_ptr<ARDOUR::SoloIsolateControl> solo_isolate = route->solo_isolate_control ();
+	ss << ",\"soloIsolate\":";
+	if (solo_isolate) {
+		ss << (solo_isolate->solo_isolated () ? "true" : "false");
+	} else {
+		ss << "null";
+	}
+
+	std::shared_ptr<ARDOUR::SoloSafeControl> solo_safe = route->solo_safe_control ();
+	ss << ",\"soloSafe\":";
+	if (solo_safe) {
+		ss << (solo_safe->solo_safe () ? "true" : "false");
+	} else {
+		ss << "null";
+	}
+
+	ss << ",\"listen\":";
+	if (route->is_master () || route->is_monitor ()) {
+		ss << "null";
+	} else {
+		std::shared_ptr<ARDOUR::InternalSend> ms = route->monitor_send ();
+		ss << ((ms && ms->active ()) ? "true" : "false");
 	}
 
 	ss << ",\"recEnabled\":";
@@ -10538,6 +10570,239 @@ dispatch_hx_scenes_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 
 /* ---- end of Hypnomix scenes ---- */
 
+/* ==== Hypnomix solo: track_set_solo_isolate, track_set_solo_safe, track_set_listen,
+ * session_set_solo_mode, session_clear_solos, session_set_monitor_section ==== */
+
+static const char*
+hx_solo_mode_name ()
+{
+	if (!ARDOUR::Config->get_solo_control_is_listen_control ()) {
+		return "in_place";
+	}
+	return (ARDOUR::Config->get_listen_position () == ARDOUR::PreFaderListen) ? "pre_fader" : "after_fader";
+}
+
+static bool
+hx_solo_req_bool (const pt::ptree& root, const char* key, bool& out, std::string& err)
+{
+	std::optional<bool> v = get_optional_std<bool> (root, std::string ("params.arguments.") + key);
+	if (!v) {
+		err = std::string ("Missing boolean ") + key;
+		return false;
+	}
+	out = *v;
+	return true;
+}
+
+static std::string
+hx_track_set_solo_isolate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_arg_string (root, { "track_id", "id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	bool        on = false;
+	std::string err;
+	if (!hx_solo_req_bool (root, "on", on, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, rid, on, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found (track_id must be a route id from tracks_list)");
+		}
+		if (route->is_master () || route->is_monitor () || !route->solo_isolate_control ()) {
+			return jsonrpc_error (id, -32602, "Solo isolate is not supported for this route");
+		}
+		route->solo_isolate_control ()->set_value (on ? 1.0 : 0.0, PBD::Controllable::UseGroup);
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"soloIsolate\":" << (on ? "true" : "false")
+		   << "}";
+		return hx_result (id, on ? "Solo isolate enabled" : "Solo isolate disabled", ss.str ());
+	});
+}
+
+static std::string
+hx_track_set_solo_safe (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_arg_string (root, { "track_id", "id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	bool        on = false;
+	std::string err;
+	if (!hx_solo_req_bool (root, "on", on, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, rid, on, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found (track_id must be a route id from tracks_list)");
+		}
+		if (route->is_master () || route->is_monitor () || !route->solo_safe_control ()) {
+			return jsonrpc_error (id, -32602, "Solo safe is not supported for this route");
+		}
+		route->solo_safe_control ()->set_value (on ? 1.0 : 0.0, PBD::Controllable::UseGroup);
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"soloSafe\":" << (route->solo_safe_control ()->solo_safe () ? "true" : "false")
+		   << "}";
+		return hx_result (id, on ? "Solo safe enabled" : "Solo safe disabled", ss.str ());
+	});
+}
+
+static std::string
+hx_track_set_listen (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string rid = hx_arg_string (root, { "track_id", "id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	bool        on = false;
+	std::string err;
+	if (!hx_solo_req_bool (root, "on", on, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, rid, on, id] () -> std::string {
+		if (!sess->monitor_out ()) {
+			return jsonrpc_error (id, -32602, "This session has no monitor section; call session_set_monitor_section with on=true to turn it on.");
+		}
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found (track_id must be a route id from tracks_list)");
+		}
+		if (route->is_master () || route->is_monitor ()) {
+			return jsonrpc_error (id, -32602, "Listen is not supported for this route");
+		}
+		if (!route->monitor_send () || !route->solo_control ()) {
+			return jsonrpc_error (id, -32602, "This route has no monitor send");
+		}
+		if (!ARDOUR::Config->get_solo_control_is_listen_control ()) {
+			return jsonrpc_error (id, -32602, "Listen needs solo mode after_fader or pre_fader; call session_set_solo_mode first.");
+		}
+		/* In listen mode the solo control is the listen control (as on the mixer strip): going through it
+		 * activates the monitor send and makes the session count the listener, so the monitor bus drops
+		 * the master mix and carries only the listened routes. Activating the send directly would not. */
+		sess->set_control (route->solo_control (), on ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+		const char* pos = (ARDOUR::Config->get_listen_position () == ARDOUR::PreFaderListen) ? "pre_fader" : "after_fader";
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"listen\":" << (on ? "true" : "false")
+		   << ",\"listenPosition\":\"" << pos << "\""
+		   << "}";
+		return hx_result (id, on ? "Listen enabled" : "Listen disabled", ss.str ());
+	});
+}
+
+static std::string
+hx_session_set_solo_mode (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string mode = hx_arg_string (root, { "mode" }).value_or ("");
+	if (mode != "in_place" && mode != "after_fader" && mode != "pre_fader") {
+		return jsonrpc_error (id, -32602, "mode must be in_place, after_fader, or pre_fader");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, mode, id] () -> std::string {
+		if (mode == "in_place") {
+			ARDOUR::Config->set_solo_control_is_listen_control (false);
+		} else {
+			if (!sess->monitor_out ()) {
+				return jsonrpc_error (id, -32602, "Solo listen mode needs a monitor section; call session_set_monitor_section with on=true to turn it on.");
+			}
+			ARDOUR::Config->set_listen_position (mode == "pre_fader" ? ARDOUR::PreFaderListen : ARDOUR::AfterFaderListen);
+			ARDOUR::Config->set_solo_control_is_listen_control (true);
+		}
+		std::ostringstream ss;
+		ss << "{\"mode\":\"" << hx_solo_mode_name () << "\""
+		   << ",\"monitorSection\":" << (sess->monitor_out () ? "true" : "false")
+		   << "}";
+		return hx_result (id, std::string ("Solo mode set to ") + hx_solo_mode_name (), ss.str ());
+	});
+}
+
+static std::string
+hx_session_clear_solos (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& id)
+{
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id] () -> std::string {
+		sess->cancel_all_solo ();
+		std::shared_ptr<ARDOUR::RouteList const> routes = sess->get_routes ();
+		if (routes) {
+			for (auto const& r : *routes) {
+				if (r && r->monitor_send () && r->monitor_send ()->active ()) {
+					r->monitor_send ()->deactivate ();
+				}
+			}
+		}
+		std::ostringstream ss;
+		ss << "{\"cleared\":true"
+		   << ",\"soloing\":" << (sess->soloing () ? "true" : "false")
+		   << ",\"listening\":" << (sess->listening () ? "true" : "false")
+		   << "}";
+		return hx_result (id, "All solos cleared", ss.str ());
+	});
+}
+
+static std::string
+hx_session_set_monitor_section (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	bool        on = false;
+	std::string err;
+	if (!hx_solo_req_bool (root, "on", on, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, on, id] () -> std::string {
+		if (on && !sess->monitor_out ()) {
+			if (ARDOUR::Config->get_use_monitor_bus ()) {
+				ARDOUR::Config->set_use_monitor_bus (false);
+			}
+			ARDOUR::Config->set_use_monitor_bus (true);
+		} else if (!on && sess->monitor_out ()) {
+			if (!ARDOUR::Config->get_use_monitor_bus ()) {
+				ARDOUR::Config->set_use_monitor_bus (true);
+			}
+			ARDOUR::Config->set_use_monitor_bus (false);
+		}
+		const bool has_mon = (sess->monitor_out () != nullptr);
+		std::ostringstream ss;
+		ss << "{\"monitorSection\":" << (has_mon ? "true" : "false")
+		   << ",\"soloMode\":\"" << hx_solo_mode_name () << "\""
+		   << "}";
+		return hx_result (id, has_mon ? "Monitor section enabled" : "Monitor section disabled", ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_solo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "track/set_solo_isolate") {
+		response = hx_guarded (id, [&] () { return hx_track_set_solo_isolate (session, loop, root, id); });
+	} else if (tool_name == "track/set_solo_safe") {
+		response = hx_guarded (id, [&] () { return hx_track_set_solo_safe (session, loop, root, id); });
+	} else if (tool_name == "track/set_listen") {
+		response = hx_guarded (id, [&] () { return hx_track_set_listen (session, loop, root, id); });
+	} else if (tool_name == "session/set_solo_mode") {
+		response = hx_guarded (id, [&] () { return hx_session_set_solo_mode (session, loop, root, id); });
+	} else if (tool_name == "session/clear_solos") {
+		response = hx_guarded (id, [&] () { return hx_session_clear_solos (session, loop, id); });
+	} else if (tool_name == "session/set_monitor_section") {
+		response = hx_guarded (id, [&] () { return hx_session_set_monitor_section (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix solo ---- */
+
 
 } // namespace
 
@@ -15786,6 +16051,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_scenes_tool_response; /* Hypnomix: scenes */
 		if (dispatch_hx_scenes_tool_call (_session, _event_loop, tool_name, root, id, hx_scenes_tool_response)) {
 			return hx_scenes_tool_response;
+		}
+
+		std::string hx_solo_tool_response; /* Hypnomix: solo modes and listen */
+		if (dispatch_hx_solo_tool_call (_session, _event_loop, tool_name, root, id, hx_solo_tool_response)) {
+			return hx_solo_tool_response;
 		}
 
 		std::string midi_region_tool_response;
