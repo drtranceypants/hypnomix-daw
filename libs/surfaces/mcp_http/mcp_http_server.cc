@@ -10796,6 +10796,7 @@ MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug
 	, _context (0)
 	, _running (false)
 {
+	hx_plugin_editor_set_event_loop (event_loop);
 	memset (_protocols, 0, sizeof (_protocols));
 	memset (&_info, 0, sizeof (_info));
 }
@@ -10994,6 +10995,7 @@ MCPHttpServer::~MCPHttpServer ()
 {
 	stop ();
 	hx_plugin_editor_close_all ();
+	hx_plugin_editor_set_event_loop (nullptr);
 }
 
 int
