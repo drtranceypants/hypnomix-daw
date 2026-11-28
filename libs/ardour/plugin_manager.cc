@@ -1497,6 +1497,16 @@ PluginManager::au_refresh (bool cache_only)
 	std::vector<AUv2DescStr> audesc;
 	auv2_list_plugins (audesc);
 
+	if (const char* au_manu = getenv ("HYPNOMIX_AU_MANU_FILTER")) {
+		if (*au_manu) {
+			std::string want (au_manu);
+			audesc.erase (
+				std::remove_if (audesc.begin (), audesc.end (),
+				                [&] (AUv2DescStr const& d) { return d.manu != want; }),
+				audesc.end ());
+		}
+	}
+
 	/* successful, re-enabled AU support */
 	Config->set_use_audio_units (true);
 	Config->save_state();

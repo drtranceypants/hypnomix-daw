@@ -57,6 +57,7 @@ env.update({
     "HYPNOMIX_DISKCARE": "off",
     "HYPNOMIX_VST3_PATH": vst3_dir,
     "HYPNOMIX_VST2_PATH": vst2_dir,
+    "HYPNOMIX_AU_MANU_FILTER": "appl",
     "LV2_PATH": os.path.join(TOP, "build", "libs", "LV2"),
 })
 
@@ -128,17 +129,35 @@ try:
               cl0_err is None and cl0 and cl0.get("open") is False,
               cl0_err or json.dumps(cl0))
 
-        # 2. Optional: check if a system Apple AU is available; if so, test open -> state -> close
+        # 2. Scan Apple system AUs only (HYPNOMIX_AU_MANU_FILTER=appl) and test open/state/close/teardown
+        scan_start, scan_err = tool("plugin_rescan", {"formats": ["au"], "force": True})
+        if scan_err is None and scan_start and scan_start.get("started"):
+            deadline = time.time() + 60.0
+            while time.time() < deadline:
+                st_scan, st_scan_err = tool("plugin_scan_status")
+                if st_scan_err is not None or not (st_scan or {}).get("scanning"):
+                    break
+                time.sleep(0.1)
+
         au_list, au_err = tool("plugin_list_available", {"type": "au"})
-        apple_aus = [p for p in (au_list or {}).get("plugins", []) if p.get("creator") == "Apple"]
+        aus = (au_list or {}).get("plugins", [])
+        apple_aus = [p for p in aus if "Apple" in (p.get("creator") or "")]
+        check("Apple system AUs discovered via HYPNOMIX_AU_MANU_FILTER=appl",
+              au_err is None and len(apple_aus) > 0,
+              au_err or f"count={len(apple_aus)} creators={sorted(set(p.get('creator', '') for p in aus))[:5]}")
         if apple_aus:
-            au = apple_aus[0]
+            # Prefer a simple effect like AUDelay or AUBandpass
+            au = next((p for p in apple_aus if p.get("name") in ("AUDelay", "AUBandpass", "AUHighpass")), apple_aus[0])
             _, au_add_err = tool("plugin_add", {"id": track_id, "uniqueId": au["uniqueId"]})
+            check("added Apple system AU to track", au_add_err is None,
+                  au_add_err or f"{au.get('name')} ({au.get('creator')})")
             if au_add_err is None:
                 op, op_err = tool("plugin_editor_open", {"track": track_id, "plugin": 1})
                 check("system Apple AU plugin_editor_open succeeds",
                       op_err is None and op and op.get("open") is True and "EdTrack - " in op.get("title", ""),
                       op_err or json.dumps(op))
+                # Let the 16ms Cocoa pump run a few ticks while open
+                time.sleep(0.15)
                 st1, st1_err = tool("plugin_editor_state", {"track": track_id, "plugin": 1})
                 check("system Apple AU plugin_editor_state reports open=true",
                       st1_err is None and st1 and st1.get("open") is True,
@@ -147,17 +166,45 @@ try:
                 check("system Apple AU plugin_editor_close closes window",
                       cl1_err is None and cl1 and cl1.get("open") is False and cl1.get("closed") is True,
                       cl1_err or json.dumps(cl1))
-            else:
-                print(f"skip - system Apple AU add failed ({au_add_err})", flush=True)
-        else:
-            print("skip - no system Apple AU discovered in isolated scan; AU open/state/close skipped", flush=True)
+
+                # Teardown on plugin_remove while editor is open
+                op2, op2_err = tool("plugin_editor_open", {"track": track_id, "plugin": 1})
+                _, rem_err = tool("plugin_remove", {"id": track_id, "pluginIndex": 1})
+                time.sleep(0.1)
+                info_after_rem, info_rem_err = tool("session_get_info")
+                check("plugin_remove tears down open AU editor cleanly",
+                      op2_err is None and rem_err is None and info_rem_err is None and info_after_rem is not None,
+                      op2_err or rem_err or info_rem_err or "")
+
+                # Teardown on track_remove while editor is open
+                _, au_add2_err = tool("plugin_add", {"id": track_id, "uniqueId": au["uniqueId"]})
+                op3, op3_err = tool("plugin_editor_open", {"track": track_id, "plugin": 1})
+                _, del_err = tool("track_remove", {"id": track_id, "confirm": True})
+                time.sleep(0.1)
+                info_after_del, info_del_err = tool("session_get_info")
+                check("track_remove tears down open AU editor cleanly",
+                      au_add2_err is None and op3_err is None and del_err is None and info_del_err is None and info_after_del is not None,
+                      au_add2_err or op3_err or del_err or info_del_err or "")
+
+                # Leave an editor open for session-close teardown (verified by clean SIGTERM exit)
+                _, tr2_err = tool("tracks_add", {"type": "audio", "name": "CloseTrack", "count": 1, "inputChannels": 2, "outputChannels": 2})
+                tl2, _ = tool("tracks_list", {"includeHidden": True})
+                track2_id = next((t.get("id", "") for t in (tl2 or {}).get("tracks", []) if t.get("name") == "CloseTrack"), "")
+                if tr2_err is None and track2_id:
+                    _, au_add3_err = tool("plugin_add", {"id": track2_id, "uniqueId": au["uniqueId"]})
+                    op4, op4_err = tool("plugin_editor_open", {"track": track2_id, "plugin": 0})
+                    check("opened AU editor before session close",
+                          au_add3_err is None and op4_err is None and (op4 or {}).get("open") is True,
+                          au_add3_err or op4_err or json.dumps(op4))
 finally:
     if proc.poll() is None:
         proc.send_signal(signal.SIGTERM)
         try:
-            proc.wait(30)
+            rc = proc.wait(30)
+            check("engine exits cleanly on SIGTERM with open AU editor", rc == 0, f"rc={rc}")
         except subprocess.TimeoutExpired:
             proc.kill()
+            check("engine exits cleanly on SIGTERM with open AU editor", False, "timeout")
 
 print(f"\n{len(PASSES)} passed, {len(FAILS)} failed  (scratch {scratch})")
 sys.exit(len(FAILS))
