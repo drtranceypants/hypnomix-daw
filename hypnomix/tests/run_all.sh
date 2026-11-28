@@ -66,6 +66,8 @@ run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev
 run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engine/engine-dev --port 5071 --scratch "$SCR/plugin-scan"
 # Richer plug-in control descriptions and inline display PNGs over MCP
 run plugin_controls "$PY" hypnomix/tests/plugin_controls_test.py --engine hypnomix/engine/engine-dev --port 5072 --scratch "$SCR/plugin-controls"
+# Native plug-in editor windows over MCP (r24-eng-plugin-editor-windows)
+run plugin_editor "$PY" hypnomix/tests/plugin_editor_test.py --engine hypnomix/engine/engine-dev --port 5162 --scratch "$SCR/plugin-editor"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

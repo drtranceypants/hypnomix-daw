@@ -140,6 +140,7 @@
 #include "ardour/export_channel.h"
 
 #include "hx_meters.h"
+#include "hx_plugin_editor.h"
 #include "mcp_http_server.h"
 
 namespace pt = boost::property_tree;
@@ -10799,8 +10800,199 @@ MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug
 	memset (&_info, 0, sizeof (_info));
 }
 
+static bool
+hx_resolve_plugin_insert_for_editor (
+    ARDOUR::Session&                      session,
+    const pt::ptree&                      root,
+    std::shared_ptr<ARDOUR::Route>&       route_out,
+    std::shared_ptr<ARDOUR::PluginInsert>& insert_out,
+    std::string&                          err_out)
+{
+	std::string track_id = root.get<std::string> ("params.arguments.track", "");
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.id", "");
+	}
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.track_id", "");
+	}
+	if (track_id.empty ()) {
+		err_out = "Missing track id";
+		return false;
+	}
+	route_out = route_by_mcp_id (session, track_id);
+	if (!route_out) {
+		err_out = "Track not found";
+		return false;
+	}
+
+	std::optional<int64_t> idx_opt = get_optional_std<int64_t> (root, "params.arguments.plugin");
+	if (!idx_opt) {
+		idx_opt = get_optional_std<int64_t> (root, "params.arguments.index");
+	}
+	if (!idx_opt) {
+		idx_opt = get_optional_std<int64_t> (root, "params.arguments.pluginIndex");
+	}
+	std::string proc_id = root.get<std::string> ("params.arguments.processor_id", "");
+
+	if (idx_opt) {
+		if (*idx_opt < 0) {
+			err_out = "Invalid plugin index";
+			return false;
+		}
+		std::shared_ptr<ARDOUR::Processor> proc = route_out->nth_plugin ((uint32_t)*idx_opt);
+		insert_out = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!insert_out) {
+			err_out = "Plug-in not found at index";
+			return false;
+		}
+		return true;
+	}
+	if (!proc_id.empty ()) {
+		for (uint32_t i = 0;; ++i) {
+			std::shared_ptr<ARDOUR::Processor> proc = route_out->nth_plugin (i);
+			if (!proc) {
+				break;
+			}
+			if (proc->id ().to_s () == proc_id) {
+				insert_out = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+				if (insert_out) {
+					return true;
+				}
+			}
+		}
+		err_out = "Plug-in not found";
+		return false;
+	}
+	err_out = "Missing plugin index";
+	return false;
+}
+
+static std::string
+hx_plugin_editor_tool_open (ARDOUR::Session& session, PBD::EventLoop* event_loop, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	const std::string   title = route->name () + " - " + insert->name ();
+	HxPluginEditorState st;
+	std::string         err;
+	bool                ok = false;
+
+	auto do_open = [&] () {
+		ok = hx_plugin_editor_open (insert, title, st, err);
+	};
+
+	if (event_loop) {
+		std::mutex              mu;
+		std::condition_variable cv;
+		bool                    done = false;
+		const bool              queued = event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
+			do_open ();
+			std::lock_guard<std::mutex> lk (mu);
+			done = true;
+			cv.notify_one ();
+		});
+		if (queued) {
+			std::unique_lock<std::mutex> lk (mu);
+			cv.wait (lk, [&] { return done; });
+		} else {
+			do_open ();
+		}
+	} else {
+		do_open ();
+	}
+
+	if (!ok) {
+		return jsonrpc_error (id, -32000, err.empty () ? "this plug-in has no window; use its controls" : err);
+	}
+	std::ostringstream res;
+	res << "{\"ok\":true"
+	    << ",\"open\":" << (st.open ? "true" : "false")
+	    << ",\"title\":\"" << json_escape (st.title) << "\""
+	    << ",\"width\":" << st.width
+	    << ",\"height\":" << st.height
+	    << "}";
+	return hx_result (id, "Plug-in editor opened", res.str ());
+}
+
+static std::string
+hx_plugin_editor_tool_close (ARDOUR::Session& session, PBD::EventLoop* event_loop, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	bool closed = false;
+	auto do_close = [&] () {
+		closed = hx_plugin_editor_close (insert);
+	};
+	if (event_loop) {
+		std::mutex              mu;
+		std::condition_variable cv;
+		bool                    done = false;
+		const bool              queued = event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
+			do_close ();
+			std::lock_guard<std::mutex> lk (mu);
+			done = true;
+			cv.notify_one ();
+		});
+		if (queued) {
+			std::unique_lock<std::mutex> lk (mu);
+			cv.wait (lk, [&] { return done; });
+		} else {
+			do_close ();
+		}
+	} else {
+		do_close ();
+	}
+	std::ostringstream res;
+	res << "{\"ok\":true,\"open\":false,\"closed\":" << (closed ? "true" : "false") << "}";
+	return hx_result (id, "Plug-in editor closed", res.str ());
+}
+
+static std::string
+hx_plugin_editor_tool_state (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::shared_ptr<ARDOUR::Route>        route;
+	std::shared_ptr<ARDOUR::PluginInsert> insert;
+	std::string                           resolve_err;
+	if (!hx_resolve_plugin_insert_for_editor (session, root, route, insert, resolve_err)) {
+		return jsonrpc_error (id, -32602, resolve_err);
+	}
+	HxPluginEditorState st = hx_plugin_editor_state (insert);
+	std::ostringstream  res;
+	res << "{\"ok\":true"
+	    << ",\"open\":" << (st.open ? "true" : "false")
+	    << ",\"title\":\"" << json_escape (st.title) << "\""
+	    << ",\"width\":" << st.width
+	    << ",\"height\":" << st.height
+	    << "}";
+	return hx_result (id, "Plug-in editor state", res.str ());
+}
+
+static bool
+dispatch_hx_plugin_editor_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/editor_open") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_open (session, event_loop, root, id); });
+	} else if (tool_name == "plugin/editor_close") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_close (session, event_loop, root, id); });
+	} else if (tool_name == "plugin/editor_state") {
+		response = hx_guarded (id, [&] () { return hx_plugin_editor_tool_state (session, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
 MCPHttpServer::~MCPHttpServer ()
 {
+	hx_plugin_editor_close_all ();
 	stop ();
 }
 
@@ -16033,6 +16225,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_inline_display_response; /* Hypnomix: plug-in inline display */
 		if (dispatch_hx_inline_display_tool_call (_session, _event_loop, tool_name, root, id, hx_inline_display_response)) {
 			return hx_inline_display_response;
+		}
+
+		std::string hx_editor_response; /* Hypnomix: native plug-in editor windows */
+		if (dispatch_hx_plugin_editor_tool_call (_session, _event_loop, tool_name, root, id, hx_editor_response)) {
+			return hx_editor_response;
 		}
 
 		std::string midi_region_tool_response;

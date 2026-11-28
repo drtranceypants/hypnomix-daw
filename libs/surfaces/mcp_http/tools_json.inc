@@ -7826,6 +7826,166 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_editor_open",
+      "title": "Open Plug-in Editor Window",
+      "description": "Open a native macOS floating editor window for a VST3 or AU plug-in on a track, or return an error if the plug-in has no window.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "title",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_editor_close",
+      "title": "Close Plug-in Editor Window",
+      "description": "Close an open native plug-in editor window for a plug-in on a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "closed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_editor_state",
+      "title": "Plug-in Editor Window State",
+      "description": "Report whether a native plug-in editor window is currently open, along with its title and pixel size.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "plugin": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track",
+          "plugin"
+        ],
+        "additionalProperties": true
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "ok",
+          "open",
+          "title",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

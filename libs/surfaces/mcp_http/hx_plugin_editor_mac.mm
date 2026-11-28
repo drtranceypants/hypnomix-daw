@@ -1,0 +1,296 @@
+#include "hx_plugin_editor.h"
+
+#ifdef __APPLE__
+
+#import <AudioToolbox/AudioToolbox.h>
+#import <AudioUnit/AUCocoaUIView.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreAudioKit/CoreAudioKit.h>
+
+#include <algorithm>
+#include <map>
+#include <mutex>
+
+#include "pbd/signals.h"
+
+#include "ardour/plugin.h"
+#include "ardour/plugin_insert.h"
+
+#ifdef AUDIOUNIT_SUPPORT
+#include "ardour/audio_unit.h"
+#include "CAAudioUnit.h"
+#endif
+
+#ifdef VST3_SUPPORT
+#include "ardour/vst3_plugin.h"
+#endif
+
+namespace {
+
+struct EditorRecord {
+	NSPanel*                      panel   = nullptr;
+	std::string                   title;
+	int                           width   = 0;
+	int                           height  = 0;
+	bool                          is_vst3 = false;
+	std::weak_ptr<ARDOUR::Plugin> weak_plugin;
+	PBD::ScopedConnection         drop_conn;
+};
+
+static std::mutex                                    g_ed_mu;
+static std::map<ARDOUR::PluginInsert*, EditorRecord> g_editors;
+
+static void
+ensure_nsapp ()
+{
+	if (NSApp == nullptr) {
+		[NSApplication sharedApplication];
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+	}
+}
+
+static void
+teardown_record (EditorRecord& rec)
+{
+#ifdef VST3_SUPPORT
+	if (rec.is_vst3) {
+		if (auto p = rec.weak_plugin.lock ()) {
+			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (p)) {
+				if (Steinberg::IPlugView* v = vst3->view ()) {
+					v->removed ();
+				}
+				vst3->close_view ();
+			}
+		}
+	}
+#endif
+	if (rec.panel != nullptr) {
+		[rec.panel orderOut:nullptr];
+		[rec.panel setContentView:nullptr];
+		[rec.panel close];
+		rec.panel = nullptr;
+	}
+}
+
+#ifdef AUDIOUNIT_SUPPORT
+static NSView*
+create_au_cocoa_view (AudioUnit au)
+{
+	UInt32   dataSize   = 0;
+	Boolean  isWritable = false;
+	OSStatus err        = AudioUnitGetPropertyInfo (au, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, &dataSize, &isWritable);
+	if (err == noErr && dataSize >= sizeof (AudioUnitCocoaViewInfo)) {
+		AudioUnitCocoaViewInfo* info = (AudioUnitCocoaViewInfo*)malloc (dataSize);
+		if (info) {
+			err = AudioUnitGetProperty (au, kAudioUnitProperty_CocoaUI, kAudioUnitScope_Global, 0, info, &dataSize);
+			if (err == noErr && info->mCocoaAUViewBundleLocation != NULL) {
+				NSURL*    bundleURL = (__bridge NSURL*)info->mCocoaAUViewBundleLocation;
+				NSBundle* bundle    = [NSBundle bundleWithURL:bundleURL];
+				if (bundle) {
+					NSString* clsName = (__bridge NSString*)info->mCocoaAUViewClass[0];
+					Class     cls     = [bundle classNamed:clsName];
+					if (cls && [cls conformsToProtocol:@protocol (AUCocoaUIBase)]) {
+						id<AUCocoaUIBase> factory = [[cls alloc] init];
+						if (factory) {
+							NSView* view = [factory uiViewForAudioUnit:au withSize:NSMakeSize (600, 400)];
+							if (view) {
+								free (info);
+								return view;
+							}
+						}
+					}
+				}
+			}
+			free (info);
+		}
+	}
+
+	/* Fallback to Apple's AUGenericView for AUs without a custom Cocoa UI */
+	AUGenericView* generic = [[AUGenericView alloc] initWithAudioUnit:au];
+	if (generic) {
+		[generic setShowsExpertParameters:YES];
+		return generic;
+	}
+	return nullptr;
+}
+#endif
+
+} // namespace
+
+bool
+hx_plugin_editor_open (
+    std::shared_ptr<ARDOUR::PluginInsert> insert,
+    std::string const&                    title,
+    HxPluginEditorState&                  out_state,
+    std::string&                          error_out)
+{
+	if (!insert) {
+		error_out = "Invalid plug-in insert";
+		return false;
+	}
+
+	ARDOUR::PluginInsert* key = insert.get ();
+	{
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		auto                        it = g_editors.find (key);
+		if (it != g_editors.end () && it->second.panel != nullptr) {
+			@autoreleasepool {
+				[it->second.panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
+				[it->second.panel orderFront:nullptr];
+			}
+			it->second.title = title;
+			out_state.open   = true;
+			out_state.title  = it->second.title;
+			out_state.width  = it->second.width;
+			out_state.height = it->second.height;
+			return true;
+		}
+	}
+
+	std::shared_ptr<ARDOUR::Plugin> plugin = insert->plugin ();
+	if (!plugin) {
+		error_out = "this plug-in has no window; use its controls";
+		return false;
+	}
+
+	@autoreleasepool {
+		ensure_nsapp ();
+
+		NSView* host_view = nullptr;
+		int     w         = 0;
+		int     h         = 0;
+		bool    is_vst3   = false;
+
+#ifdef AUDIOUNIT_SUPPORT
+		if (auto au_plug = std::dynamic_pointer_cast<ARDOUR::AUPlugin> (plugin)) {
+			auto ca_au = au_plug->get_au ();
+			if (ca_au && ca_au->AU ()) {
+				host_view = create_au_cocoa_view (ca_au->AU ());
+				if (host_view) {
+					NSRect f = [host_view frame];
+					w        = std::max (240, (int)f.size.width);
+					h        = std::max (140, (int)f.size.height);
+				}
+			}
+		}
+#endif
+
+#ifdef VST3_SUPPORT
+		if (!host_view) {
+			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (plugin)) {
+				Steinberg::IPlugView* view = vst3->view ();
+				if (view && view->isPlatformTypeSupported (Steinberg::kPlatformTypeNSView) == Steinberg::kResultTrue) {
+					Steinberg::ViewRect rect;
+					if (view->getSize (&rect) == Steinberg::kResultOk) {
+						w = std::max (240, (int)(rect.right - rect.left));
+						h = std::max (140, (int)(rect.bottom - rect.top));
+					} else {
+						w = 640;
+						h = 420;
+					}
+					host_view = [[NSView alloc] initWithFrame:NSMakeRect (0, 0, w, h)];
+					if (view->attached ((__bridge void*)host_view, Steinberg::kPlatformTypeNSView) != Steinberg::kResultOk) {
+						vst3->close_view ();
+						host_view = nullptr;
+					} else {
+						is_vst3 = true;
+					}
+				}
+			}
+		}
+#endif
+
+		if (!host_view) {
+			error_out = "this plug-in has no window; use its controls";
+			return false;
+		}
+
+		NSRect            rect  = NSMakeRect (120, 120, w, h);
+		NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow;
+		NSPanel*          panel = [[NSPanel alloc] initWithContentRect:rect
+		                                                     styleMask:style
+		                                                       backing:NSBackingStoreBuffered
+		                                                         defer:NO];
+		[panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
+		[panel setFloatingPanel:YES];
+		[panel setReleasedWhenClosed:NO];
+		[panel setContentView:host_view];
+		[panel orderFront:nullptr];
+
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		EditorRecord&               rec = g_editors[key];
+		rec.panel                       = panel;
+		rec.title                       = title;
+		rec.width                       = w;
+		rec.height                      = h;
+		rec.is_vst3                     = is_vst3;
+		rec.weak_plugin                 = plugin;
+		insert->DropReferences.connect_same_thread (rec.drop_conn, [key] () {
+			std::lock_guard<std::mutex> lk2 (g_ed_mu);
+			auto                        it = g_editors.find (key);
+			if (it != g_editors.end ()) {
+				@autoreleasepool {
+					teardown_record (it->second);
+				}
+				g_editors.erase (it);
+			}
+		});
+
+		out_state.open   = true;
+		out_state.title  = title;
+		out_state.width  = w;
+		out_state.height = h;
+		return true;
+	}
+}
+
+bool
+hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
+{
+	if (!insert) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lk (g_ed_mu);
+	auto                        it = g_editors.find (insert.get ());
+	if (it == g_editors.end ()) {
+		return false;
+	}
+	@autoreleasepool {
+		teardown_record (it->second);
+	}
+	g_editors.erase (it);
+	return true;
+}
+
+HxPluginEditorState
+hx_plugin_editor_state (std::shared_ptr<ARDOUR::PluginInsert> insert)
+{
+	HxPluginEditorState st;
+	if (!insert) {
+		return st;
+	}
+	std::lock_guard<std::mutex> lk (g_ed_mu);
+	auto                        it = g_editors.find (insert.get ());
+	if (it == g_editors.end () || it->second.panel == nullptr) {
+		return st;
+	}
+	st.open   = true;
+	st.title  = it->second.title;
+	st.width  = it->second.width;
+	st.height = it->second.height;
+	return st;
+}
+
+void
+hx_plugin_editor_close_all ()
+{
+	std::lock_guard<std::mutex> lk (g_ed_mu);
+	@autoreleasepool {
+		for (auto& kv : g_editors) {
+			teardown_record (kv.second);
+		}
+	}
+	g_editors.clear ();
+}
+
+#endif
