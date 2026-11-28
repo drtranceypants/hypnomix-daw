@@ -27,10 +27,15 @@
 #include "libardour-config.h"
 #endif
 
+#include <atomic>
+#include <condition_variable>
 #include <list>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <set>
+#include <thread>
 
 #include "ardour/libardour_visibility.h"
 #include "ardour/types.h"
@@ -48,6 +53,7 @@ namespace PBD {
 namespace ARDOUR {
 
 class Plugin;
+class PluginInsert;
 
 #ifdef VST3_SUPPORT
 struct VST3Info;
@@ -100,9 +106,20 @@ public:
 	void begin_plugin_load_marker (std::string const& id);
 	void end_plugin_load_marker ();
 
-	void record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason);
-	std::vector<WatchdogBypassEntry> watchdog_bypassed () const;
-	void clear_watchdog_bypassed ();
+	/* RT-safe watchdog hooks (lock-free, no allocations) */
+	int64_t            watchdog_limit_us () const { return _watchdog_limit_us; }
+	uint32_t           watchdog_strikes_needed () const { return _watchdog_strikes_needed; }
+	int64_t            watchdog_test_sleep_ms () const { return _watchdog_test_sleep_ms; }
+	std::string const& watchdog_test_plugin () const { return _watchdog_test_plugin; }
+	/* returns an in-flight slot (>= 0) or -1 when the table is full; pass it to rt_watchdog_exit */
+	int                rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept;
+	void               rt_watchdog_exit (int slot) noexcept;
+	void               record_watchdog_bypass_rt (const char* id, const char* name, int64_t elapsed_ms, std::weak_ptr<PluginInsert> insert) noexcept;
+
+	void                             record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason);
+	std::vector<WatchdogBypassEntry> watchdog_bypassed ();
+	void                             clear_watchdog_bypassed ();
+	void                             clear_watchdog_bypassed_for (std::string const& id);
 
 	void cancel_scan_all ();
 	void cancel_scan_one ();
@@ -388,11 +405,48 @@ private:
 	void load_blocklist ();
 	void save_blocklist_locked () const;
 	std::string blocklist_file_path () const;
+	void load_watchdog_bypassed_locked ();
+	void save_watchdog_bypassed_locked () const;
+	std::string watchdog_bypassed_file_path () const;
 	std::string loading_marker_path () const;
+	void init_watchdog ();
+	void shutdown_watchdog ();
+	void watchdog_monitor_loop ();
+	void drain_watchdog_slots ();
 
-	mutable std::mutex _isolation_lock;
+	struct WatchdogBypassSlot {
+		std::atomic<uint32_t>       state { 0 }; /* 0=free, 1=writing, 2=ready, 3=draining */
+		char                        id[256];
+		char                        name[128];
+		int64_t                     elapsed_ms { 0 };
+		std::weak_ptr<PluginInsert> insert;
+	};
+	static constexpr size_t kWatchdogSlots = 16;
+
+	mutable std::mutex                 _isolation_lock;
 	std::map<std::string, std::string> _blocklist;
-	std::vector<WatchdogBypassEntry> _watchdog_bypassed;
+	std::vector<WatchdogBypassEntry>   _watchdog_bypassed;
+
+	int64_t               _watchdog_limit_us { 500 * 1000 };
+	int64_t               _watchdog_hang_limit_us { 3000 * 1000 };
+	uint32_t              _watchdog_strikes_needed { 2 };
+	int64_t               _watchdog_test_sleep_ms { 0 };
+	std::string           _watchdog_test_plugin;
+	/* One in-flight slot per concurrent process call (the engine runs routes on several
+	 * threads), so a hang is attributed to the right plug-in. */
+	struct RTInFlight {
+		std::atomic<uint32_t> busy { 0 };     /* 0=free, 1=claimed */
+		std::atomic<int64_t>  enter_us { 0 }; /* 0 while filling or idle; published last */
+		char                  id[256];
+		char                  name[128];
+	};
+	static constexpr size_t kInFlightSlots = 64;
+	RTInFlight            _rt_inflight[kInFlightSlots];
+	WatchdogBypassSlot    _watchdog_slots[kWatchdogSlots];
+	std::mutex            _monitor_mutex;
+	std::condition_variable _monitor_cv;
+	bool                  _monitor_stop { false };
+	std::thread           _monitor_thread;
 
 	static PluginManager* _instance; // singleton
 	PluginManager ();

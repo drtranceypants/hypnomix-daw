@@ -30,11 +30,18 @@
 #include <stdint.h>
 
 #include <sys/types.h>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <regex>
 #include <sstream>
+#ifndef PLATFORM_WINDOWS
+#include <unistd.h>
+#endif
+#include "ardour/plugin_insert.h"
 
 #include <glib.h>
 #include "pbd/gstdio_compat.h"
@@ -298,6 +305,7 @@ PluginManager::PluginManager ()
 	load_tags ();
 	load_stats ();
 	load_blocklist ();
+	init_watchdog ();
 
 	Searchpath rdfs (ARDOUR::ardour_data_search_path());
 
@@ -374,6 +382,7 @@ PluginManager::PluginManager ()
 
 PluginManager::~PluginManager()
 {
+	shutdown_watchdog ();
 	if (getenv ("ARDOUR_RUNNING_UNDER_VALGRIND")) {
 		// don't bother, just exit quickly.
 		delete _windows_vst_plugin_info;
@@ -719,7 +728,29 @@ PluginManager::blocklist_file_path () const
 std::string
 PluginManager::loading_marker_path () const
 {
+#ifndef PLATFORM_WINDOWS
+	const long pid = static_cast<long> (getpid ());
+	return Glib::build_filename (user_config_directory (), "plugin_loading." + std::to_string (pid) + ".marker");
+#else
 	return Glib::build_filename (user_config_directory (), "plugin_loading.marker");
+#endif
+}
+
+static bool
+hx_pid_is_alive (long pid)
+{
+#ifndef PLATFORM_WINDOWS
+	if (pid <= 0) {
+		return false;
+	}
+	if (kill (static_cast<pid_t> (pid), 0) == 0) {
+		return true;
+	}
+	return errno != ESRCH;
+#else
+	(void)pid;
+	return false;
+#endif
 }
 
 void
@@ -752,8 +783,9 @@ PluginManager::load_blocklist ()
 		}
 	}
 
-	const std::string marker_path = loading_marker_path ();
-	if (Glib::file_test (marker_path, Glib::FILE_TEST_IS_REGULAR)) {
+	load_watchdog_bypassed_locked ();
+
+	auto consume_marker = [&] (std::string const& marker_path) {
 		std::ifstream in (marker_path.c_str ());
 		std::string   line;
 		if (std::getline (in, line)) {
@@ -769,7 +801,94 @@ PluginManager::load_blocklist ()
 			}
 		}
 		g_unlink (marker_path.c_str ());
+	};
+
+	const std::string cfg_dir = user_config_directory ();
+	if (Glib::file_test (cfg_dir, Glib::FILE_TEST_IS_DIR)) {
+		try {
+			Glib::Dir dir (cfg_dir);
+			for (auto const& name : dir) {
+				if (name == "plugin_loading.marker") {
+					consume_marker (Glib::build_filename (cfg_dir, name));
+				} else if (name.rfind ("plugin_loading.", 0) == 0 && name.size () > 22 && name.substr (name.size () - 7) == ".marker") {
+					const std::string pid_str = name.substr (15, name.size () - 22);
+					char*             endp    = nullptr;
+					const long        pid     = std::strtol (pid_str.c_str (), &endp, 10);
+					if (endp && *endp == '\0' && pid > 0 && !hx_pid_is_alive (pid)) {
+						consume_marker (Glib::build_filename (cfg_dir, name));
+					}
+				}
+			}
+		} catch (...) {
+		}
 	}
+}
+
+std::string
+PluginManager::watchdog_bypassed_file_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_watchdog_bypassed.txt");
+}
+
+/* The watchdog's deactivation is saved with the session, so the bypassed list is kept on
+ * disk too: after a reopen the plug-in is still reported as bypassed, with its reason. */
+void
+PluginManager::load_watchdog_bypassed_locked ()
+{
+	_watchdog_bypassed.clear ();
+	const std::string path = watchdog_bypassed_file_path ();
+	if (!Glib::file_test (path, Glib::FILE_TEST_IS_REGULAR)) {
+		return;
+	}
+	std::ifstream in (path.c_str ());
+	std::string   line;
+	while (std::getline (in, line)) {
+		while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
+			line.pop_back ();
+		}
+		std::vector<std::string> f;
+		size_t                   pos = 0;
+		for (int k = 0; k < 3; ++k) {
+			const size_t tab = line.find ('\t', pos);
+			if (tab == std::string::npos) {
+				break;
+			}
+			f.push_back (line.substr (pos, tab - pos));
+			pos = tab + 1;
+		}
+		if (f.size () != 3 || f[0].empty ()) {
+			continue;
+		}
+		_watchdog_bypassed.push_back (WatchdogBypassEntry { f[0], f[1], g_ascii_strtoll (f[2].c_str (), nullptr, 10), line.substr (pos) });
+	}
+}
+
+static std::string
+hx_one_field (std::string s)
+{
+	for (auto& c : s) {
+		if (c == '\t' || c == '\n' || c == '\r') {
+			c = ' ';
+		}
+	}
+	return s;
+}
+
+void
+PluginManager::save_watchdog_bypassed_locked () const
+{
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	const std::string path = watchdog_bypassed_file_path ();
+	if (_watchdog_bypassed.empty ()) {
+		g_unlink (path.c_str ());
+		return;
+	}
+	std::ofstream out (path.c_str (), std::ios::trunc);
+	for (auto const& e : _watchdog_bypassed) {
+		out << hx_one_field (e.id) << '\t' << hx_one_field (e.name) << '\t' << e.elapsed_ms << '\t' << hx_one_field (e.reason) << '\n';
+	}
+	out.flush ();
 }
 
 void
@@ -856,6 +975,173 @@ PluginManager::end_plugin_load_marker ()
 }
 
 void
+PluginManager::init_watchdog ()
+{
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_MS")) {
+		const int64_t ms = g_ascii_strtoll (env, nullptr, 10);
+		if (ms > 0) {
+			_watchdog_limit_us = ms * 1000;
+		}
+	}
+	_watchdog_hang_limit_us = std::max<int64_t> (_watchdog_limit_us * 4, 3000 * 1000);
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_HANG_MS")) {
+		const int64_t ms = g_ascii_strtoll (env, nullptr, 10);
+		if (ms > 0) {
+			_watchdog_hang_limit_us = ms * 1000;
+		}
+	}
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_STRIKES")) {
+		const int64_t n = g_ascii_strtoll (env, nullptr, 10);
+		if (n > 0) {
+			_watchdog_strikes_needed = static_cast<uint32_t> (n);
+		}
+	}
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_TEST_SLEEP_MS")) {
+		const int64_t ms = g_ascii_strtoll (env, nullptr, 10);
+		if (ms > 0) {
+			_watchdog_test_sleep_ms = ms;
+		}
+	}
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_TEST_PLUGIN")) {
+		_watchdog_test_plugin = env;
+	}
+
+	_monitor_stop   = false;
+	_monitor_thread = std::thread (&PluginManager::watchdog_monitor_loop, this);
+}
+
+void
+PluginManager::shutdown_watchdog ()
+{
+	{
+		std::lock_guard<std::mutex> lk (_monitor_mutex);
+		_monitor_stop = true;
+	}
+	_monitor_cv.notify_all ();
+	if (_monitor_thread.joinable ()) {
+		_monitor_thread.join ();
+	}
+}
+
+int
+PluginManager::rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept
+{
+	for (size_t i = 0; i < kInFlightSlots; ++i) {
+		uint32_t expected = 0;
+		if (_rt_inflight[i].busy.compare_exchange_strong (expected, 1, std::memory_order_acquire)) {
+			std::strncpy (_rt_inflight[i].id, id ? id : "", sizeof (_rt_inflight[i].id) - 1);
+			_rt_inflight[i].id[sizeof (_rt_inflight[i].id) - 1] = '\0';
+			std::strncpy (_rt_inflight[i].name, name ? name : "", sizeof (_rt_inflight[i].name) - 1);
+			_rt_inflight[i].name[sizeof (_rt_inflight[i].name) - 1] = '\0';
+			_rt_inflight[i].enter_us.store (now_us, std::memory_order_release);
+			return static_cast<int> (i);
+		}
+	}
+	return -1;
+}
+
+void
+PluginManager::rt_watchdog_exit (int slot) noexcept
+{
+	if (slot < 0 || slot >= static_cast<int> (kInFlightSlots)) {
+		return;
+	}
+	_rt_inflight[slot].enter_us.store (0, std::memory_order_release);
+	_rt_inflight[slot].busy.store (0, std::memory_order_release);
+}
+
+void
+PluginManager::record_watchdog_bypass_rt (const char* id, const char* name, int64_t elapsed_ms, std::weak_ptr<PluginInsert> insert) noexcept
+{
+	for (size_t i = 0; i < kWatchdogSlots; ++i) {
+		uint32_t expected = 0;
+		if (_watchdog_slots[i].state.compare_exchange_strong (expected, 1, std::memory_order_acquire)) {
+			if (id) {
+				std::strncpy (_watchdog_slots[i].id, id, sizeof (_watchdog_slots[i].id) - 1);
+				_watchdog_slots[i].id[sizeof (_watchdog_slots[i].id) - 1] = '\0';
+			} else {
+				_watchdog_slots[i].id[0] = '\0';
+			}
+			if (name) {
+				std::strncpy (_watchdog_slots[i].name, name, sizeof (_watchdog_slots[i].name) - 1);
+				_watchdog_slots[i].name[sizeof (_watchdog_slots[i].name) - 1] = '\0';
+			} else {
+				_watchdog_slots[i].name[0] = '\0';
+			}
+			_watchdog_slots[i].elapsed_ms = elapsed_ms;
+			_watchdog_slots[i].insert     = std::move (insert);
+			_watchdog_slots[i].state.store (2, std::memory_order_release);
+			return;
+		}
+	}
+}
+
+void
+PluginManager::drain_watchdog_slots ()
+{
+	for (size_t i = 0; i < kWatchdogSlots; ++i) {
+		/* claim the slot: the monitor thread and an MCP status call can both drain */
+		uint32_t expected = 2;
+		if (!_watchdog_slots[i].state.compare_exchange_strong (expected, 3, std::memory_order_acquire)) {
+			continue;
+		}
+		std::string                 id (_watchdog_slots[i].id);
+		std::string                 name (_watchdog_slots[i].name);
+		const int64_t               elapsed_ms = _watchdog_slots[i].elapsed_ms;
+		std::weak_ptr<PluginInsert> insert     = std::move (_watchdog_slots[i].insert);
+		_watchdog_slots[i].insert.reset ();
+		_watchdog_slots[i].state.store (0, std::memory_order_release);
+
+		record_watchdog_bypass (id, name, elapsed_ms, "Process call stalled past watchdog limit");
+		if (auto pi = insert.lock ()) {
+			/* host bypass, not enable (false): with a plug-in bypass port, enable (false)
+			 * re-activates the insert and only flips that port, so the stalling run() would
+			 * keep being called. deactivate () emits ActiveChanged and enabled () reads false. */
+			pi->deactivate ();
+		}
+	}
+}
+
+void
+PluginManager::watchdog_monitor_loop ()
+{
+	std::unique_lock<std::mutex> lk (_monitor_mutex);
+	while (!_monitor_stop) {
+		_monitor_cv.wait_for (lk, std::chrono::milliseconds (50), [this] () { return _monitor_stop; });
+		if (_monitor_stop) {
+			break;
+		}
+		lk.unlock ();
+		drain_watchdog_slots ();
+
+		const int64_t now_us = g_get_monotonic_time ();
+		for (size_t i = 0; i < kInFlightSlots; ++i) {
+			const int64_t enter_us = _rt_inflight[i].enter_us.load (std::memory_order_acquire);
+			if (enter_us <= 0 || (now_us - enter_us) <= _watchdog_hang_limit_us) {
+				continue;
+			}
+			/* the slot is not rewritten while enter_us stays set, so id is stable; re-check
+			 * that the same call is still in flight after copying */
+			char id_copy[256];
+			std::memcpy (id_copy, _rt_inflight[i].id, sizeof (id_copy));
+			id_copy[sizeof (id_copy) - 1] = '\0';
+			if (_rt_inflight[i].enter_us.load (std::memory_order_acquire) != enter_us) {
+				continue;
+			}
+			std::string hung_id (id_copy);
+			if (!hung_id.empty ()) {
+				blocklist_add (hung_id, "Hung audio thread past watchdog limit");
+			}
+			std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms; blocklisted and terminating engine.\n",
+			              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000));
+			std::fflush (stderr);
+			_exit (75);
+		}
+		lk.lock ();
+	}
+}
+
+void
 PluginManager::record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason)
 {
 	std::lock_guard<std::mutex> lk (_isolation_lock);
@@ -863,15 +1149,18 @@ PluginManager::record_watchdog_bypass (std::string const& id, std::string const&
 		if (e.id == id && e.name == name) {
 			e.elapsed_ms = elapsed_ms;
 			e.reason     = reason;
+			save_watchdog_bypassed_locked ();
 			return;
 		}
 	}
 	_watchdog_bypassed.push_back (WatchdogBypassEntry { id, name, elapsed_ms, reason });
+	save_watchdog_bypassed_locked ();
 }
 
 std::vector<PluginManager::WatchdogBypassEntry>
-PluginManager::watchdog_bypassed () const
+PluginManager::watchdog_bypassed ()
 {
+	drain_watchdog_slots ();
 	std::lock_guard<std::mutex> lk (_isolation_lock);
 	return _watchdog_bypassed;
 }
@@ -881,6 +1170,21 @@ PluginManager::clear_watchdog_bypassed ()
 {
 	std::lock_guard<std::mutex> lk (_isolation_lock);
 	_watchdog_bypassed.clear ();
+	save_watchdog_bypassed_locked ();
+}
+
+void
+PluginManager::clear_watchdog_bypassed_for (std::string const& id)
+{
+	if (id.empty ()) {
+		return;
+	}
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	_watchdog_bypassed.erase (
+	    std::remove_if (_watchdog_bypassed.begin (), _watchdog_bypassed.end (),
+	                    [&] (WatchdogBypassEntry const& e) { return e.id == id; }),
+	    _watchdog_bypassed.end ());
+	save_watchdog_bypassed_locked ();
 }
 
 void

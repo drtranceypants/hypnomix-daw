@@ -10395,7 +10395,7 @@ R"mcp(
     {
       "name": "plugin_blocklist",
       "title": "Plug-in Blocklist",
-      "description": "List or remove plug-ins blocklisted after crashing the engine during a previous load.",
+      "description": "List or remove blocklisted plug-ins (ones that crashed the engine while loading or hung the audio thread), or clear watchdog 'bypassed' entries (clear_bypassed, optionally for one id).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -10403,7 +10403,8 @@ R"mcp(
             "type": "string",
             "enum": [
               "list",
-              "remove"
+              "remove",
+              "clear_bypassed"
             ]
           },
           "id": {

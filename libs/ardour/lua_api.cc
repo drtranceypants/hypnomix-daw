@@ -234,6 +234,17 @@ ARDOUR::LuaAPI::new_plugin_with_time_domain (Session *s, const string& name, ARD
 		return std::shared_ptr<Processor> ();
 	}
 
+	std::string bl_reason;
+	if (PluginManager::instance ().is_blocklisted (pip->unique_id, &bl_reason)) {
+		PBD::warning << "LuaAPI::new_plugin: skipping blocklisted plug-in '" << pip->unique_id << "' (" << bl_reason << ")" << endmsg;
+		return std::shared_ptr<Processor> ();
+	}
+
+	struct LuaLoadMarkerGuard {
+		explicit LuaLoadMarkerGuard (std::string const& id) { PluginManager::instance ().begin_plugin_load_marker (id); }
+		~LuaLoadMarkerGuard () { PluginManager::instance ().end_plugin_load_marker (); }
+	} load_guard (pip->unique_id);
+
 	PluginPtr p = pip->load (*s);
 	if (!p) {
 		return std::shared_ptr<Processor> ();
