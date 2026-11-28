@@ -8900,6 +8900,11 @@ hx_ab_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const
 		   << "\",\"regions\":" << pls[i]->n_regions () << ",\"active\":" << (pls[i] == act ? "true" : "false") << "}";
 	}
 
+
+	ss << "]}";
+	return ss.str ();
+}
+
 /* ------------------------------------------------------------------------
  * Hypnomix (r12-cue-capture): recording into Session cue slots, cue
  * recording to timeline markers, and capturing a cue slot's clip to the
@@ -9220,9 +9225,6 @@ dispatch_hx_cue_capture_tool_call (ARDOUR::Session& session, PBD::EventLoop* loo
 
 /* ---- end of Hypnomix cue recording & capture ---- */
 
-	ss << "]}";
-	return ss.str ();
-}
 
 static std::string
 hx_ab_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
@@ -11128,6 +11130,24 @@ hx_auto_unit (const HxAuto& a)
 	}
 	if (a.kind == "macro") {
 		return "normalized (0..1)";
+	}
+	return "plug-in value";
+}
+
+
+/* ---- end of Hypnomix macros ---- */
+
+/* ==== Hypnomix latency: engine_get_latency, track_get_latency (read-only) ==== */
+
+static double
+hx_lat_samples_to_ms (double samples, uint32_t sample_rate)
+{
+	if (sample_rate == 0) {
+		return 0.0;
+	}
+	return samples * 1000.0 / (double)sample_rate;
+}
+
 /* ==== Hypnomix macros (LIVE_GAPS #18): macro_list, macro_set, macro_map, macro_unmap
  *
  * Eight normalized (0..1) macro knobs per track backed by MacroBankProcessor / MacroControl.
@@ -11610,18 +11630,6 @@ dispatch_hx_macro_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 	return true;
 }
 
-/* ---- end of Hypnomix macros ---- */
-
-/* ==== Hypnomix latency: engine_get_latency, track_get_latency (read-only) ==== */
-
-static double
-hx_lat_samples_to_ms (double samples, uint32_t sample_rate)
-{
-	if (sample_rate == 0) {
-		return 0.0;
-	}
-	return samples * 1000.0 / (double)sample_rate;
-}
 
 static std::string
 hx_lat_engine_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
@@ -15388,9 +15396,6 @@ dispatch_hx_vkbd_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 
 /* ---- end of Hypnomix Virtual Keyboard ---- */
 
-	}
-	return "plug-in value";
-}
 
 /* natural (nullopt = silence for dB kinds) -> internal, range-checked */
 static bool
@@ -17559,10 +17564,32 @@ MCPHttpServer::handle_http_body_completion (struct lws* wsi, ClientContext& ctx)
 
 	try {
 		g_hx_vkbd_conn = wsi;
-		g_hx_vkbd_conn = 0;
 		ctx.response_body = dispatch_jsonrpc (ctx.request_body);
+		g_hx_vkbd_conn = 0;
 	} catch (std::exception const& e) {
 		g_hx_vkbd_conn = 0;
+
+		/* Hypnomix: a tool call missing a required argument threw out of the service thread */
+		ctx.response_body = jsonrpc_error ("null", -32602, std::string ("Invalid params: ") + e.what ());
+	} catch (...) {
+		ctx.response_body = jsonrpc_error ("null", -32603, "Internal error");
+	}
+
+	if (ctx.response_body.empty ()) {
+		return send_http_status (wsi, 202);
+	}
+
+	ctx.have_response = true;
+	ctx.sent          = 0;
+
+	if (send_json_headers (wsi, ctx.response_body.size ())) {
+		return 1;
+	}
+
+	lws_callback_on_writable (wsi);
+	return 0;
+}
+
 /* Hypnomix control truth: refuse direct writes when a control is following its automation lane. */
 static std::string
 hx_control_automation_block_error (
@@ -17586,26 +17613,6 @@ hx_control_automation_block_error (
 	return jsonrpc_error (id, -32010, msg);
 }
 
-		/* Hypnomix: a tool call missing a required argument threw out of the service thread */
-		ctx.response_body = jsonrpc_error ("null", -32602, std::string ("Invalid params: ") + e.what ());
-	} catch (...) {
-		ctx.response_body = jsonrpc_error ("null", -32603, "Internal error");
-	}
-
-	if (ctx.response_body.empty ()) {
-		return send_http_status (wsi, 202);
-	}
-
-	ctx.have_response = true;
-	ctx.sent          = 0;
-
-	if (send_json_headers (wsi, ctx.response_body.size ())) {
-		return 1;
-	}
-
-	lws_callback_on_writable (wsi);
-	return 0;
-}
 
 int
 MCPHttpServer::handle_http_writeable (struct lws* wsi, ClientContext& ctx)
@@ -21553,6 +21560,14 @@ handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const st
 			   << hx_region_source_json (ar);
 		}
 		structured.insert (close, fd.str ());
+
+	}
+
+	return jsonrpc_result (
+	    id,
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Region info\"}],\"structuredContent\":") + structured + "}");
+}
+
 /* --------------------------------------------------------------------------
  * HypnoMix Sampler: plugin_set_property (LV2 patch:writable properties)
  * -------------------------------------------------------------------------- */
@@ -21625,12 +21640,6 @@ dispatch_hx_sampler_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, c
 	return false;
 }
 
-	}
-
-	return jsonrpc_result (
-	    id,
-	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Region info\"}],\"structuredContent\":") + structured + "}");
-}
 
 static std::string
 handle_region_set_gain_tool (ARDOUR::Session& session, pt::ptree& root, const std::string& id)
@@ -22727,12 +22736,12 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 			return hx_stems_tool_response;
 		}
 
-		}
-
 		/* Hypnomix: audio I/O routing and monitoring */
 		std::string hxio_tool_response;
 		if (dispatch_hxio_tool_call (_session, _event_loop, tool_name, root, id, hxio_tool_response)) {
 			return hxio_tool_response;
+		}
+
 		/* Hypnomix: cues (Session view clips) and A/B playlists */
 		std::string hypnomix_cue_tool_response;
 		if (dispatch_hypnomix_cue_tool_call (_session, _event_loop, tool_name, root, id, hypnomix_cue_tool_response)) {
