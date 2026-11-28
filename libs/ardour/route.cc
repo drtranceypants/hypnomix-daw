@@ -1508,6 +1508,7 @@ Route::remove_processor (std::shared_ptr<Processor> processor, ProcessorStreams*
 		}
 
 		_capturing_processor.reset();
+		_capturing_processor_pre_fader = false;
 
 		if (need_process_lock) {
 			lx.release();
@@ -4745,7 +4746,7 @@ Route::listen_position_changed ()
 }
 
 std::shared_ptr<CapturingProcessor>
-Route::add_export_point()
+Route::add_export_point (bool pre_fader)
 {
 	assert (!_capturing_processor);
 
@@ -4753,10 +4754,20 @@ Route::add_export_point()
 	PBD::RWLock::WriterLock lw (_processor_lock);
 
 	/* Align all tracks for stem-export w/o processing.
-	 * Compensate for all plugins between the this route's disk-reader
+	 * Compensate for all plugins between this route's disk-reader
 	 * and the common final downstream output (ie alignment point for playback).
+	 * When pre_fader is true, the capture point sits after pre-fader plugins
+	 * and right before the fader (_amp).
 	 */
-	_capturing_processor.reset (new CapturingProcessor (_session, playback_latency (true)));
+	_capturing_processor_pre_fader = pre_fader;
+	/* pre_fader: the latency from the fader to the common alignment point
+	 * (processors after _amp plus downstream), as playback_latency () does
+	 * from the disk-reader.
+	 */
+	const samplecnt_t cap_latency = pre_fader
+		? _amp->output_latency () + _output->connected_latency (true)
+		: playback_latency (true);
+	_capturing_processor.reset (new CapturingProcessor (_session, cap_latency));
 	configure_processors_unlocked (0, &lw);
 	_capturing_processor->activate ();
 
@@ -5957,7 +5968,16 @@ Route::setup_invisible_processors ()
 	if (_capturing_processor) {
 		assert (!_capturing_processor->display_to_user ());
 		ProcessorList::iterator capture_pos;
-		if (_triggerbox && (capture_pos = find (new_processors.begin(), new_processors.end(), _triggerbox)) != new_processors.end ()) {
+		if (_capturing_processor_pre_fader) {
+			/* insert right before the fader (_amp), after all pre-fader plug-ins */
+			if (amp != new_processors.end ()) {
+				new_processors.insert (amp, _capturing_processor);
+			} else if (main != new_processors.end ()) {
+				new_processors.insert (main, _capturing_processor);
+			} else {
+				new_processors.push_back (_capturing_processor);
+			}
+		} else if (_triggerbox && (capture_pos = find (new_processors.begin(), new_processors.end(), _triggerbox)) != new_processors.end ()) {
 			/* insert after triggerbox (which is just after disk-reader) */
 			new_processors.insert (++capture_pos, _capturing_processor);
 		} else if ((capture_pos = find (new_processors.begin(), new_processors.end(), _disk_reader)) != new_processors.end ()) {

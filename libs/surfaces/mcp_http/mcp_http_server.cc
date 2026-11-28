@@ -74,6 +74,7 @@
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_list.h"
 #include "ardour/automation_control.h" /* Hypnomix: automation tools */
+#include "ardour/capturing_processor.h"
 #include "ardour/export_analysis.h"
 #include "ardour/export_channel_configuration.h"
 #include "ardour/export_filename.h"
@@ -4511,6 +4512,19 @@ hx_track_remove (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 
 /* ---- session/export_mix + export/status -------------------------------- */
 
+struct HxStemItem {
+	std::string                    track_id;
+	std::string                    track_name;
+	std::shared_ptr<ARDOUR::Route> route;
+	std::string                    requested_path;
+	std::string                    produced_path;
+	std::string                    state = "pending"; /* pending, running, done, failed */
+	std::string                    error;
+	bool                           have_analysis = false;
+	float                          peak_db = 0, truepeak_db = 0, lufs = 0, lra = 0;
+	bool                           have_loudness = false, have_dbtp = false;
+};
+
 struct HxExportJob {
 	std::string      id;
 	std::string      state; /* running, done, failed */
@@ -4526,7 +4540,24 @@ struct HxExportJob {
 	bool             have_loudness = false, have_dbtp = false;
 	std::chrono::steady_clock::time_point started, finished;
 	std::shared_ptr<ARDOUR::ExportProfileManager> manager;
+
+	/* Hypnomix stems_export batch state */
+	bool                                                          is_stems = false;
+	std::string                                                   tap;
+	std::string                                                   folder;
+	int                                                           bit_depth = 24;
+	ARDOUR::ExportFormatBase::SampleRate                          sample_rate = ARDOUR::ExportFormatBase::SR_Session;
+	ARDOUR::ExportFormatBase::DitherType                          dither_type = ARDOUR::ExportFormatBase::D_None;
+	bool                                                          include_master_chain = true;
+	size_t                                                        stem_index = 0;
+	std::vector<HxStemItem>                                       stems;
+	std::vector<std::pair<std::weak_ptr<ARDOUR::Route>, bool> >   saved_solos;
+	std::vector<std::pair<std::weak_ptr<ARDOUR::Processor>, bool> > saved_master_plugins;
+	PBD::EventLoop*                                               loop = 0;
 };
+
+static bool hx_stems_start_current_stem (ARDOUR::Session& s, const std::shared_ptr<HxExportJob>& job, std::string& err_out);
+static void hx_stems_restore_state (ARDOUR::Session& s, HxExportJob& job);
 
 static std::mutex                                          hx_export_mutex;
 static std::map<std::string, std::shared_ptr<HxExportJob>> hx_export_jobs;
@@ -4539,17 +4570,56 @@ hx_export_job_json (const std::shared_ptr<HxExportJob>& job)
 	/* caller holds hx_export_mutex */
 	std::ostringstream ss;
 	ss << "{\"jobId\":\"" << json_escape (job->id) << "\",\"state\":\"" << job->state << "\""
-	   << ",\"path\":\"" << json_escape (job->requested_path) << "\""
+	   << ",\"path\":\"" << json_escape (job->is_stems ? job->folder : job->requested_path) << "\""
 	   << ",\"startSample\":" << job->start << ",\"endSample\":" << job->end;
+	double cur_p = 0;
 	if (job->state == "running" && job->session) {
 		std::shared_ptr<ARDOUR::ExportStatus> st = job->session->get_export_status ();
-		double p = 0;
 		if (st && st->total_samples > 0) {
-			p = std::min (1.0, (double)st->processed_samples / (double)st->total_samples);
+			cur_p = std::min (1.0, (double)st->processed_samples / (double)st->total_samples);
 		}
-		ss << ",\"progress\":" << p;
+	}
+	if (job->is_stems) {
+		size_t done_cnt = 0;
+		for (auto const& si : job->stems) {
+			if (si.state == "done") {
+				++done_cnt;
+			}
+		}
+		double overall = job->stems.empty () ? (job->state == "done" ? 1.0 : 0.0)
+		                                     : (job->state == "done" ? 1.0 : std::min (1.0, ((double)done_cnt + (job->state == "running" ? cur_p : 0.0)) / (double)job->stems.size ()));
+		ss << ",\"progress\":" << overall;
+		ss << ",\"tap\":\"" << json_escape (job->tap) << "\",\"folder\":\"" << json_escape (job->folder) << "\""
+		   << ",\"completedStems\":" << done_cnt << ",\"totalStems\":" << job->stems.size ();
+		ss << ",\"stems\":[";
+		for (size_t i = 0; i < job->stems.size (); ++i) {
+			const HxStemItem& si = job->stems[i];
+			double sp = (si.state == "done") ? 1.0 : (si.state == "running" ? cur_p : 0.0);
+			ss << (i ? "," : "") << "{\"trackId\":\"" << json_escape (si.track_id) << "\""
+			   << ",\"trackName\":\"" << json_escape (si.track_name) << "\""
+			   << ",\"path\":\"" << json_escape (si.requested_path) << "\""
+			   << ",\"state\":\"" << si.state << "\""
+			   << ",\"progress\":" << sp;
+			if (!si.error.empty ()) {
+				ss << ",\"error\":\"" << json_escape (si.error) << "\"";
+			}
+			if (si.have_analysis) {
+				ss << ",\"analysis\":{\"peakDb\":" << hx_db_json (si.peak_db)
+				   << ",\"truePeakDb\":" << (si.have_dbtp ? hx_db_json (si.truepeak_db) : std::string ("null"))
+				   << ",\"integratedLufs\":" << ((si.have_loudness && si.lufs > -180) ? hx_db_json (si.lufs) : std::string ("null"))
+				   << ",\"loudnessRangeLu\":" << (si.have_loudness ? hx_db_json (si.lra) : std::string ("null")) << "}";
+			} else {
+				ss << ",\"analysis\":null";
+			}
+			ss << "}";
+		}
+		ss << "]";
 	} else {
-		ss << ",\"progress\":" << (job->state == "done" ? 1 : 0);
+		if (job->state == "running" && job->session) {
+			ss << ",\"progress\":" << cur_p;
+		} else {
+			ss << ",\"progress\":" << (job->state == "done" ? 1 : 0);
+		}
 	}
 	const auto until   = (job->state == "running") ? std::chrono::steady_clock::now () : job->finished;
 	const double secs  = std::chrono::duration<double> (until - job->started).count ();
@@ -4599,6 +4669,85 @@ hx_export_tick (PBD::EventLoop* loop)
 		}
 		std::shared_ptr<ARDOUR::ExportStatus> st = sess->get_export_status ();
 		st->finish (ARDOUR::TRS_UI);
+
+		if (job->is_stems) {
+			bool start_next = false;
+			{
+				std::lock_guard<std::mutex> lk (hx_export_mutex);
+				if (job->stem_index < job->stems.size ()) {
+					HxStemItem& si = job->stems[job->stem_index];
+					if (!st->result_map.empty ()) {
+						ARDOUR::ExportAnalysisPtr a = st->result_map.begin ()->second;
+						if (a) {
+							si.have_analysis = true;
+							si.peak_db       = accurate_coefficient_to_dB (a->peak);
+							si.truepeak_db   = accurate_coefficient_to_dB (a->truepeak);
+							si.lufs          = a->integrated_loudness;
+							si.lra           = a->loudness_range;
+							si.have_loudness = a->have_loudness;
+							si.have_dbtp     = a->have_dbtp;
+						}
+					}
+					if (st->aborted () || st->errors ()) {
+						si.state = "failed";
+						si.error = st->errors () ? "The export reported errors (see the session log)" : "The export was aborted";
+					} else if (!Glib::file_test (si.produced_path, Glib::FILE_TEST_IS_REGULAR)) {
+						si.state = "failed";
+						si.error = std::string ("The export finished but the file is missing: ") + si.produced_path;
+					} else {
+						if (si.produced_path != si.requested_path) {
+							if (::g_rename (si.produced_path.c_str (), si.requested_path.c_str ()) != 0) {
+								si.state = "failed";
+								si.error = std::string ("Exported to ") + si.produced_path + " but could not rename it to the requested path";
+							}
+						}
+						if (si.state != "failed") {
+							si.state = "done";
+						}
+					}
+					job->manager.reset ();
+					if (si.state == "failed") {
+						job->state    = "failed";
+						job->error    = si.error;
+						job->finished = std::chrono::steady_clock::now ();
+					} else if (job->stem_index + 1 < job->stems.size ()) {
+						job->stem_index++;
+						start_next = true;
+					} else {
+						job->state    = "done";
+						job->finished = std::chrono::steady_clock::now ();
+					}
+				} else {
+					job->manager.reset ();
+					job->state    = "done";
+					job->finished = std::chrono::steady_clock::now ();
+				}
+			}
+			if (start_next) {
+				std::string err;
+				if (!hx_stems_start_current_stem (*sess, job, err)) {
+					hx_stems_restore_state (*sess, *job);
+					std::lock_guard<std::mutex> lk (hx_export_mutex);
+					if (job->stem_index < job->stems.size ()) {
+						job->stems[job->stem_index].state = "failed";
+						job->stems[job->stem_index].error = err;
+					}
+					job->state    = "failed";
+					job->error    = err;
+					job->finished = std::chrono::steady_clock::now ();
+					job->manager.reset ();
+					hx_export_active.reset ();
+				} else {
+					std::lock_guard<std::mutex> lk (hx_export_mutex);
+					job->finish_queued = false;
+				}
+			} else {
+				hx_stems_restore_state (*sess, *job);
+				std::lock_guard<std::mutex> lk (hx_export_mutex);
+				hx_export_active.reset ();
+			}
+			return;
+		}
 
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		job->finished = std::chrono::steady_clock::now ();
@@ -6914,6 +7063,600 @@ dispatch_hx2_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 }
 
 /* ---- end of the meters branch's block ---------------------------------- */
+
+/* ------------------------------------------------------------------------
+ * Hypnomix: stems_export (dry, pre_fader, post_fader, via_master batch job)
+ * ------------------------------------------------------------------------ */
+
+class HxRouteCaptureChannel : public ARDOUR::ExportChannel
+{
+public:
+	struct Remover {
+		std::shared_ptr<ARDOUR::Route>              route;
+		std::shared_ptr<ARDOUR::CapturingProcessor> proc;
+		Remover (std::shared_ptr<ARDOUR::Route> r, std::shared_ptr<ARDOUR::CapturingProcessor> p)
+			: route (r), proc (p) {}
+		~Remover () {
+			if (route && proc) {
+				route->remove_processor (proc);
+			}
+		}
+	};
+
+	HxRouteCaptureChannel (std::shared_ptr<ARDOUR::CapturingProcessor> proc,
+	                       ARDOUR::DataType                            type,
+	                       size_t                                      channel,
+	                       std::shared_ptr<Remover>                    remover)
+		: _proc (proc), _type (type), _channel (channel), _remover (remover) {}
+
+	void prepare_export (samplecnt_t max_samples, ARDOUR::sampleoffset_t) override {
+		if (_proc) {
+			_proc->set_block_size (max_samples);
+		}
+	}
+	void read (ARDOUR::Buffer const*& buf, samplecnt_t) const override {
+		ARDOUR::Buffer const& buffer = _proc->get_capture_buffers ().get_available (_type, _channel);
+		buf = &buffer;
+	}
+	bool empty () const override { return false; }
+	bool audio () const override { return _proc && _proc->input_streams ().n_audio () > 0; }
+	bool midi () const override { return _proc && _proc->input_streams ().n_midi () > 0; }
+	std::string state_node_name () const override { return "HxRouteCaptureChannel"; }
+	void get_state (XMLNode*) const override {}
+	void set_state (XMLNode*, ARDOUR::Session&) override {}
+	bool operator< (ARDOUR::ExportChannel const& other) const override {
+		const HxRouteCaptureChannel* o = dynamic_cast<const HxRouteCaptureChannel*> (&other);
+		if (!o) {
+			return this < &other;
+		}
+		if (_proc.get () != o->_proc.get ()) {
+			return _proc.get () < o->_proc.get ();
+		}
+		if (_type != o->_type) {
+			return _type < o->_type;
+		}
+		return _channel < o->_channel;
+	}
+
+private:
+	std::shared_ptr<ARDOUR::CapturingProcessor> _proc;
+	ARDOUR::DataType                            _type;
+	size_t                                      _channel;
+	std::shared_ptr<Remover>                    _remover;
+};
+
+static void
+hx_stems_restore_state (ARDOUR::Session& s, HxExportJob& job)
+{
+	if (!job.saved_solos.empty ()) {
+		for (auto const& kv : job.saved_solos) {
+			std::shared_ptr<ARDOUR::Route> r = kv.first.lock ();
+			if (r && r->solo_control ()) {
+				s.set_control (r->solo_control (), kv.second ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+			}
+		}
+		job.saved_solos.clear ();
+	}
+	if (!job.saved_master_plugins.empty ()) {
+		for (auto const& kv : job.saved_master_plugins) {
+			std::shared_ptr<ARDOUR::Processor> p = kv.first.lock ();
+			if (p) {
+				p->enable (kv.second);
+			}
+		}
+		job.saved_master_plugins.clear ();
+	}
+}
+
+static bool
+hx_stems_start_current_stem (ARDOUR::Session& s, const std::shared_ptr<HxExportJob>& job, std::string& err_out)
+{
+	if (job->stem_index >= job->stems.size ()) {
+		err_out = "No remaining stems to export.";
+		return false;
+	}
+	HxStemItem& item = job->stems[job->stem_index];
+	std::shared_ptr<ARDOUR::Route> route = item.route;
+	if (!route) {
+		err_out = "Track is no longer available.";
+		return false;
+	}
+
+	if (job->tap == "via_master") {
+		std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+		if (rl) {
+			for (auto const& r : *rl) {
+				if (r && !r->is_master () && !r->is_monitor () && r->solo_control ()) {
+					const bool want = (r.get () == route.get ());
+					s.set_control (r->solo_control (), want ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+				}
+			}
+		}
+		hx_settle_queued_changes (s, job->loop, 5000);
+	}
+
+	std::shared_ptr<ARDOUR::ExportProfileManager> mgr_ptr (new ARDOUR::ExportProfileManager (s, ARDOUR::ExportProfileManager::RangeExport));
+	ARDOUR::ExportProfileManager& mgr = *mgr_ptr;
+	ARDOUR::ExportPresetPtr wav;
+	for (auto const& p : mgr.get_presets ()) {
+		if (p->id ().to_s () == "75969a1c-3133-4694-864b-a1fa50e43348") {
+			wav = p;
+		}
+	}
+	if (!wav) {
+		err_out = "The WAV export preset is not installed.";
+		return false;
+	}
+	mgr.load_preset (wav);
+
+	mgr.clear_channel_configs ();
+	ARDOUR::ExportProfileManager::ChannelConfigStatePtr state = mgr.add_channel_config ();
+
+	if (job->tap == "dry" || job->tap == "pre_fader") {
+		const bool pre_fader = (job->tap == "pre_fader");
+		std::shared_ptr<ARDOUR::CapturingProcessor> proc = route->add_export_point (pre_fader);
+		if (!proc) {
+			err_out = "Could not attach export capture point to track.";
+			return false;
+		}
+		const uint32_t n_audio = proc->input_streams ().n_audio ();
+		if (n_audio == 0) {
+			route->remove_processor (proc);
+			err_out = "Track has no audio channels at the selected tap.";
+			return false;
+		}
+		std::shared_ptr<HxRouteCaptureChannel::Remover> remover (new HxRouteCaptureChannel::Remover (route, proc));
+		for (uint32_t i = 0; i < n_audio; ++i) {
+			ARDOUR::ExportChannelPtr ch (new HxRouteCaptureChannel (proc, ARDOUR::DataType::AUDIO, i, remover));
+			state->config->register_channel (ch);
+		}
+		state->config->set_name (route->name ());
+	} else if (job->tap == "post_fader") {
+		const uint32_t n_audio = route->n_outputs ().n_audio ();
+		for (uint32_t i = 0; i < n_audio; ++i) {
+			std::shared_ptr<ARDOUR::AudioPort> port = route->output ()->audio (i);
+			if (!port) {
+				continue;
+			}
+			ARDOUR::ExportChannelPtr ch (new ARDOUR::PortExportChannel ());
+			static_cast<ARDOUR::PortExportChannel*> (ch.get ())->add_port (port);
+			state->config->register_channel (ch);
+		}
+		if (state->config->get_n_chans () == 0) {
+			err_out = "Track output ports are not available.";
+			return false;
+		}
+		state->config->set_name (route->name ());
+	} else if (job->tap == "via_master") {
+		std::shared_ptr<ARDOUR::Route> master = s.master_out ();
+		if (!master) {
+			err_out = "The session has no master bus.";
+			return false;
+		}
+		const uint32_t n_audio = master->n_outputs ().n_audio ();
+		for (uint32_t i = 0; i < n_audio; ++i) {
+			std::shared_ptr<ARDOUR::AudioPort> port = master->output ()->audio (i);
+			if (!port) {
+				continue;
+			}
+			ARDOUR::ExportChannelPtr ch (new ARDOUR::PortExportChannel ());
+			static_cast<ARDOUR::PortExportChannel*> (ch.get ())->add_port (port);
+			state->config->register_channel (ch);
+		}
+		if (state->config->get_n_chans () == 0) {
+			err_out = "Master bus output ports are not available.";
+			return false;
+		}
+		state->config->set_name (master->name ());
+	}
+
+	std::shared_ptr<ARDOUR::ExportHandler> handler = s.get_export_handler ();
+	auto ts = mgr.get_timespans ();
+	if (ts.empty ()) {
+		err_out = "Export setup failed (no timespan state).";
+		return false;
+	}
+	if (ts.front ()->timespans->empty ()) {
+		ts.front ()->timespans->push_back (handler->add_timespan ());
+	}
+	const std::string base_name = PBD::basename_nosuffix (item.requested_path);
+	ARDOUR::ExportTimespanPtr span = ts.front ()->timespans->front ();
+	span->set_name (base_name);
+	span->set_realtime (false);
+	span->set_range (job->start, job->end);
+
+	auto fms = mgr.get_formats ();
+	auto fns = mgr.get_filenames ();
+	if (fms.empty () || fns.empty ()) {
+		err_out = "Export setup failed (no format or filename).";
+		return false;
+	}
+	for (auto const& fm : fms) {
+		std::shared_ptr<ARDOUR::ExportFormatSpecification> f = fm->format;
+		f->set_sample_format (job->bit_depth == 16 ? ARDOUR::ExportFormatBase::SF_16
+		                      : job->bit_depth == 24 ? ARDOUR::ExportFormatBase::SF_24
+		                                             : ARDOUR::ExportFormatBase::SF_Float);
+		f->set_dither_type (job->dither_type);
+		f->set_sample_rate (job->sample_rate);
+		if (job->sample_rate != ARDOUR::ExportFormatBase::SR_Session) {
+			f->set_src_quality (ARDOUR::ExportFormatBase::SRC_SincBest);
+		}
+		f->set_normalize (false);
+		f->set_normalize_loudness (false);
+		f->set_analyse (true);
+		f->set_tag (false);
+	}
+	for (auto const& fn : fns) {
+		fn->filename->set_folder (job->folder);
+		fn->filename->set_timespan (span);
+		fn->filename->set_channel_config (state->config);
+		fn->filename->include_channel_config = false;
+	}
+	item.produced_path = fns.front ()->filename->get_path (fms.front ()->format);
+
+	mgr.prepare_for_export ();
+	try {
+		if (0 != handler->do_export ()) {
+			err_out = "The engine refused to start the stem export.";
+			return false;
+		}
+	} catch (std::exception& e) {
+		err_out = std::string ("Stem export initialization failed: ") + e.what ();
+		return false;
+	}
+
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->manager = mgr_ptr;
+		item.state   = "running";
+	}
+	return true;
+}
+
+static std::string
+hx_stems_sanitize_name (const std::string& raw)
+{
+	std::string out;
+	out.reserve (raw.size ());
+	for (char c : raw) {
+		if (c == '/' || c == '\\' || c == ':' || c == '\0') {
+			out.push_back ('_');
+		} else {
+			out.push_back (c);
+		}
+	}
+	return out.empty () ? std::string ("stem") : out;
+}
+
+static std::string
+hx_stems_format_filename (const std::string& pattern, const std::string& track_name, size_t index, const std::string& tap)
+{
+	std::string res = pattern;
+	const std::string safe_name = hx_stems_sanitize_name (track_name);
+	char idx_buf[16];
+	snprintf (idx_buf, sizeof (idx_buf), "%02zu", index + 1);
+	auto replace_all = [] (std::string& s, const std::string& from, const std::string& to) {
+		size_t pos = 0;
+		while ((pos = s.find (from, pos)) != std::string::npos) {
+			s.replace (pos, from.size (), to);
+			pos += to.size ();
+		}
+	};
+	replace_all (res, "{name}", safe_name);
+	replace_all (res, "{index}", idx_buf);
+	replace_all (res, "{tap}", tap);
+	if (res.size () < 4 || lower_ascii (res.substr (res.size () - 4)) != ".wav") {
+		res += ".wav";
+	}
+	return res;
+}
+
+static bool
+hx_stems_parse_sample_rate (int sr, ARDOUR::ExportFormatBase::SampleRate& out)
+{
+	switch (sr) {
+		case 0:      out = ARDOUR::ExportFormatBase::SR_Session; return true;
+		case 8000:   out = ARDOUR::ExportFormatBase::SR_8; return true;
+		case 22050:  out = ARDOUR::ExportFormatBase::SR_22_05; return true;
+		case 24000:  out = ARDOUR::ExportFormatBase::SR_24; return true;
+		case 44100:  out = ARDOUR::ExportFormatBase::SR_44_1; return true;
+		case 48000:  out = ARDOUR::ExportFormatBase::SR_48; return true;
+		case 88200:  out = ARDOUR::ExportFormatBase::SR_88_2; return true;
+		case 96000:  out = ARDOUR::ExportFormatBase::SR_96; return true;
+		case 176400: out = ARDOUR::ExportFormatBase::SR_176_4; return true;
+		case 192000: out = ARDOUR::ExportFormatBase::SR_192; return true;
+		default:     return false;
+	}
+}
+
+static std::string
+hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "tracks", "tap", "folder", "name_pattern", "namePattern", "name",
+	                              "bit_depth", "bitDepth", "sample_rate", "sampleRate", "dither",
+	                              "tail_seconds", "tailSeconds", "range", "start_samples", "startSamples",
+	                              "end_samples", "endSamples", "include_master_chain", "includeMasterChain",
+	                              "wait_ms", "waitMs" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad + ".");
+	}
+
+	if (session.transport_rolling ()) {
+		return jsonrpc_error (id, -32003, "Stop the transport before exporting stems.");
+	}
+
+	const std::string tap = hx_arg_string (root, { "tap" }).value_or ("post_fader");
+	if (tap != "dry" && tap != "pre_fader" && tap != "post_fader" && tap != "via_master") {
+		return jsonrpc_error (id, -32602, "tap must be one of dry, pre_fader, post_fader, or via_master.");
+	}
+
+	const std::string folder = hx_arg_string (root, { "folder" }).value_or ("");
+	if (folder.empty () || !Glib::path_is_absolute (folder) || !Glib::file_test (folder, Glib::FILE_TEST_IS_DIR)) {
+		return jsonrpc_error (id, -32602, "folder must be an existing absolute directory path.");
+	}
+
+	std::string pattern = hx_arg_string (root, { "name_pattern", "namePattern", "name" }).value_or ("{name}");
+	if (pattern.empty ()) {
+		pattern = "{name}";
+	}
+	if (pattern.find ('/') != std::string::npos || pattern.find ('\\') != std::string::npos || pattern.find ("..") != std::string::npos) {
+		return jsonrpc_error (id, -32602, "name_pattern must be a plain file name without folders.");
+	}
+
+	std::optional<double> bits_opt, sr_opt, tail_opt, wait_ms;
+	if (!hx_arg_number (root, { "bit_depth", "bitDepth" }, bits_opt) ||
+	    !hx_arg_number (root, { "sample_rate", "sampleRate" }, sr_opt) ||
+	    !hx_arg_number (root, { "tail_seconds", "tailSeconds" }, tail_opt) ||
+	    !hx_arg_number (root, { "wait_ms", "waitMs" }, wait_ms)) {
+		return jsonrpc_error (id, -32602, "bit_depth, sample_rate, tail_seconds, and wait_ms must be numbers.");
+	}
+	const int bits = bits_opt ? (int)*bits_opt : 24;
+	if (bits != 16 && bits != 24 && bits != 32) {
+		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24, or 32.");
+	}
+	ARDOUR::ExportFormatBase::SampleRate sr_enum = ARDOUR::ExportFormatBase::SR_Session;
+	if (sr_opt) {
+		if (!std::isfinite (*sr_opt) || !hx_stems_parse_sample_rate ((int)llround (*sr_opt), sr_enum)) {
+			return jsonrpc_error (id, -32602, "Unsupported sample_rate; use 44100, 48000, 88200, 96000, 176400, or 192000.");
+		}
+	}
+	const double tail_seconds = tail_opt ? *tail_opt : 0.0;
+	if (!std::isfinite (tail_seconds) || tail_seconds < 0.0 || tail_seconds > 120.0) {
+		return jsonrpc_error (id, -32602, "tail_seconds must be between 0 and 120.");
+	}
+
+	ARDOUR::ExportFormatBase::DitherType dither_type = (bits == 16) ? ARDOUR::ExportFormatBase::D_Shaped : ARDOUR::ExportFormatBase::D_None;
+	if (auto args_node = root.get_child_optional ("params.arguments")) {
+		if (auto d_node = args_node->get_child_optional ("dither")) {
+			const std::string dv = lower_ascii (d_node->get_value<std::string> (""));
+			if (dv == "none" || dv == "false" || dv == "off") {
+				dither_type = ARDOUR::ExportFormatBase::D_None;
+			} else if (dv == "rect" || dv == "rectangular") {
+				dither_type = ARDOUR::ExportFormatBase::D_Rect;
+			} else if (dv == "tri" || dv == "triangular") {
+				dither_type = ARDOUR::ExportFormatBase::D_Tri;
+			} else if (dv == "shaped" || dv == "true" || dv == "on") {
+				dither_type = ARDOUR::ExportFormatBase::D_Shaped;
+			} else {
+				return jsonrpc_error (id, -32602, "dither must be none, rect, tri, shaped, true, or false.");
+			}
+		}
+	}
+
+	const bool include_master_chain = hx_arg_bool (root, { "include_master_chain", "includeMasterChain" }, true);
+
+	/* range: either range:{start_samples,end_samples} or top-level start_samples/end_samples or session range */
+	std::optional<double> s_opt, e_opt;
+	if (auto args_node = root.get_child_optional ("params.arguments")) {
+		if (auto rng = args_node->get_child_optional ("range")) {
+			auto read_num = [&] (const char* k1, const char* k2, std::optional<double>& dst) -> bool {
+				for (const char* k : { k1, k2 }) {
+					if (auto c = rng->get_child_optional (k)) {
+						try {
+							dst = c->get_value<double> ();
+							return true;
+						} catch (...) {
+							return false;
+						}
+					}
+				}
+				return true;
+			};
+			if (!read_num ("start_samples", "startSamples", s_opt) || !read_num ("end_samples", "endSamples", e_opt)) {
+				return jsonrpc_error (id, -32602, "range start_samples and end_samples must be numbers.");
+			}
+		}
+	}
+	if (!s_opt && !e_opt) {
+		if (!hx_arg_number (root, { "start_samples", "startSamples" }, s_opt) ||
+		    !hx_arg_number (root, { "end_samples", "endSamples" }, e_opt)) {
+			return jsonrpc_error (id, -32602, "start_samples and end_samples must be numbers.");
+		}
+	}
+
+	samplepos_t start = 0, end = 0;
+	if (s_opt || e_opt) {
+		if (!s_opt || !e_opt) {
+			return jsonrpc_error (id, -32602, "Give both start_samples and end_samples, or neither to use the session range.");
+		}
+		if (!std::isfinite (*s_opt) || !std::isfinite (*e_opt) || *s_opt < 0 || *e_opt > 4.0e15) {
+			return jsonrpc_error (id, -32602, "start_samples and end_samples must be valid sample positions.");
+		}
+		start = (samplepos_t)llround (*s_opt);
+		end   = (samplepos_t)llround (*e_opt);
+	} else if (ARDOUR::Location* srl = session.locations ()->session_range_location ()) {
+		start = srl->start_sample ();
+		end   = srl->end_sample ();
+	}
+	if (start < 0 || end <= start) {
+		return jsonrpc_error (id, -32602, "Nothing to export: set range start_samples/end_samples or give the session a range.");
+	}
+	const samplecnt_t tail_samples = (samplecnt_t)llround (tail_seconds * (double)session.nominal_sample_rate ());
+	end += tail_samples;
+	if (end - start > (samplepos_t)std::max<samplecnt_t> (8000, session.nominal_sample_rate ()) * 3600 * 2) {
+		return jsonrpc_error (id, -32602, "The export range is longer than 2 hours.");
+	}
+
+	/* tracks list */
+	std::vector<std::string> track_ids;
+	if (auto args_node = root.get_child_optional ("params.arguments")) {
+		if (auto tr = args_node->get_child_optional ("tracks")) {
+			for (auto const& kv : *tr) {
+				const std::string rid = kv.second.get_value<std::string> ("");
+				if (!rid.empty ()) {
+					track_ids.push_back (rid);
+				}
+			}
+		}
+	}
+	if (track_ids.empty ()) {
+		return jsonrpc_error (id, -32602, "tracks must be a non-empty array of track or bus ids.");
+	}
+
+	std::vector<HxStemItem> items;
+	std::set<std::string>   seen_paths;
+	for (size_t i = 0; i < track_ids.size (); ++i) {
+		const std::string& rid = track_ids[i];
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (session, rid);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Unknown track id: " + rid + ".");
+		}
+		if (route->is_master () || route->is_monitor ()) {
+			return jsonrpc_error (id, -32602, "Cannot export the master or monitor bus as a stem; use session_export_mix instead.");
+		}
+		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route);
+		if (mt && !mt->the_instrument ()) {
+			return jsonrpc_error (id, -32602, "Cannot export a MIDI track with no instrument: " + route->name () + ".");
+		}
+		if (route->n_outputs ().n_audio () == 0) {
+			return jsonrpc_error (id, -32602, "Track has no audio outputs: " + route->name () + ".");
+		}
+		const std::string fname = hx_stems_format_filename (pattern, route->name (), i, tap);
+		const std::string full  = Glib::build_filename (folder, fname);
+		if (Glib::file_test (full, Glib::FILE_TEST_EXISTS)) {
+			return jsonrpc_error (id, -32602, "Target file already exists and will not be overwritten: " + full + ".");
+		}
+		if (!seen_paths.insert (full).second) {
+			return jsonrpc_error (id, -32602, "Two stems resolve to the same target file: " + full + ".");
+		}
+		HxStemItem si;
+		si.track_id       = route->id ().to_s ();
+		si.track_name     = route->name ();
+		si.route          = route;
+		si.requested_path = full;
+		items.push_back (si);
+	}
+
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		if (hx_export_active) {
+			return jsonrpc_error (id, -32003, std::string ("An export is already running: ") + hx_export_active->id + ".");
+		}
+	}
+
+	if (!hx_settle_queued_changes (session, loop, 10000)) {
+		PBD::warning << "MCPHttp: stems_export: queued changes did not settle within 10 s; exporting anyway" << endmsg;
+	}
+
+	ARDOUR::Session* sess = &session;
+	std::string r = hx_run_on_ui (loop, id, 30000, [sess, loop, id, tap, folder, start, end, bits, sr_enum, dither_type, include_master_chain, items] () -> std::string {
+		ARDOUR::Session& s = *sess;
+		if (s.get_export_status ()->running ()) {
+			return jsonrpc_error (id, -32003, "The session is already exporting.");
+		}
+		if (tap == "via_master" && !s.master_out ()) {
+			return jsonrpc_error (id, -32000, "The session has no master bus.");
+		}
+
+		std::shared_ptr<HxExportJob> job (new HxExportJob);
+		job->session              = sess;
+		job->loop                 = loop;
+		job->is_stems             = true;
+		job->tap                  = tap;
+		job->folder               = folder;
+		job->requested_path       = folder;
+		job->start                = start;
+		job->end                  = end;
+		job->bit_depth            = bits;
+		job->sample_rate          = sr_enum;
+		job->dither_type          = dither_type;
+		job->include_master_chain = include_master_chain;
+		job->stems                = items;
+		job->stem_index           = 0;
+
+		if (tap == "via_master") {
+			std::shared_ptr<ARDOUR::RouteList const> rl = s.get_routes ();
+			if (rl) {
+				for (auto const& r : *rl) {
+					if (r && !r->is_master () && !r->is_monitor () && r->solo_control ()) {
+						/* self-solo only: soloed () also counts implicit solo from up/downstream routes */
+						job->saved_solos.push_back ({ r, r->solo_control ()->self_soloed () });
+					}
+				}
+			}
+			if (!include_master_chain && s.master_out ()) {
+				s.master_out ()->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+					std::shared_ptr<ARDOUR::Processor> p = wp.lock ();
+					if (p && p->display_to_user () && std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p)) {
+						job->saved_master_plugins.push_back ({ p, p->enabled () });
+						p->enable (false);
+					}
+				});
+			}
+		}
+
+		std::string err;
+		if (!hx_stems_start_current_stem (s, job, err)) {
+			hx_stems_restore_state (s, *job);
+			return jsonrpc_error (id, -32000, err);
+		}
+
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job->id      = string_compose ("stems-%1", ++hx_export_counter);
+		job->state   = "running";
+		job->started = std::chrono::steady_clock::now ();
+		hx_export_jobs[job->id] = job;
+		hx_export_active        = job;
+		return hx_result (id, "Stems export started", hx_export_job_json (job));
+	});
+
+	if (r.find ("\"error\"") != std::string::npos) {
+		return r;
+	}
+	std::shared_ptr<HxExportJob> job;
+	{
+		std::lock_guard<std::mutex> lk (hx_export_mutex);
+		job = hx_export_active;
+	}
+	if (!job || !wait_ms || *wait_ms <= 0) {
+		return r;
+	}
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds ((long long)std::min (*wait_ms, 600000.0));
+	while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		hx_export_tick (loop);
+		{
+			std::lock_guard<std::mutex> lk (hx_export_mutex);
+			if (job->state != "running") {
+				return hx_result (id, job->state == "done" ? "Stems export finished" : "Stems export failed", hx_export_job_json (job));
+			}
+		}
+		std::this_thread::sleep_for (std::chrono::milliseconds (50));
+	}
+	std::lock_guard<std::mutex> lk (hx_export_mutex);
+	return hx_result (id, "Stems export still running (poll export_status)", hx_export_job_json (job));
+}
+
+static bool
+dispatch_hx_stems_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "stems/export" || tool_name == "stems_export") {
+		response = hx_guarded (id, [&] { return hx_stems_export (session, loop, root, id); });
+		return true;
+	}
+	return false;
+}
+
+/* ---- end of the stems_export block ------------------------------------- */
 
 /* ------------------------------------------------------------------------
  * Hypnomix: cues (Session view clips) and A/B playlists
@@ -17977,6 +18720,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx2_tool_response; /* Hypnomix (meters branch): meter stream, track bounce, song card */
 		if (dispatch_hx2_tool_call (_session, _event_loop, tool_name, root, id, hx2_tool_response)) {
 			return hx2_tool_response;
+		}
+
+		std::string hx_stems_tool_response; /* Hypnomix: stems_export */
+		if (dispatch_hx_stems_tool_call (_session, _event_loop, tool_name, root, id, hx_stems_tool_response)) {
+			return hx_stems_tool_response;
 		}
 
 		/* Hypnomix: cues (Session view clips) and A/B playlists */

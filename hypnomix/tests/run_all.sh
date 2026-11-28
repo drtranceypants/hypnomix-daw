@@ -80,6 +80,8 @@ run instrument_track "$PY" hypnomix/tests/instrument_track_test.py --engine hypn
 run plugin_controls "$PY" hypnomix/tests/plugin_controls_test.py --engine hypnomix/engine/engine-dev --port 5072 --scratch "$SCR/plugin-controls"
 # Plugin removal on the UI/event-loop thread while transport rolls (including guarded Cardinal FX/Synth check)
 run plugin_remove "$PY" hypnomix/tests/plugin_remove_test.py --engine hypnomix/engine/engine-dev --port 5074 --scratch "$SCR/plugin-remove"
+# Batch stems export over MCP (LIVE_GAPS #22): dry, pre_fader, post_fader, via_master, SRC, dither, tail, refusals
+run stems "$PY" hypnomix/tests/stems_test.py --engine hypnomix/engine/engine-dev --port 5040 --scratch "$SCR/stems"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

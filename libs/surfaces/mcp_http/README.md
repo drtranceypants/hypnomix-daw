@@ -670,3 +670,9 @@ VCA gain controls are not listed in `automation_list`: that tool addresses contr
 - `plugin/set_enabled` uses `PluginInsert::enable(bool)` so plug-ins with an Enable/bypass port switch in sync with the editor, and reads back `enabled` from the same state.
 - `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return a JSON-RPC error (`-32010`) when the target control is following its automation lane (`play`, or `touch`/`latch` while the transport is rolling and the control is not touched).
 - `track/get_info` (plus `track/get_fader` and send payloads) reports `{automation, has_events}` for gain, trim, pan, mute, send levels, and any plug-in parameters that have an automation lane.
+
+## HypnoMix Stems Export
+
+- `stems_export`: exports multiple tracks or buses as WAV stems in one batch job (`export_status` reports per-stem progress and peak/true-peak/LUFS analysis).
+- Supported `tap` values: `dry` (before plug-ins and fader), `pre_fader` (after plug-ins, before fader), `post_fader` (track output ports), and `via_master` (solos each route through the master bus with optional `include_master_chain`, restoring solo states afterward).
+- Supports `folder`, `name_pattern` (`{name}`, `{index}`, `{tap}`), `bit_depth` (`16`/`24`/`32`), `sample_rate` (SRC), `dither`, `tail_seconds`, `range` (`start_samples`/`end_samples`), and `wait_ms`. Refuses to overwrite existing files and refuses while the transport is rolling.

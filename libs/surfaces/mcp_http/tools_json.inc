@@ -8872,6 +8872,128 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "stems_export",
+      "description": "Export multiple tracks or buses as WAV stems in a single batch job. Supports dry (before plug-ins and fader), pre_fader (after plug-ins, before fader), post_fader (track output ports), and via_master (soloing each route through the master bus, optionally bypassing master plug-ins, and restoring solo state). Refuses to overwrite existing files; poll export_status for per-stem progress and peak/true-peak/LUFS analysis.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track or bus route ids to export as stems."
+          },
+          "tap": {
+            "type": "string",
+            "enum": [
+              "dry",
+              "pre_fader",
+              "post_fader",
+              "via_master"
+            ],
+            "description": "Signal tap point: dry, pre_fader, post_fader (default), or via_master."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Existing absolute folder path where stem WAV files are written."
+          },
+          "name_pattern": {
+            "type": "string",
+            "description": "Filename pattern supporting {name}, {index}, and {tap} placeholders (default '{name}')."
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ],
+            "description": "WAV bit depth: 16, 24 (default), or 32 (32-bit float)."
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "Optional target sample rate in Hz (e.g. 44100, 48000, 96000); defaults to session sample rate."
+          },
+          "dither": {
+            "description": "Dither mode: none, rect, tri, shaped, or boolean (defaults to shaped at 16-bit, none otherwise)."
+          },
+          "tail_seconds": {
+            "type": "number",
+            "description": "Extra tail duration in seconds appended to the export range (default 0)."
+          },
+          "range": {
+            "type": "object",
+            "properties": {
+              "start_samples": {
+                "type": "number"
+              },
+              "end_samples": {
+                "type": "number"
+              }
+            },
+            "description": "Optional sample range {start_samples, end_samples}; defaults to session range."
+          },
+          "start_samples": {
+            "type": "number",
+            "description": "Optional start sample (alternative to range.start_samples)."
+          },
+          "end_samples": {
+            "type": "number",
+            "description": "Optional end sample (alternative to range.end_samples)."
+          },
+          "include_master_chain": {
+            "type": "boolean",
+            "description": "For via_master tap, whether to keep master bus plug-ins active (default true)."
+          },
+          "wait_ms": {
+            "type": "number",
+            "description": "Optional milliseconds to wait for the batch job to finish before returning."
+          }
+        },
+        "required": [
+          "tracks",
+          "folder"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "tap": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "completedStems": {
+            "type": "integer"
+          },
+          "totalStems": {
+            "type": "integer"
+          },
+          "stems": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }

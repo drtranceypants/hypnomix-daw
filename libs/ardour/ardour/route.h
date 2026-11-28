@@ -292,7 +292,7 @@ public:
 	void add_send_to_internal_return (InternalSend *);
 	void remove_send_from_internal_return (InternalSend *);
 	void listen_position_changed ();
-	std::shared_ptr<CapturingProcessor> add_export_point(/* Add some argument for placement later */);
+	std::shared_ptr<CapturingProcessor> add_export_point (bool pre_fader = false);
 
 	/** A record of the stream configuration at some point in the processor list.
 	 * Used to return where and why an processor list configuration request failed.
@@ -802,6 +802,7 @@ private:
 	friend class ProcessorState;
 
 	std::shared_ptr<CapturingProcessor> _capturing_processor;
+	bool                                _capturing_processor_pre_fader = false;
 
 	int64_t _track_number;
 	bool    _strict_io;
