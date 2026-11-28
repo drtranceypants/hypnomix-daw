@@ -177,6 +177,19 @@ def main():
                 "points": [[0.0, -6.0], [4.0, -12.0]]
             })
 
+        # In Play the controls move to the lane's value at the playhead a moment later; wait until the
+        # readings settle so the "unchanged" checks below compare against the lane's value, not the old one.
+        def snap():
+            i = mcp.call("track/get_info", {"id": lead_id})
+            return (i["fader"]["db"], i["pan"]["position"], i["mute"], tuple(s["db"] for s in i["sends"]))
+        prev, t0 = snap(), time.time()
+        while time.time() - t0 < 10:
+            time.sleep(0.3)
+            cur = snap()
+            if cur == prev and abs(cur[0] - (-3.0)) < 0.1:
+                break
+            prev = cur
+
         # Verify track/get_info reports automation state and has_events for all of them.
         info_play = mcp.call("track/get_info", {"id": lead_id})
         auto_map = info_play.get("automation", {})
