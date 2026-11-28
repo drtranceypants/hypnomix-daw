@@ -7,7 +7,7 @@ A new session "Demo" (120 BPM, 4/4). Checks, each printed:
   add_midi   create a MIDI track with the bundled synth (Reasonable Synth) as its first processor
   render_rs  add a MIDI region with notes and bounce the track: non-silent audio
   swap_inst  instrument_set swaps the instrument to ACE Fluid Synth
-  sf2_refuse sf2_load refuses a missing file and a non-.sf2/.sf3 file in one sentence
+  sf2_refuse sf2_load refuses a missing file, a non-.sf2/.sf3 file and a .sf2 that is not a soundfont, in one sentence
   sf2_load   generate a minimal valid SF2 with a sine sample, load it via sf2_load, report presets, and bounce non-silent audio
 Exit status: number of failed checks.
 """
@@ -261,6 +261,12 @@ def main():
         bad_ext.write_text("hello")
         err_ext = mcp.error("sf2_load", {"track_id": track_id, "processor_id": proc_id, "path": str(bad_ext)})
         check("sf2_load refuses non-.sf2/.sf3 file", bool(err_ext) and "\n" not in err_ext.strip(), err_ext)
+
+        # a .sf2 name on a file that is not a soundfont: the player never confirms it, so it must not report success
+        garbage = scr / "garbage.sf2"
+        garbage.write_bytes(b"not a soundfont")
+        err_garbage = mcp.error("sf2_load", {"track_id": track_id, "processor_id": proc_id, "path": str(garbage)})
+        check("sf2_load refuses a .sf2 file that is not a soundfont", bool(err_garbage) and "\n" not in err_garbage.strip(), err_garbage)
 
         # 5. Generate minimal valid SF2 with sine sample, load it, and bounce non-silent audio
         sf2_path = scr / "test_sine.sf2"

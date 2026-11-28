@@ -10321,22 +10321,37 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 	ARDOUR::PluginPtr                     target_plugin = st->plugin;
 	const uint32_t                        prop_key      = st->key;
 
-	/* Step 2: wait briefly for the audio thread + LV2 worker to load the SF2 and update midnam/property. */
-	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (2500);
+	/* Step 2: wait for the audio thread + LV2 worker to load the SF2. The player echoes the file back
+	 * (patch:Set) only when the load worked, so the property must match before we report success.
+	 * read_midnam () runs on the UI thread, like the editor's own reread. */
+	const auto deadline       = std::chrono::steady_clock::now () + std::chrono::milliseconds (10000);
+	auto       path_seen_at   = deadline;
+	bool       path_ok        = false;
 	bool       midnam_updated = false;
+	const bool has_midnam     = target_plugin->has_midnam ();
 	while (std::chrono::steady_clock::now () < deadline) {
 		std::this_thread::sleep_for (std::chrono::milliseconds (25));
-		if (target_plugin->has_midnam () && target_plugin->read_midnam ()) {
-			midnam_updated = true;
-			break;
+		if (has_midnam && !midnam_updated) {
+			const std::string r = hx_run_on_ui (loop, id, 2000, [target_plugin] () -> std::string {
+				return target_plugin->read_midnam () ? "1" : "0";
+			});
+			midnam_updated = (r == "1");
 		}
-		ARDOUR::Variant cur = target_plugin->get_property_value (prop_key);
-		if (cur.type () == ARDOUR::Variant::PATH && cur.get_path () == path_in) {
-			/* Give midnam a short moment to arrive if the plugin supports it. */
-			if (!target_plugin->has_midnam ()) {
-				break;
+		if (!path_ok) {
+			ARDOUR::Variant cur = target_plugin->get_property_value (prop_key);
+			if (cur.type () == ARDOUR::Variant::PATH && cur.get_path () == path_in) {
+				path_ok      = true;
+				path_seen_at = std::chrono::steady_clock::now ();
 			}
 		}
+		/* once the file is confirmed, give the preset list a short moment to arrive */
+		if (path_ok && (!has_midnam || midnam_updated ||
+		                std::chrono::steady_clock::now () - path_seen_at > std::chrono::milliseconds (750))) {
+			break;
+		}
+	}
+	if (!path_ok) {
+		return jsonrpc_error (id, -32000, "The soundfont player did not confirm loading " + Glib::path_get_basename (path_in) + ", so it is probably not a valid soundfont file.");
 	}
 
 	/* Step 3: collect banks/presets from MidiPatchManager if exposed. */
@@ -10345,8 +10360,8 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 	int  preset_count = 0;
 	bool first_bank   = true;
 
-	if (target_plugin->has_midnam ()) {
-		target_plugin->read_midnam ();
+	if (has_midnam) {
+		hx_run_on_ui (loop, id, 2000, [target_plugin] () -> std::string { target_plugin->read_midnam (); return ""; });
 		const std::string model = target_plugin->midnam_model ();
 		if (!model.empty ()) {
 			MIDI::Name::MidiPatchManager& mpm = MIDI::Name::MidiPatchManager::instance ();
@@ -10390,10 +10405,7 @@ hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 	}
 	banks_json << "]";
 
-	ARDOUR::Variant cur_val     = target_plugin->get_property_value (prop_key);
-	std::string     loaded_path = (cur_val.type () == ARDOUR::Variant::PATH && !cur_val.get_path ().empty ())
-	    ? cur_val.get_path ()
-	    : path_in;
+	const std::string loaded_path = path_in; /* confirmed by the player in step 2 */
 
 	std::ostringstream structured;
 	structured << "{\"trackId\":\"" << json_escape (track_id) << "\""
