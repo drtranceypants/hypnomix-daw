@@ -1,6 +1,6 @@
 # Per-note expression into plug-ins: reading map (step B6)
 
-Reading map for step B6 in `hypnomix/MPE.md`. No engine code is changed here. Every `file:line` reference below is verified at engine base `3a091272ac`.
+Reading map for step B6 in `hypnomix/MPE.md`. No engine code is changed here. Every `file:line` reference below is verified at engine base `3a091272ac`. Corrections to the earlier task notes: `evoral_to_vst3` ends at `459` (not `461`, a macro line); the dropped channel pressure and bend returns are at `442` and `448` (not `439` and `445`); `add_event` ends at `2320`; the AU MIDI loop is `audio_unit.cc:1501-1516` and the MPE hint `2712-2727`; `vst3_to_midi_buffers` ends at `553`.
 
 The engine already passes 16-channel MPE MIDI cleanly through LV2, Audio Unit, VST2 and Lua DSP instruments. VST3 is the gap: its host drops unmapped channel controllers and sends every note with `noteId = -1`. CLAP is not hosted at all.
 
@@ -37,6 +37,7 @@ Built-in formats in `libs/ardour/wscript`: LV2, Audio Unit (`AUDIOUNIT_SUPPORT`,
 VST3 note expression targets a single playing note by its `int32 noteId` (`ivstnoteexpression.h:77-80`). Sending `noteId = -1` disables per-note addressing.
 
 - `VST3PI` needs a small fixed-size table (no heap allocation on the process thread) tracking active notes per `(bus, channel, pitch)`, plus a monotonic `int32` counter (starting at `1`, wrapping past `0` and avoiding `-1`).
+- On `MIDI_CMD_NOTE_ON` with velocity 0, treat it as a note off (today it is sent as a note on with velocity 0). On a second note on for a `(bus, channel, pitch)` that is still sounding, send a note off for the old id first.
 - On `MIDI_CMD_NOTE_ON`, allocate the next `noteId`, store it for `(bus, channel, pitch)` (and as the channel's latest active `noteId` for MPE), and put it in `e.noteOn.noteId`.
 - On `MIDI_CMD_NOTE_OFF`, look up the active `noteId` for `(bus, channel, pitch)`, put it in `e.noteOff.noteId`, and clear the slot.
 - On `MIDI_CMD_NOTE_PRESSURE`, look up the active `noteId` for `(bus, channel, pitch)` and put it in `e.polyPressure.noteId`.
@@ -46,7 +47,7 @@ VST3 note expression targets a single playing note by its `int32 noteId` (`ivstn
 
 When a track has MPE enabled (`ardour/mpe.h`), each member channel carries one sounding note's pitch bend, channel pressure and CC 74 ("slide").
 
-- **Initial values before note-on:** in MPE, initial bend, CC 74 and pressure arrive before the note-on (guaranteed by B4(c)). In VST3, `NoteExpressionValueEvent` for a `noteId` must occur *after* its `kNoteOnEvent` (`ivstnoteexpression.h:79`). The host therefore caches each member channel's pending bend, pressure and CC 74, emits `kNoteOnEvent` (with `noteId`, and optionally initial `tuning` in semitones), and immediately appends the initial `kNoteExpressionValueEvent`s at the same `sampleOffset` after the `kNoteOnEvent`.
+- **Initial values before note-on:** in MPE, initial bend, CC 74 and pressure arrive before the note-on (the MPE rule; B4 keeps that order at one timestamp, (c) for live input). In VST3, `NoteExpressionValueEvent` for a `noteId` must occur *after* its `kNoteOnEvent` (`ivstnoteexpression.h:79`). The host therefore caches each member channel's pending bend, pressure and CC 74, emits `kNoteOnEvent` (with `noteId`, and optionally initial `tuning` in semitones), and immediately appends the initial `kNoteExpressionValueEvent`s at the same `sampleOffset` after the `kNoteOnEvent`.
 - **While the note is sounding:** subsequent member-channel messages emit `kNoteExpressionValueEvent` with that channel's active `noteId`:
   - **Pitch bend** -> `kTuningTypeID` (normalized `0.5 + semitones / 240.0`, where `semitones` uses the track's member bend range; `ivstnoteexpression.h:41-43`).
   - **Channel pressure** -> `kExpressionTypeID` or `kVolumeTypeID` (or the plug-in's advertised pressure type), normalized `data1 / 127.0`.
@@ -58,7 +59,7 @@ When a track has MPE enabled (`ardour/mpe.h`), each member channel carries one s
 ### What the host must query and handle
 
 - **On load (GUI/control thread, not the process thread):** query `FUnknownPtr<Vst::INoteExpressionController> (_controller)`. Call `getNoteExpressionCount (busIndex, channel)` and `getNoteExpressionInfo (busIndex, channel, i, info)` (`ivstnoteexpression.h:164-167`) and cache the supported `NoteExpressionTypeID`s and their `NoteExpressionValueDescription` (default, min, max, `kIsBipolar`, `kIsOneShot`).
-- **On preset or state change:** `VST3PI::restartComponent` (`libs/ardour/vst3_plugin.cc:1642`) currently handles `kReloadComponent`, `kParamValuesChanged`, `kLatencyChanged`, `kIoTitlesChanged` and `kParamTitlesChanged`, but does not check `Vst::kNoteExpressionChanged`. Add a branch in `restartComponent` to refresh the cached note-expression table when `flags & Vst::kNoteExpressionChanged` (defined at `libs/vst3/pluginterfaces/vst/ivsteditcontroller.h:91`; named in `ivstnoteexpression.h:157`).
+- **On preset or state change:** `VST3PI::restartComponent` (`libs/ardour/vst3_plugin.cc:1642`) currently handles `kReloadComponent`, `kParamValuesChanged`, `kLatencyChanged`, `kIoTitlesChanged` and `kParamTitlesChanged`, but does not check `Vst::kNoteExpressionChanged`. Add a branch in `restartComponent` to refresh the cached note-expression table when `flags & Vst::kNoteExpressionChanged` (the plug-in may call it from any thread, so build the new table off the process thread and swap it in the way `kParamValuesChanged` takes `_process_lock`) (defined at `libs/vst3/pluginterfaces/vst/ivsteditcontroller.h:91`; named in `ivstnoteexpression.h:157`).
 - **Output side (`544-550`):** if a VST3 MIDI effect emits `kNoteExpressionValueEvent`, converting it back to MIDI requires knowing the active channel for `noteId` (or leaving it unsupported until a MIDI-output VST3 needs it).
 
 ## CLAP
@@ -66,7 +67,7 @@ When a track has MPE enabled (`ardour/mpe.h`), each member channel carries one s
 - **What is missing:** everything. There are no CLAP host files in `libs/ardour/`, no CLAP SDK headers in `libs/`, and no CLAP build option in `wscript` or `libs/ardour/wscript`.
 - **What adding CLAP would mean:**
   - Vendor the MIT-licensed CLAP C headers (`clap/clap.h` and `clap/ext/note-ports.h`, `clap/ext/params.h`, etc.) under `libs/clap/` — this is a **new dependency** and requires the owner's explicit OK.
-  - Build a new `CLAPPlugin` / `CLAPPluginInfo` host and scanner (module loading, audio/event process loop, parameter automation, state save/restore, GUI embedding, macOS/Linux bundle scanning), roughly on the scale of `vst3_plugin.cc` + `vst3_host.cc` + `vst3_module.cc` + `vst3_scan.cc` (several thousand lines).
+  - Build a new `CLAPPlugin` / `CLAPPluginInfo` host and scanner (module loading, audio/event process loop, parameter automation, state save/restore, GUI embedding, macOS and Windows bundle scanning), roughly on the scale of `vst3_plugin.cc` + `vst3_host.cc` + `vst3_module.cc` + `vst3_scan.cc` (several thousand lines).
   - Per-note expression in CLAP is first-class (`CLAP_EVENT_NOTE_EXPRESSION` with `note_id`, tuning, pressure, brightness, volume, pan, vibrato, plus `CLAP_EVENT_MIDI` fallback), so once a CLAP host exists, wiring MPE to it is small — the cost is the host itself.
 
 ## Order and size of work
@@ -87,6 +88,7 @@ Each step is sized for one branch and one mid-level agent. Steps 1 to 3 cover VS
    - Cannot be checked on the Dummy backend: needs a real MPE-capable VST3 instrument on a real Mac to verify by ear that per-note bend, pressure and slide respond smoothly, that `restartComponent (kNoteExpressionChanged)` refreshes on preset change, and that non-MPE tracks are unaffected.
 4. **VST3 `kNoteExpressionValueEvent` output (optional, ~60–100 lines)**
    - Only needed if a VST3 MIDI effect outputs note expression. Map `noteId` back to channel bend/pressure/CC 74 in `vst3_to_midi_buffers` (`544-550`).
+   - *Dummy backend test:* the same test-only plug-in as step 2, run as an effect that echoes note expression, with a Lua tap after it checking the channel bend, pressure and CC 74 that come out.
 5. **CLAP host (separate project, ~3000+ lines, needs owner OK)**
    - Vendor CLAP headers, add `wscript` option, implement scanner, host, parameters, state, GUI, and `CLAP_EVENT_NOTE_EXPRESSION`. Needs real CLAP instruments on a real Mac to verify.
 
