@@ -256,7 +256,7 @@ hx_plugin_editor_open (
 		if (it != g_editors.end () && it->second.panel != nullptr) {
 			@autoreleasepool {
 				[it->second.panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
-				[it->second.panel orderFront:nullptr];
+				[it->second.panel orderFrontRegardless];
 			}
 			it->second.title = title;
 			out_state.open   = true;
@@ -339,10 +339,16 @@ hx_plugin_editor_open (
 		                                                         defer:NO];
 		[panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
 		[panel setFloatingPanel:YES];
+		/* The headless engine is an accessory app that is never active: an NSPanel hides itself while its
+		 * app is inactive (hidesOnDeactivate defaults to YES), so the window was created but never on screen.
+		 * Under GDK (GUI Studio) the app is a regular, active app and keeps the usual panel behaviour. */
+		if (!hx_gdk_is_pumping ()) {
+			[panel setHidesOnDeactivate:NO];
+		}
 		[panel setReleasedWhenClosed:NO];
 		[panel setContentView:host_view];
 		[host_view release];
-		[panel orderFront:nullptr];
+		[panel orderFrontRegardless];
 
 		std::lock_guard<std::mutex> lk (g_ed_mu);
 		EditorRecord&               rec = g_editors[key];
