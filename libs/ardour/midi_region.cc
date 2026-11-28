@@ -319,7 +319,10 @@ MidiRegion::render (Evoral::EventSink<samplepos_t>& dst,
  * Program change, poly pressure, and patch changes are intentionally
  * left alone (program/patch changes are discrete state transitions that
  * should not re-fire on a split, and poly pressure addresses a specific
- * sounding note).
+ * sounding note).  Data increment / decrement (CC 96, 97) and the channel
+ * mode messages (CC 120-127: all sound off, reset all controllers, all
+ * notes off, local, omni, mono, poly) are Discrete by default too, but
+ * they are actions rather than state, so they are never re-sent either.
  */
 static void
 emit_discrete_region_start_controls (Evoral::EventSink<samplepos_t>&    dst,
@@ -390,6 +393,10 @@ emit_discrete_region_start_controls (Evoral::EventSink<samplepos_t>&    dst,
 		switch (midi_type) {
 		case MIDI_CMD_CONTROL:
 			if (param.id () > INT8_MAX || val > INT8_MAX) {
+				continue;
+			}
+			if (param.id () == MIDI_CTL_DATA_INCREMENT || param.id () == MIDI_CTL_DATA_DECREMENT ||
+			    param.id () >= MIDI_CTL_ALL_SOUNDS_OFF) {
 				continue;
 			}
 			buf[0] = MIDI_CMD_CONTROL + ch;

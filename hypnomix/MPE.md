@@ -63,7 +63,9 @@ Damaging (each is an expected failure in the harness):
   front-trimmed region) started unbent, at no pressure and at the default CC 74 until the next point.
   `MidiRegion::render_range` now emits the in-force value at `read_start` for Discrete CC, pitch bend and channel
   pressure lists that have a point strictly before `read_start` and no point at `read_start` (leaving program
-  change, poly pressure, patch changes and Linear lists untouched; tested by `hypnomix/tests/mpe_region_start_test.py`).
+  change, poly pressure, patch changes and Linear lists untouched, and never re-sending data increment / decrement or
+  the channel mode messages CC 120-127, which are actions, not state; tested by
+  `hypnomix/tests/mpe_region_start_test.py`, split and front trim).
 - **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
   CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
   and RPN 0 arrived in the wrong order. They now keep the order they were written in.

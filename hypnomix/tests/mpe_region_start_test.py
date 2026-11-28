@@ -9,7 +9,10 @@ Checks, by name:
                     play and record: the right half's first events on each channel are bend, pressure and CC 74 at
                     the values in force at the split, at the split tick, before any later point; the left half's
                     events are unchanged
-  trim_front        skipped if no front-trim MCP tool exists in tools_json.inc
+  trim_front        the same through a front trim (region_resize_samples with a later startSample): the trimmed
+                    region's first events on each channel are bend, pressure and CC 74 in force at the new start
+  no_mode_refire    a Reset All Controllers (CC 121, Discrete by default) before the notes is not sent again at the
+                    right half's start: channel mode messages and data increment / decrement are actions, not state
   linear_unchanged  the same clip with Linear lists gives the same Linear ramp behaviour at that split (not touched
                     by the Discrete region-start path)
   at_point          a split exactly on a controller point gives that point once, not twice
@@ -98,6 +101,8 @@ def decode(ev):
             out.append((t, ch, "pressure", m[1]))
         elif st == 0xB0 and len(m) == 3 and m[1] == 74:
             out.append((t, ch, "cc74", m[2]))
+        elif st == 0xB0 and len(m) == 3 and m[1] == 121:
+            out.append((t, ch, "cc121", m[2]))
         elif st == 0x90 and len(m) == 3 and m[2] > 0:
             out.append((t, ch, "note_on", m[1]))
         elif (st == 0x80 and len(m) == 3) or (st == 0x90 and len(m) == 3 and m[2] == 0):
@@ -105,7 +110,7 @@ def decode(ev):
     return out
 
 
-def split_and_record(eng, base, scratch, name, spec, discrete, split_tick):
+def split_and_record(eng, base, scratch, name, spec, discrete, split_tick, edit="split"):
     d = os.path.join(scratch, name, NAME)
     mid = os.path.join(scratch, name + ".mid")
     mpe_smf.write(mid, spec)
@@ -120,9 +125,14 @@ def split_and_record(eng, base, scratch, name, spec, discrete, split_tick):
         if not rlist:
             raise EngineError("Src has no regions")
         reg_id = rlist[0].get("id") or rlist[0].get("regionId") or str(mpe_engine.REG_ID)
-        split_res = eng.call("region_split", {"regionId": str(reg_id), "sample": ticks_to_samples(split_tick)})
-        if not split_res.get("split"):
-            raise EngineError("region_split failed: %r" % split_res)
+        if edit == "trim":
+            res = eng.call("region_resize_samples", {"regionId": str(reg_id), "startSample": ticks_to_samples(split_tick)})
+            if not res.get("resized"):
+                raise EngineError("region_resize_samples failed: %r" % res)
+        else:
+            split_res = eng.call("region_split", {"regionId": str(reg_id), "sample": ticks_to_samples(split_tick)})
+            if not split_res.get("split"):
+                raise EngineError("region_split failed: %r" % split_res)
 
         eng.call("track_set_rec_enable", {"id": ids["Rec"], "value": True})
         eng.call("transport_locate_sample", {"sample": 0})
@@ -197,13 +207,42 @@ def check_split_bent(eng, base, scratch, ck):
               f"split_bent ch{ch}: later bend point at 2400 intact", f"later={later_bends}")
 
 
-def check_trim_front(ck):
-    inc = os.path.join(TOP, "libs", "surfaces", "mcp_http", "tools_json.inc")
-    txt = open(inc).read() if os.path.isfile(inc) else ""
-    if '"name": "region_trim"' not in txt:
-        ck.skip("trim_front", "no region_trim / front-trim MCP tool in tools_json.inc")
+def check_trim_front(eng, base, scratch, ck):
+    """Front trim through region_resize_samples (a later startSample trims the front, region->trim_to)."""
+    spec = base_spec()
+    trim_tick = 1440
+    ev = split_and_record(eng, base, scratch, "trim_front", spec, discrete=True, split_tick=trim_tick, edit="trim")
+    dec = decode(ev)
+    # No note-on survives the trim, so align on the first event instead: the trimmed region starts at trim_tick.
+    if not dec:
+        ck.ok(False, "trim_front: recorded events", "nothing recorded")
         return
-    ck.skip("trim_front", "unexpected region_trim tool present")
+    off = dec[0][0] - trim_tick
+    ck.ok(abs(off) <= 5, "trim_front: first recorded event at the new region start", f"first={dec[0]}")
+    adj = [(t - off, ch, k, v) for t, ch, k, v in dec]
+    expected = {
+        2: {"bend": mpe_smf.bend14(2.0, 48), "pressure": 70, "cc74": 90},
+        3: {"bend": mpe_smf.bend14(-3.0, 48), "pressure": 55, "cc74": 30},
+    }
+    for ch, exp in expected.items():
+        at_start = [(k, v) for t, c, k, v in adj if c == ch and abs(t - trim_tick) <= 5
+                    and k in ("bend", "pressure", "cc74")]
+        ck.ok(sorted(at_start) == sorted(exp.items()),
+              f"trim_front ch{ch}: trimmed region starts with bend, pressure, cc74 once each",
+              f"got={at_start} expected={exp}")
+
+
+def check_no_mode_refire(eng, base, scratch, ck):
+    """CC 121 is Discrete by default (EventTypeMap); it must not be re-sent at the right half's start."""
+    spec = base_spec()
+    spec["marker"] = (100, 2, 121, 0)
+    split_tick = 1440
+    ev = split_and_record(eng, base, scratch, "no_mode_refire", spec, discrete=True, split_tick=split_tick)
+    dec = decode(ev)
+    resets = [(t, ch) for t, ch, k, _ in dec if k == "cc121"]
+    off = measure_offset(dec, 240)
+    ck.ok(len(resets) == 1 and abs(resets[0][0] - off - 100) <= 5,
+          "no_mode_refire: CC 121 before the notes played once, not again at the split", f"cc121={resets} off={off}")
 
 
 def check_linear_unchanged(eng, base, scratch, ck):
@@ -264,7 +303,10 @@ def main():
             check_split_bent(eng, base, scratch, ck)
         if not only or "trim_front" in only:
             print("== trim_front", flush=True)
-            check_trim_front(ck)
+            check_trim_front(eng, base, scratch, ck)
+        if not only or "no_mode_refire" in only:
+            print("== no_mode_refire", flush=True)
+            check_no_mode_refire(eng, base, scratch, ck)
         if not only or "linear_unchanged" in only:
             print("== linear_unchanged", flush=True)
             check_linear_unchanged(eng, base, scratch, ck)
