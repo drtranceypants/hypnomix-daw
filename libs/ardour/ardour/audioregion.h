@@ -187,6 +187,7 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 	int separate_by_channel (std::vector<std::shared_ptr<Region> >&) const;
 
 	bool remove_plugin (std::shared_ptr<RegionFxPlugin>);
+	bool set_plugin_enabled (std::shared_ptr<RegionFxPlugin>, bool);
 	void reorder_plugins (RegionFxList const&);
 
 	timecnt_t tail () const;

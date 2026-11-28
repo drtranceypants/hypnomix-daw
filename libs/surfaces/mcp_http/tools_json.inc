@@ -9751,6 +9751,292 @@ R"mcp(
         "readOnlyHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "region_fx_list",
+      "title": "List Region Effects",
+      "description": "List plug-in effects attached to one audio region.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "fx"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "regionName": {
+            "type": "string"
+          },
+          "fx": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "plugin_id": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_fx_add",
+      "title": "Add Region Effect",
+      "description": "Add one plug-in effect to an audio region by plugin_id. Optional position inserts at an effect index. Recorded in undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "region_id",
+          "plugin_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "index",
+          "fx"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "plugin": {
+            "type": "object"
+          },
+          "fx": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_fx_remove",
+      "title": "Remove Region Effect",
+      "description": "Remove one plug-in effect from an audio region by index. Recorded in undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "region_id",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "removed",
+          "regionId",
+          "index",
+          "fx"
+        ],
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "fx": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_fx_set_enabled",
+      "title": "Set Region Effect Enabled",
+      "description": "Enable or bypass one plug-in effect on an audio region by index. Recorded in undo history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "region_id",
+          "index",
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "index",
+          "enabled"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_fx_get_description",
+      "title": "Get Region Effect Description",
+      "description": "Describe one plug-in effect on an audio region and its parameters.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "region_id",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "plugin",
+          "parameters"
+        ],
+        "properties": {
+          "plugin": {
+            "type": "object"
+          },
+          "parameters": {
+            "type": "array"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "region_fx_set_parameter",
+      "title": "Set Region Effect Parameter",
+      "description": "Set a parameter on a region effect by control ID and raw value.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "control": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "region_id",
+          "index",
+          "control",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "regionId",
+          "index",
+          "controlId",
+          "value"
+        ],
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "controlId": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": true
+      }
     }
   ]
 }

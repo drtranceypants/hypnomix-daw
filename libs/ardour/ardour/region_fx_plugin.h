@@ -130,6 +130,14 @@ public:
 	void update_id (PBD::ID);
 
 	/* Fx */
+	bool enabled () const
+	{
+		return _enabled.load ();
+	}
+	void set_enabled (bool yn)
+	{
+		_enabled.store (yn);
+	}
 	bool run (BufferSet&, samplepos_t start, samplepos_t end, samplepos_t region_pos, pframes_t nframes, sampleoffset_t off);
 
 	void flush ();
@@ -203,6 +211,7 @@ private:
 
 	Gtkmm2ext::WindowProxy* _window_proxy;
 	std::atomic<int>        _flush;
+	std::atomic<bool>       _enabled;
 
 	XMLNode* _state;
 

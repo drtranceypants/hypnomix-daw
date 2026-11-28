@@ -107,6 +107,8 @@ run racks_serial "$PY" hypnomix/tests/racks_serial_test.py --engine hypnomix/eng
 run plugin_file "$PY" hypnomix/tests/plugin_file_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/plugin-file"
 # Audio I/O routing and monitoring over MCP: io_list_hardware, track_get_io, tracks_from_inputs, route outputs, monitoring
 run io_routing "$PY" hypnomix/tests/io_engine_test.py --engine hypnomix/engine/engine-dev --port 5134 --scratch "$SCR/io-routing"
+# Region (clip) effects over MCP: list/add/remove/set_enabled/get_description/set_parameter, undo, save/reload
+run region_fx "$PY" hypnomix/tests/region_fx_engine_test.py --engine hypnomix/engine/engine-dev --port 5130 --scratch "$SCR/region-fx"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

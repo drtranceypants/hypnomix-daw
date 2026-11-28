@@ -520,6 +520,7 @@ public:
 	bool load_plugin (ARDOUR::PluginType type, std::string const& name);
 	bool add_plugin (std::shared_ptr<RegionFxPlugin>, std::shared_ptr<RegionFxPlugin> pos = std::shared_ptr<RegionFxPlugin> ());
 	virtual bool remove_plugin (std::shared_ptr<RegionFxPlugin>) { return false; }
+	virtual bool set_plugin_enabled (std::shared_ptr<RegionFxPlugin>, bool) { return false; }
 	virtual void reorder_plugins (RegionFxList const&);
 
 	bool has_region_fx () const {
