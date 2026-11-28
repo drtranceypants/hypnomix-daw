@@ -166,6 +166,11 @@ public:
 		return std::shared_ptr<ScalePoints> ();
 	}
 
+	virtual std::string parameter_group (uint32_t /*port_index*/) const
+	{
+		return std::string ();
+	}
+
 	samplecnt_t signal_latency () const
 	{
 		return plugin_latency ();

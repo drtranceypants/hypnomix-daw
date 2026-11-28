@@ -124,6 +124,7 @@ public:
 
 	bool has_inline_display () { return _lua_has_inline_display; }
 	void setup_lua_inline_gui (LuaState *lua_gui);
+	std::string parameter_group (uint32_t port_index) const;
 
 	DSP::DspShm* instance_shm () { return &lshm; }
 	LuaTableRef* instance_ref () { return &lref; }
@@ -160,6 +161,7 @@ private:
 	std::string _script;
 	std::string _origin;
 	std::string _docs;
+	std::map<uint32_t, std::string> _param_group;
 	bool _lua_does_channelmapping;
 	bool _lua_has_inline_display;
 	bool _requires_fixed_sized_buffers;

@@ -107,9 +107,10 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/remove`
 - `plugin/reorder`
 - `plugin/set_position`
-- `plugin/get_description`
+- `plugin/get_description` (Hypnomix: each parameter also includes `default`, `unit` (`dB`, `Hz`, `ms`, `%`, `midi_note`, or `none`), `step`, `stepKind` (`continuous`, `integer`, `enum`, `toggle`), and `group`)
 - `plugin/set_enabled`
 - `plugin/set_parameter`
+- `plugin/inline_display` (Hypnomix: renders a plug-in's inline display off the audio thread at `{width, height}` and returns `{width, height, mimeType:"image/png", pngBase64}`, or refuses if the plug-in has none; rate-limited to 10 calls/s per plug-in)
 
 ## Markers and Ranges
 - `markers/list`

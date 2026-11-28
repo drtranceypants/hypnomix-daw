@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <iomanip>
 #include <map>
 #include <memory>
@@ -41,6 +42,7 @@
 #include <glib/gstdio.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
+#include <cairo.h>
 
 #include "pbd/compose.h"
 
@@ -2786,6 +2788,50 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 		std::string param_desc = pip->describe_parameter (Evoral::Parameter (ARDOUR::PluginAutomation, 0, controlid));
 		flags |= (param_desc == "hidden") ? 0x100 : 0;
 
+		/* Hypnomix: richer control metadata (default, unit, step, stepKind, group) */
+		const double default_val = std::isfinite (pd.normal) ? (double)pd.normal : (std::isfinite (pd.lower) ? (double)pd.lower : 0.0);
+		std::string  unit_str    = "none";
+		if (pd.unit == ARDOUR::ParameterDescriptor::DB) {
+			unit_str = "dB";
+		} else if (pd.unit == ARDOUR::ParameterDescriptor::HZ) {
+			unit_str = "Hz";
+		} else if (pd.unit == ARDOUR::ParameterDescriptor::MIDI_NOTE) {
+			unit_str = "midi_note";
+		} else if (!pd.print_fmt.empty ()) {
+			if (pd.print_fmt.find ("dB") != std::string::npos) {
+				unit_str = "dB";
+			} else if (pd.print_fmt.find ("Hz") != std::string::npos) {
+				unit_str = "Hz";
+			} else if (pd.print_fmt.find ("ms") != std::string::npos) {
+				unit_str = "ms";
+			} else if (pd.print_fmt.find ("%%") != std::string::npos ||
+			           (pd.print_fmt.size () >= 2 && pd.print_fmt.back () == '%' && pd.print_fmt[pd.print_fmt.size () - 2] != '%')) {
+				unit_str = "%";
+			}
+		}
+
+		std::string step_kind = "continuous";
+		double      step_val  = 0.0;
+		if (pd.toggled) {
+			step_kind = "toggle";
+			step_val  = 1.0;
+		} else if (pd.enumeration) {
+			step_kind = "enum";
+			step_val  = (pd.step > 0.f && std::isfinite (pd.step)) ? (double)pd.step : 1.0;
+		} else if (pd.integer_step) {
+			step_kind = "integer";
+			step_val  = 1.0;
+		} else {
+			if (pd.smallstep > 0.f && std::isfinite (pd.smallstep)) {
+				step_val = (double)pd.smallstep;
+			} else if (pd.step > 0.f && std::isfinite (pd.step)) {
+				step_val = (double)pd.step;
+			} else if (std::isfinite (pd.upper) && std::isfinite (pd.lower) && pd.upper > pd.lower) {
+				step_val = (double)(pd.upper - pd.lower) / 100.0;
+			}
+		}
+		const std::string group_str = pip->parameter_group (controlid);
+
 		ss << "{\"index\":" << ppi
 		   << ",\"number\":" << (ppi + 1)
 		   << ",\"controlId\":" << controlid
@@ -2794,6 +2840,11 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 		   << ",\"datatype\":\"" << variant_type_string (pd.datatype) << "\""
 		   << ",\"lower\":" << pd.lower
 		   << ",\"upper\":" << pd.upper
+		   << ",\"default\":" << default_val
+		   << ",\"unit\":\"" << json_escape (unit_str) << "\""
+		   << ",\"step\":" << step_val
+		   << ",\"stepKind\":\"" << step_kind << "\""
+		   << ",\"group\":\"" << json_escape (group_str) << "\""
 		   << ",\"printFmt\":\"" << json_escape (pd.print_fmt) << "\""
 		   << ",\"isInput\":" << (pip->parameter_is_input (controlid) ? "true" : "false")
 		   << ",\"isOutput\":" << (pip->parameter_is_output (controlid) ? "true" : "false")
@@ -9857,6 +9908,204 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix inline display: plugin_inline_display. Renders a plug-in's inline display off the audio thread
+ * (via hx_run_on_ui), encodes the Cairo ARGB32 surface to PNG + base64, and rate-limits to at most 10 calls/s
+ * per plug-in. ==== */
+
+static std::string
+hx_base64_encode (const unsigned char* data, size_t len)
+{
+	static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string       out;
+	out.reserve (((len + 2) / 3) * 4);
+	for (size_t i = 0; i < len; i += 3) {
+		const uint32_t a = data[i];
+		const uint32_t b = (i + 1 < len) ? data[i + 1] : 0;
+		const uint32_t c = (i + 2 < len) ? data[i + 2] : 0;
+		const uint32_t n = (a << 16) | (b << 8) | c;
+		out.push_back (tbl[(n >> 18) & 63]);
+		out.push_back (tbl[(n >> 12) & 63]);
+		out.push_back ((i + 1 < len) ? tbl[(n >> 6) & 63] : '=');
+		out.push_back ((i + 2 < len) ? tbl[n & 63] : '=');
+	}
+	return out;
+}
+
+static cairo_status_t
+hx_cairo_png_write (void* closure, const unsigned char* data, unsigned int length)
+{
+	std::vector<unsigned char>* buf = static_cast<std::vector<unsigned char>*> (closure);
+	buf->insert (buf->end (), data, data + length);
+	return CAIRO_STATUS_SUCCESS;
+}
+
+static bool
+hx_inline_display_rate_allow (const std::string& key)
+{
+	static std::mutex                                                            mu;
+	static std::map<std::string, std::deque<std::chrono::steady_clock::time_point>> hits;
+	const auto                                                                   now    = std::chrono::steady_clock::now ();
+	const auto                                                                   window = std::chrono::milliseconds (1000);
+	std::lock_guard<std::mutex>                                                  lk (mu);
+	auto&                                                                        q = hits[key];
+	while (!q.empty () && (now - q.front ()) >= window) {
+		q.pop_front ();
+	}
+	if (q.size () >= 10) {
+		return false;
+	}
+	q.push_back (now);
+	return true;
+}
+
+static std::string
+hx_plugin_inline_display (ARDOUR::Session& session, PBD::EventLoop* loop, const boost::property_tree::ptree& root, const std::string& id)
+{
+	std::string track_id = root.get<std::string> ("params.arguments.track_id", "");
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.trackId", "");
+	}
+	if (track_id.empty ()) {
+		track_id = root.get<std::string> ("params.arguments.id", "");
+	}
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+
+	std::string processor_id = root.get<std::string> ("params.arguments.processor_id", "");
+	if (processor_id.empty ()) {
+		processor_id = root.get<std::string> ("params.arguments.processorId", "");
+	}
+	const std::optional<int> plugin_index = get_optional_std<int> (root, "params.arguments.plugin_index")
+	                                            ? get_optional_std<int> (root, "params.arguments.plugin_index")
+	                                            : get_optional_std<int> (root, "params.arguments.pluginIndex");
+	if (processor_id.empty () && !plugin_index) {
+		return jsonrpc_error (id, -32602, "Missing processor_id");
+	}
+
+	int req_w = root.get<int> ("params.arguments.width", 200);
+	int req_h = root.get<int> ("params.arguments.height", 100);
+	if (req_w < 16) {
+		req_w = 16;
+	} else if (req_w > 1024) {
+		req_w = 1024;
+	}
+	if (req_h < 16) {
+		req_h = 16;
+	} else if (req_h > 1024) {
+		req_h = 1024;
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, track_id, processor_id, plugin_index, req_w, req_h, id] () -> std::string {
+		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found");
+		}
+
+		std::shared_ptr<ARDOUR::Processor> proc;
+		if (!processor_id.empty ()) {
+			for (uint32_t i = 0; ; ++i) {
+				std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+				if (!p) {
+					break;
+				}
+				if (p->id ().to_s () == processor_id) {
+					proc = p;
+					break;
+				}
+			}
+			if (!proc) {
+				/* Also allow 0-based plugin index passed as processor_id */
+				char* endp = nullptr;
+				long  idx  = std::strtol (processor_id.c_str (), &endp, 10);
+				if (endp && *endp == '\0' && idx >= 0 && idx < 1024) {
+					proc = route->nth_plugin ((uint32_t)idx);
+				}
+			}
+		} else if (plugin_index && *plugin_index >= 0) {
+			proc = route->nth_plugin ((uint32_t)*plugin_index);
+		}
+
+		if (!proc) {
+			return jsonrpc_error (id, -32602, "Plug-in not found on track");
+		}
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!pi || !pi->plugin ()) {
+			return jsonrpc_error (id, -32602, "Processor is not a plug-in");
+		}
+		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+		if (!pip->has_inline_display ()) {
+			return jsonrpc_error (id, -32602, "This plug-in does not provide an inline display.");
+		}
+
+		const std::string rate_key = route->id ().to_s () + ":" + proc->id ().to_s ();
+		if (!hx_inline_display_rate_allow (rate_key)) {
+			return jsonrpc_error (id, -32029, "Rate limit exceeded: at most 10 inline display renders per second per plug-in.");
+		}
+
+		ARDOUR::Plugin::Display_Image_Surface* dis = pip->render_inline_display ((uint32_t)req_w, (uint32_t)req_h);
+		if (!dis || !dis->data || dis->width <= 0 || dis->height <= 0) {
+			return jsonrpc_error (id, -32000, "Plug-in inline display did not render an image.");
+		}
+
+		cairo_surface_t* surf = cairo_image_surface_create (CAIRO_FORMAT_ARGB32, dis->width, dis->height);
+		if (!surf || cairo_surface_status (surf) != CAIRO_STATUS_SUCCESS) {
+			if (surf) {
+				cairo_surface_destroy (surf);
+			}
+			return jsonrpc_error (id, -32000, "Could not allocate image surface for inline display.");
+		}
+
+		const int dst_stride = cairo_image_surface_get_stride (surf);
+		if (dst_stride == dis->stride) {
+			std::memcpy (cairo_image_surface_get_data (surf), dis->data, (size_t)dis->stride * (size_t)dis->height);
+		} else {
+			const unsigned char* src = dis->data;
+			unsigned char*       dst = cairo_image_surface_get_data (surf);
+			for (int y = 0; y < dis->height; ++y) {
+				std::memcpy (dst, src, (size_t)dis->width * 4);
+				src += dis->stride;
+				dst += dst_stride;
+			}
+		}
+		cairo_surface_mark_dirty (surf);
+
+		std::vector<unsigned char> png;
+		const cairo_status_t       st = cairo_surface_write_to_png_stream (surf, hx_cairo_png_write, &png);
+		cairo_surface_destroy (surf);
+		if (st != CAIRO_STATUS_SUCCESS || png.empty ()) {
+			return jsonrpc_error (id, -32000, "Failed to encode inline display PNG.");
+		}
+
+		const std::string b64 = hx_base64_encode (png.data (), png.size ());
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"processorId\":\"" << json_escape (proc->id ().to_s ()) << "\""
+		   << ",\"pluginName\":\"" << json_escape (proc->display_name ()) << "\""
+		   << ",\"width\":" << dis->width
+		   << ",\"height\":" << dis->height
+		   << ",\"mimeType\":\"image/png\""
+		   << ",\"pngBase64\":\"" << b64 << "\"}";
+
+		return jsonrpc_result (
+		    id,
+		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Inline display PNG\"}],\"structuredContent\":") + ss.str () + "}");
+	});
+}
+
+static bool
+dispatch_hx_inline_display_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const boost::property_tree::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/inline_display") {
+		response = hx_guarded (id, [&] () { return hx_plugin_inline_display (session, loop, root, id); });
+		return true;
+	}
+	return false;
+}
+
+/* ---- end of Hypnomix inline display ---- */
+
 
 } // namespace
 
@@ -15090,6 +15339,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_inline_display_response; /* Hypnomix: plug-in inline display */
+		if (dispatch_hx_inline_display_tool_call (_session, _event_loop, tool_name, root, id, hx_inline_display_response)) {
+			return hx_inline_display_response;
 		}
 
 		std::string midi_region_tool_response;
