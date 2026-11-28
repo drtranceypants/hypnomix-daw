@@ -7559,7 +7559,7 @@ hx_cue_record_arm (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 	const bool start_transport = hx_arg_bool (root, { "start_transport" }, false);
 	const std::string tid = tr->id ().to_s ();
 
-	return hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [&session, tid, slot, has_bars, bars, start_transport, id] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
 		if (!t || !t->triggerbox ()) {
 			return jsonrpc_error (id, -32000, "Track is no longer in the session");
@@ -7623,19 +7623,17 @@ hx_cue_record_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 	const bool wait_done      = hx_arg_bool (root, { "wait" }, false);
 	const std::string tid     = tr->id ().to_s ();
 
-	std::string init_err;
-	const std::string init_res = hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	/* "ok", "err:<message>", or the JSON-RPC error of a timeout */
+	const std::string init_res = hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot, stop_transport] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
 		if (!t || !t->triggerbox ()) {
-			init_err = "Track is no longer in the session";
-			return "";
+			return "err:Track is no longer in the session";
 		}
 		std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
 		if (has_slot) {
 			ARDOUR::TriggerPtr tg = box->trigger (slot);
 			if (!tg) {
-				init_err = "Slot out of range";
-				return "";
+				return "err:Slot out of range";
 			}
 			tg->disarm ();
 		} else {
@@ -7650,14 +7648,17 @@ hx_cue_record_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		}
 		return "ok";
 	});
-	if (!init_err.empty () || init_res.empty ()) {
-		return jsonrpc_error (id, -32000, init_err.empty () ? "Failed to stop cue recording" : init_err);
+	if (init_res != "ok") {
+		if (init_res.compare (0, 4, "err:") == 0) {
+			return jsonrpc_error (id, -32000, init_res.substr (4));
+		}
+		return init_res;
 	}
 
 	if (wait_done) {
 		const int deadline_ms = 15000;
 		for (int waited = 0; waited < deadline_ms; waited += 50) {
-			const std::string st = hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+			const std::string st = hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot] () -> std::string {
 				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
 				if (!t || !t->triggerbox ()) {
 					return "done";
@@ -7681,7 +7682,7 @@ hx_cue_record_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		}
 	}
 
-	return hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [&session, tid, has_slot, slot, id] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, tid));
 		if (!t || !t->triggerbox ()) {
 			return jsonrpc_error (id, -32000, "Track is no longer in the session");
@@ -7718,7 +7719,7 @@ hx_session_set_cue_record (ARDOUR::Session& session, PBD::EventLoop* loop, const
 	}
 	const bool enabled = hx_arg_bool (root, { "enabled" }, false);
 
-	return hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [enabled, id] () -> std::string {
 		ARDOUR::TriggerBox::set_cue_recording (enabled);
 		const bool cur = ARDOUR::TriggerBox::cue_recording ();
 		std::ostringstream ss;
@@ -7754,7 +7755,7 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		dst_tid = *opt_dst;
 	}
 
-	return hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [&session, src_tid, dst_tid, slot, at_sample, id] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> src_tr = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, src_tid));
 		if (!src_tr || !src_tr->triggerbox ()) {
 			return jsonrpc_error (id, -32000, "Track is no longer in the session");

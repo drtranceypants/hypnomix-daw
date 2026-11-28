@@ -188,12 +188,14 @@ try:
     arm_res = must("cue_record_arm", {"track_id": lead_id, "slot": 0, "bars": 1, "start_transport": True})
     check("cue_record_arm armed slot 0", arm_res.get("armed") is True, json.dumps(arm_res))
 
-    # Wait for count-in + 1 bar capture (at least 2.5 bars from 0)
-    pos = wait_transport_past(int(2.5 * BAR), timeout=25.0)
+    # Armed at bar 1: a two-bar count-in, then 1 bar of capture (bar 3 to bar 4, samples 2*BAR..3*BAR)
+    pos = wait_transport_past(int(3.25 * BAR), timeout=25.0)
     stop_res = must("cue_record_stop", {"track_id": lead_id, "slot": 0, "stop_transport": True, "wait": True})
     check("cue_record_stop finalized capture into slot 0",
           stop_res.get("hasClip") is True and bool(stop_res.get("regionId")) and stop_res.get("lengthSamples", 0) > 0,
           f"pos={pos} res={json.dumps(stop_res)}")
+    rec_len = stop_res.get("lengthSamples", 0)
+    check("bars=1 recorded one bar into slot 0", BAR <= rec_len <= BAR + SR // 20, f"lengthSamples={rec_len} bar={BAR}")
 
     # Verify cue_list reports the captured clip
     cl = must("cue_list", {"track_id": lead_id})
@@ -268,7 +270,9 @@ try:
         best_off = 0
         if n > 2 * margin:
             ref = bounced[margin:n - margin]
-            for off in range(slack + 1):
+            # only offsets whose first sample matches (to float rounding) can be sample-exact
+            cands = np.nonzero(np.abs(src_audio[margin:margin + slack + 1, 0] - ref[0, 0]) < 1e-6)[0]
+            for off in (int(c) for c in cands):
                 d = float(np.max(np.abs(ref - src_audio[off + margin:off + n - margin])))
                 if d < best_diff:
                     best_diff = d
@@ -304,6 +308,10 @@ try:
     check("cue recording wrote cue markers for scenes 0 and 1",
           0 in cue_ids and 1 in cue_ids,
           f"cue_markers={json.dumps(cue_markers)}")
+    # each launch was quantized to the next bar line: scene 0 at bar 2, scene 1 at bar 3
+    at = {m.get("cueId"): m.get("startSample") for m in cue_markers}
+    check("cue markers sit at the launch times (bar 2 and bar 3)",
+          at.get(0) == BAR and at.get(1) == 2 * BAR, f"positions={at}")
 
 finally:
     stop_engine()

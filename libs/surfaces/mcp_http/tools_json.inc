@@ -7570,7 +7570,7 @@ R"mcp(
     },
     {
       "name": "cue_record_arm",
-      "description": "Arm a Session cue slot on a track for recording from the track's input. The track must not be record-enabled for the Arrangement. Recording begins at the next quantized boundary while the transport rolls and finishes after bars (or the slot's capture duration, or when cue_record_stop / transport_stop is called).",
+      "description": "Arm a Session cue slot on a track for recording from the track's input. The track must not be record-enabled for the Arrangement. While the transport rolls, recording begins after a two-bar count-in from the slot's quantization point and finishes after bars (or the slot's capture duration, or at the slot's next quantization point after cue_record_stop, or at once on transport stop).",
       "inputSchema": {
         "type": "object",
         "properties": {
