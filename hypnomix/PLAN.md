@@ -242,3 +242,4 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- **Region effects over MCP (built)**: `region_fx_list`, `region_fx_add`, `region_fx_remove`, `region_fx_set_enabled`, `region_fx_get_description`, `region_fx_set_parameter`, plus `fx_count` on `region_get_info`, with undo and session persistence (`hypnomix/tests/region_fx_engine_test.py`).

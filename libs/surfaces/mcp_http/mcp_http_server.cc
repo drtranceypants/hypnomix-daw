@@ -84,6 +84,7 @@
 #include "ardour/utils.h"
 #include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
+#include "ardour/region_fx_plugin.h"
 #include "ardour/dB.h"
 #include "ardour/internal_send.h"
 #include "ardour/location.h"
@@ -2721,25 +2722,23 @@ variant_type_string (ARDOUR::Variant::Type type)
 }
 
 static std::string
-plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_index, std::string* error_message)
+plug_insert_base_descriptor_json (
+    const std::shared_ptr<ARDOUR::PlugInsertBase>& pib,
+    int                                            plugin_index,
+    const std::string&                             name,
+    const std::string&                             display_name,
+    bool                                           enabled,
+    bool                                           active,
+    std::string*                                   error_message)
 {
-	std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
-	if (!proc) {
+	if (!pib) {
 		if (error_message) {
-			*error_message = "Plugin not found";
+			*error_message = "Plugin instance unavailable";
 		}
 		return std::string ();
 	}
 
-	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
-	if (!pi) {
-		if (error_message) {
-			*error_message = "Processor is not a plugin";
-		}
-		return std::string ();
-	}
-
-	std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+	std::shared_ptr<ARDOUR::Plugin> pip = pib->plugin ();
 	if (!pip) {
 		if (error_message) {
 			*error_message = "Plugin instance unavailable";
@@ -2749,10 +2748,10 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 
 	std::ostringstream ss;
 	ss << "{\"plugin\":{\"index\":" << plugin_index
-	   << ",\"name\":\"" << json_escape (proc->name ()) << "\""
-	   << ",\"displayName\":\"" << json_escape (proc->display_name ()) << "\""
-	   << ",\"enabled\":" << (proc->enabled () ? "true" : "false")
-	   << ",\"active\":" << (proc->active () ? "true" : "false")
+	   << ",\"name\":\"" << json_escape (name) << "\""
+	   << ",\"displayName\":\"" << json_escape (display_name) << "\""
+	   << ",\"enabled\":" << (enabled ? "true" : "false")
+	   << ",\"active\":" << (active ? "true" : "false")
 	   << ",\"maker\":\"" << json_escape (pip->maker ()) << "\""
 	   << ",\"label\":\"" << json_escape (pip->label ()) << "\""
 	   << ",\"uniqueId\":\"" << json_escape (pip->unique_id ()) << "\""
@@ -2814,7 +2813,8 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 		}
 		ss << "]";
 
-		std::shared_ptr<ARDOUR::AutomationControl> c = pi->automation_control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, controlid));
+		std::shared_ptr<ARDOUR::AutomationControl> c =
+		    std::dynamic_pointer_cast<ARDOUR::AutomationControl> (pib->control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, controlid)));
 		if (c) {
 			ss << ",\"currentValue\":" << c->get_value ()
 			   << ",\"currentInterface\":" << c->internal_to_interface (c->get_value ());
@@ -2837,6 +2837,28 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
 
 	ss << "]}";
 	return ss.str ();
+}
+
+static std::string
+plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_index, std::string* error_message)
+{
+	std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin (plugin_index);
+	if (!proc) {
+		if (error_message) {
+			*error_message = "Plugin not found";
+		}
+		return std::string ();
+	}
+
+	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+	if (!pi) {
+		if (error_message) {
+			*error_message = "Processor is not a plugin";
+		}
+		return std::string ();
+	}
+
+	return plug_insert_base_descriptor_json (pi, plugin_index, proc->name (), proc->display_name (), proc->enabled (), proc->active (), error_message);
 }
 
 static std::string
@@ -6157,6 +6179,350 @@ dispatch_hx_groups_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 	return true;
 }
 
+/* ---- region_fx_* ----------------------------------------------------- */
+
+static std::string
+hx_region_fx_list_json (const std::shared_ptr<ARDOUR::AudioRegion>& ar)
+{
+	std::ostringstream ss;
+	ss << "[";
+	bool     first = true;
+	uint32_t n     = (uint32_t)ar->n_region_fx ();
+	for (uint32_t i = 0; i < n; ++i) {
+		std::shared_ptr<ARDOUR::RegionFxPlugin> rfx = ar->nth_plugin (i);
+		if (!rfx) {
+			break;
+		}
+		if (!first) {
+			ss << ",";
+		}
+		first = false;
+		std::string pid;
+		if (std::shared_ptr<ARDOUR::Plugin> pip = rfx->plugin ()) {
+			if (ARDOUR::PluginInfoPtr info = pip->get_info ()) {
+				pid = plugin_catalog_id (info);
+			} else {
+				pid = plugin_type_token (rfx->type ()) + ":" + pip->unique_id ();
+			}
+		}
+		ss << "{\"index\":" << i
+		   << ",\"name\":\"" << json_escape (rfx->name ()) << "\""
+		   << ",\"plugin_id\":\"" << json_escape (pid) << "\""
+		   << ",\"enabled\":" << (rfx->enabled () ? "true" : "false")
+		   << "}";
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_region_fx_list (const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::ostringstream st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"regionName\":\"" << json_escape (ar->name ()) << "\""
+	   << ",\"fx\":" << hx_region_fx_list_json (ar)
+	   << "}";
+	return hx_result (id, "Region effects listed", st.str ());
+}
+
+static std::string
+hx_region_fx_add (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<std::string> plugin_id_opt = hx_arg_string (root, { "plugin_id", "pluginId" });
+	if (!plugin_id_opt || plugin_id_opt->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing plugin_id");
+	}
+	std::optional<double> pos_opt;
+	if (!hx_arg_number (root, { "position" }, pos_opt)) {
+		return jsonrpc_error (id, -32602, "Invalid position (expected >= 0)");
+	}
+	if (pos_opt && *pos_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid position (expected >= 0)");
+	}
+
+	ARDOUR::PluginManager& manager = ARDOUR::PluginManager::instance ();
+	ARDOUR::PluginInfoPtr  info;
+	std::string            resolve_error;
+	if (!resolve_plugin_info_for_add (manager, *plugin_id_opt, "", "", info, resolve_error)) {
+		return jsonrpc_error (id, -32602, resolve_error.empty () ? "Could not resolve plugin" : resolve_error);
+	}
+
+	std::shared_ptr<ARDOUR::RegionFxPlugin> rfx;
+	std::string                             add_error;
+	bool                                    add_ok = false;
+
+	auto perform_add = [&] () {
+		const ARDOUR::PluginPtr plugin = info->load (session);
+		if (!plugin) {
+			add_error = "Failed to load plugin";
+			return;
+		}
+		rfx.reset (new ARDOUR::RegionFxPlugin (session, ar->time_domain (), plugin));
+		std::shared_ptr<ARDOUR::RegionFxPlugin> before_pos;
+		if (pos_opt) {
+			before_pos = ar->nth_plugin ((uint32_t)llround (*pos_opt));
+		}
+		XMLNode& before = ar->get_state ();
+		if (!ar->add_plugin (rfx, before_pos)) {
+			delete &before;
+			add_error = "Failed to add plugin to region";
+			rfx.reset ();
+			return;
+		}
+		XMLNode& after = ar->get_state ();
+		session.begin_reversible_command ("add region effect");
+		session.add_command (new MementoCommand<ARDOUR::Region> (*ar.get (), &before, &after));
+		session.commit_reversible_command ();
+		session.set_dirty ();
+		add_ok = true;
+	};
+
+#ifdef __APPLE__
+	if (loop) {
+		std::mutex              m;
+		std::condition_variable cv;
+		bool                    done = false;
+		const bool queued = loop->call_slot (MISSING_INVALIDATOR, [&] () {
+			perform_add ();
+			std::lock_guard<std::mutex> lk (m);
+			done = true;
+			cv.notify_one (); });
+		if (queued) {
+			std::unique_lock<std::mutex> lk (m);
+			cv.wait (lk, [&] { return done; });
+		} else {
+			perform_add ();
+		}
+	} else {
+		perform_add ();
+	}
+#else
+	perform_add ();
+#endif
+
+	if (!add_ok || !rfx) {
+		return jsonrpc_error (id, -32000, add_error.empty () ? "Failed to add plugin to region" : add_error);
+	}
+
+	int inserted_index = -1;
+	for (uint32_t i = 0; i < (uint32_t)ar->n_region_fx (); ++i) {
+		if (ar->nth_plugin (i) == rfx) {
+			inserted_index = (int)i;
+			break;
+		}
+	}
+
+	std::ostringstream st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"regionName\":\"" << json_escape (ar->name ()) << "\""
+	   << ",\"index\":" << inserted_index
+	   << ",\"plugin\":{\"plugin_id\":\"" << json_escape (plugin_catalog_id (info)) << "\""
+	   << ",\"name\":\"" << json_escape (rfx->name ()) << "\""
+	   << ",\"enabled\":" << (rfx->enabled () ? "true" : "false")
+	   << "}"
+	   << ",\"fx\":" << hx_region_fx_list_json (ar)
+	   << "}";
+	return hx_result (id, "Region effect added", st.str ());
+}
+
+static std::string
+hx_region_fx_remove (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> idx_opt;
+	if (!hx_arg_number (root, { "index" }, idx_opt) || !idx_opt || *idx_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid index (expected >= 0)");
+	}
+	const uint32_t                          idx = (uint32_t)llround (*idx_opt);
+	std::shared_ptr<ARDOUR::RegionFxPlugin> rfx = ar->nth_plugin (idx);
+	if (!rfx) {
+		return jsonrpc_error (id, -32602, "Region effect not found");
+	}
+	const std::string removed_name    = rfx->name ();
+	const bool        removed_enabled = rfx->enabled ();
+
+	XMLNode& before = ar->get_state ();
+	if (!ar->remove_plugin (rfx)) {
+		delete &before;
+		return jsonrpc_error (id, -32000, "Failed to remove region effect");
+	}
+	XMLNode& after = ar->get_state ();
+	session.begin_reversible_command ("remove region effect");
+	session.add_command (new MementoCommand<ARDOUR::Region> (*ar.get (), &before, &after));
+	session.commit_reversible_command ();
+
+	std::ostringstream st;
+	st << "{\"removed\":true"
+	   << ",\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"regionName\":\"" << json_escape (ar->name ()) << "\""
+	   << ",\"index\":" << idx
+	   << ",\"removedPlugin\":{\"name\":\"" << json_escape (removed_name) << "\""
+	   << ",\"enabled\":" << (removed_enabled ? "true" : "false")
+	   << "}"
+	   << ",\"fx\":" << hx_region_fx_list_json (ar)
+	   << "}";
+	return hx_result (id, "Region effect removed", st.str ());
+}
+
+static std::string
+hx_region_fx_set_enabled (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> idx_opt;
+	if (!hx_arg_number (root, { "index" }, idx_opt) || !idx_opt || *idx_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid index (expected >= 0)");
+	}
+	const std::optional<bool> enabled = get_optional_std<bool> (root, "params.arguments.enabled");
+	if (!enabled) {
+		return jsonrpc_error (id, -32602, "Missing enabled boolean");
+	}
+	const uint32_t                          idx = (uint32_t)llround (*idx_opt);
+	std::shared_ptr<ARDOUR::RegionFxPlugin> rfx = ar->nth_plugin (idx);
+	if (!rfx) {
+		return jsonrpc_error (id, -32602, "Region effect not found");
+	}
+
+	XMLNode& before = ar->get_state ();
+	if (!ar->set_plugin_enabled (rfx, *enabled)) {
+		delete &before;
+		return jsonrpc_error (id, -32000, "Failed to update region effect enabled state");
+	}
+	XMLNode& after = ar->get_state ();
+	session.begin_reversible_command ("toggle region effect");
+	session.add_command (new MementoCommand<ARDOUR::Region> (*ar.get (), &before, &after));
+	session.commit_reversible_command ();
+
+	std::ostringstream st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"regionName\":\"" << json_escape (ar->name ()) << "\""
+	   << ",\"index\":" << idx
+	   << ",\"pluginName\":\"" << json_escape (rfx->name ()) << "\""
+	   << ",\"enabled\":" << (rfx->enabled () ? "true" : "false")
+	   << "}";
+	return hx_result (id, "Region effect enabled state updated", st.str ());
+}
+
+static std::string
+hx_region_fx_get_description (const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> idx_opt;
+	if (!hx_arg_number (root, { "index" }, idx_opt) || !idx_opt || *idx_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid index (expected >= 0)");
+	}
+	const uint32_t                          idx = (uint32_t)llround (*idx_opt);
+	std::shared_ptr<ARDOUR::RegionFxPlugin> rfx = ar->nth_plugin (idx);
+	if (!rfx) {
+		return jsonrpc_error (id, -32602, "Region effect not found");
+	}
+	std::string desc_err;
+	std::string structured = plug_insert_base_descriptor_json (rfx, (int)idx, rfx->name (), rfx->name (), rfx->enabled (), rfx->enabled (), &desc_err);
+	if (structured.empty ()) {
+		return jsonrpc_error (id, -32602, desc_err.empty () ? "Could not describe region effect" : desc_err);
+	}
+	return hx_result (id, "Region effect descriptor", structured);
+}
+
+static std::string
+hx_region_fx_set_parameter (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	std::string err;
+	std::shared_ptr<ARDOUR::AudioRegion> ar = hx_audio_region (root, err);
+	if (!ar) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> idx_opt, ctrl_opt, val_opt;
+	if (!hx_arg_number (root, { "index" }, idx_opt) || !idx_opt || *idx_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid index (expected >= 0)");
+	}
+	if (!hx_arg_number (root, { "control", "controlId" }, ctrl_opt) || !ctrl_opt || *ctrl_opt < 0) {
+		return jsonrpc_error (id, -32602, "Invalid control (expected >= 0)");
+	}
+	if (!hx_arg_number (root, { "value" }, val_opt) || !val_opt || !std::isfinite (*val_opt)) {
+		return jsonrpc_error (id, -32602, "Invalid parameter value");
+	}
+	const uint32_t                          idx = (uint32_t)llround (*idx_opt);
+	std::shared_ptr<ARDOUR::RegionFxPlugin> rfx = ar->nth_plugin (idx);
+	if (!rfx) {
+		return jsonrpc_error (id, -32602, "Region effect not found");
+	}
+	std::shared_ptr<ARDOUR::Plugin> pip = rfx->plugin ();
+	if (!pip) {
+		return jsonrpc_error (id, -32602, "Plugin instance unavailable");
+	}
+
+	const uint32_t resolved_control_id      = (uint32_t)llround (*ctrl_opt);
+	int            resolved_parameter_index = -1;
+	bool           ok                       = false;
+	for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+		const uint32_t cid = pip->nth_parameter (ppi, ok);
+		if (ok && cid == resolved_control_id) {
+			resolved_parameter_index = (int)ppi;
+			break;
+		}
+	}
+	if (resolved_parameter_index < 0) {
+		return jsonrpc_error (id, -32602, "control not found");
+	}
+
+	ARDOUR::ParameterDescriptor pd;
+	if (pip->get_parameter_descriptor (resolved_control_id, pd) != 0) {
+		return jsonrpc_error (id, -32602, "Could not read parameter descriptor");
+	}
+	if (!(pip->parameter_is_input (resolved_control_id) || pip->parameter_is_control (resolved_control_id))) {
+		return jsonrpc_error (id, -32602, "Parameter is not writable");
+	}
+
+	std::shared_ptr<ARDOUR::AutomationControl> c =
+	    std::dynamic_pointer_cast<ARDOUR::AutomationControl> (rfx->control (Evoral::Parameter (ARDOUR::PluginAutomation, 0, resolved_control_id)));
+	if (!c) {
+		return jsonrpc_error (id, -32602, "Parameter automation control not available");
+	}
+
+	const double new_value = std::max (c->lower (), std::min (c->upper (), *val_opt));
+	c->set_value (new_value, PBD::Controllable::NoGroup);
+	session.set_dirty ();
+
+	const double current_value     = c->get_value ();
+	const double current_interface = c->internal_to_interface (current_value);
+
+	std::ostringstream st;
+	st << "{\"regionId\":\"" << json_escape (ar->id ().to_s ()) << "\""
+	   << ",\"regionName\":\"" << json_escape (ar->name ()) << "\""
+	   << ",\"index\":" << idx
+	   << ",\"pluginName\":\"" << json_escape (rfx->name ()) << "\""
+	   << ",\"parameterIndex\":" << resolved_parameter_index
+	   << ",\"controlId\":" << resolved_control_id
+	   << ",\"label\":\"" << json_escape (pd.label) << "\""
+	   << ",\"value\":" << current_value
+	   << ",\"interface\":" << current_interface
+	   << "}";
+	return hx_result (id, "Region effect parameter updated", st.str ());
+}
+
 static bool
 dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -6167,6 +6533,18 @@ dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 		response = hx_session_import_audio (session, loop, root, id);
 	} else if (tool_name == "region/get_peaks") {
 		response = hx_region_get_peaks (root, id);
+	} else if (tool_name == "region/fx_list") {
+		response = hx_region_fx_list (root, id);
+	} else if (tool_name == "region/fx_add") {
+		response = hx_region_fx_add (session, loop, root, id);
+	} else if (tool_name == "region/fx_remove") {
+		response = hx_region_fx_remove (session, root, id);
+	} else if (tool_name == "region/fx_set_enabled") {
+		response = hx_region_fx_set_enabled (session, root, id);
+	} else if (tool_name == "region/fx_get_description") {
+		response = hx_region_fx_get_description (root, id);
+	} else if (tool_name == "region/fx_set_parameter") {
+		response = hx_region_fx_set_parameter (session, root, id);
 	} else if (tool_name == "meters/get") {
 		response = hx_meters_get (session, loop, root, id);
 	} else if (tool_name == "region/set_fades") {
@@ -13956,18 +14334,19 @@ handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const st
 	    analyzed_maximum_amplitude,
 	    analyzed_rms);
 
-	/* Hypnomix: fades, so a client can read back what region_set_fades wrote */
-	if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
-		const std::string::size_type close = structured.rfind ('}');
-		if (close != std::string::npos) {
-			std::ostringstream fd;
+	/* Hypnomix: fades and region FX count, so a client can read back what region_set_fades / region_fx_* wrote */
+	const std::string::size_type close = structured.rfind ('}');
+	if (close != std::string::npos) {
+		std::ostringstream fd;
+		fd << ",\"fx_count\":" << region->n_region_fx ();
+		if (const std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (region)) {
 			fd << ",\"fadeInSamples\":" << ar->fade_in_length ().samples ()
 			   << ",\"fadeOutSamples\":" << ar->fade_out_length ().samples ()
 			   << ",\"fadeInActive\":" << (ar->fade_in_active () ? "true" : "false")
 			   << ",\"fadeOutActive\":" << (ar->fade_out_active () ? "true" : "false")
 			   << ",\"envelopeActive\":" << (ar->envelope_active () ? "true" : "false");
-			structured.insert (close, fd.str ());
 		}
+		structured.insert (close, fd.str ());
 	}
 
 	return jsonrpc_result (

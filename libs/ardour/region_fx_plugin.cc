@@ -214,6 +214,7 @@ RegionFxPlugin::RegionFxPlugin (Session& s, Temporal::TimeDomain const td, std::
 	, _no_inplace (false)
 	, _last_emit (0)
 	, _window_proxy (0)
+	, _enabled (true)
 	, _state (0)
 {
 	_flush.store (0);
@@ -259,6 +260,7 @@ RegionFxPlugin::get_state () const
 
 	node->set_property ("id", id ());
 	node->set_property ("name", name ());
+	node->set_property ("enabled", _enabled.load ());
 
 	_plugins[0]->set_insert_id (this->id ());
 	node->add_child_nocopy (_plugins[0]->get_state ());
@@ -340,6 +342,10 @@ RegionFxPlugin::set_state (const XMLNode& node, int version)
 	} else {
 		set_name (_plugins[0]->get_info ()->name);
 	}
+
+	bool en = true;
+	node.get_property ("enabled", en);
+	_enabled.store (en);
 
 	XMLNodeList     nlist = node.children ();
 	XMLNodeIterator niter;
@@ -1302,7 +1308,7 @@ RegionFxPlugin::find_next_event (timepos_t const& start, timepos_t const& end, E
 bool
 RegionFxPlugin::run (BufferSet& bufs, samplepos_t start, samplepos_t end, samplepos_t pos, pframes_t nframes, sampleoffset_t off)
 {
-	if (_plugins.empty ()) {
+	if (_plugins.empty () || !_enabled.load ()) {
 		return true;
 	}
 

@@ -2729,6 +2729,22 @@ AudioRegion::remove_plugin (std::shared_ptr<RegionFxPlugin> fx)
 	return true;
 }
 
+bool
+AudioRegion::set_plugin_enabled (std::shared_ptr<RegionFxPlugin> fx, bool yn)
+{
+	if (!fx) {
+		return false;
+	}
+	fx->set_enabled (yn);
+	PropertyChange pc (Properties::region_fx_changed);
+	if (!_invalidated.exchange (true)) {
+		pc.add (Properties::region_fx); // trigger DiskReader overwrite
+	}
+	send_change (pc);
+	_session.set_dirty ();
+	return true;
+}
+
 void
 AudioRegion::reorder_plugins (RegionFxList const& new_order)
 {
@@ -2808,6 +2824,9 @@ AudioRegion::apply_region_fx (BufferSet& bufs, samplepos_t start_sample, samplep
 	samplecnt_t latency_offset = 0;
 
 	for (auto const& rfx : _plugins) {
+		if (!rfx->enabled ()) {
+			continue;
+		}
 		if (_fx_pos != start_sample) {
 			rfx->flush ();
 		}

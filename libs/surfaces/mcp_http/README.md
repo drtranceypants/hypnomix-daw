@@ -618,3 +618,15 @@ In Copilot CLI:
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## Region Effects (Clip FX)
+
+HypnoMix Studio exposes per-region audio plug-in effects over MCP (saved with the session; add, remove, and enable/bypass are undoable via `session_undo`):
+
+- `region_fx_list` (`{region_id}`): returns `{regionId, regionName, fx: [{index, name, plugin_id, enabled}]}`.
+- `region_fx_add` (`{region_id, plugin_id, position?}`): adds a plug-in to the audio region using the same `plugin_id` forms as `plugin_add_by_plugin_id`.
+- `region_fx_remove` (`{region_id, index}`): removes the region effect at `index`.
+- `region_fx_set_enabled` (`{region_id, index, enabled}`): enables or bypasses the region effect at `index`.
+- `region_fx_get_description` (`{region_id, index}`): returns the same `{plugin, parameters}` descriptor shape as `plugin_get_description`.
+- `region_fx_set_parameter` (`{region_id, index, control, value}`): sets a parameter by control ID and raw value (matching `plugin_set_parameter_by_control_value`).
+- `region_get_info` also includes `fx_count` (number of effects on the region).
