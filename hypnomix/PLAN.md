@@ -242,3 +242,5 @@ the same updater and the same virus-scanned release process. The full download c
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
+- Virtual keyboard over MCP (`r22-eng-virtual-keys`): `midi_virtual_note`, `midi_virtual_panic`, `midi_virtual_route`
+  writing directly to `Session::vkbd_output_port()` with client-disconnect panic (`hypnomix/tests/virtual_keys_test.py`).

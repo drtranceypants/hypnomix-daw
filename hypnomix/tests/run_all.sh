@@ -62,6 +62,8 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
+# Virtual keyboard over MCP (r22-eng-virtual-keys): midi_virtual_note, midi_virtual_panic, midi_virtual_route
+run virtual_keys "$PY" hypnomix/tests/virtual_keys_test.py --engine hypnomix/engine/engine-dev --port 5144 --scratch "$SCR/virtual-keys"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
