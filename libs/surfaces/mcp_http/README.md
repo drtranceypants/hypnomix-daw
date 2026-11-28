@@ -618,3 +618,9 @@ In Copilot CLI:
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## Control Truth (Hypnomix)
+
+- `plugin/set_enabled` uses `PluginInsert::enable(bool)` so plug-ins with an Enable/bypass port switch in sync with the editor, and reads back `enabled` from the same state.
+- `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return a JSON-RPC error (`-32010`) when the target control is following its automation lane (`play`, or `touch`/`latch` while the transport is rolling and the control is not touched).
+- `track/get_info` (plus `track/get_fader` and send payloads) reports `{automation, has_events}` for gain, trim, pan, mute, send levels, and any plug-in parameters that have an automation lane.

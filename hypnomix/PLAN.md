@@ -239,6 +239,10 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- Control truth over MCP (`hypnomix/tests/control_truth_test.py`):
+  - `plugin/set_enabled` now calls `PluginInsert::enable(bool)` (driving `_bypass_port` when present) and reads back `enabled()`.
+  - `track/set_fader`, `track/set_pan`, `track/set_mute`, and `track/set_send_level` return an error (-32010) when the control is following automation (`Play`, or `Touch`/`Latch` while rolling and not touched).
+  - `track/get_info`, `track/get_fader`, and send/plugin JSON now report `{automation, has_events}` per control.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
