@@ -183,8 +183,8 @@ events; that is a design choice left open.
 
 Tested by `hypnomix/tests/mpe_track_test.py` (port 4946, in `run_all.sh`, about 45 s). Its tap is a test-only Lua DSP
 plug-in in the place of the instrument that prints every MIDI event it receives (the engine runs with `--verbose`):
-recording another track cannot show the order of a one-cycle burst, because a recorded clip keeps one value per
-controller per tick and sorts same-tick controllers (B4), and the engine refuses a locate while recording.
+recording another track cannot show the order of a one-cycle burst, because a recorded clip's list keeps one value per
+controller per tick (the displaced same-tick values live beside it in the sequence), and the engine refuses a locate while recording.
 Two of its checks used to fail now and then; both were the test, not the engine (fixed 2026-11-27). "tap: the
 clip's note still plays" waited 3.1 s of wall clock for a note at 2.5 s, and the Dummy backend was measured running
 at about 0.75x real time on a loaded machine (about 36 000 samples a second in a 48 kHz session), so the note had not
@@ -218,7 +218,8 @@ For each scenario it:
 
 Defect tags: `glide`, `truncated`, `collapsed`, `order`, `tick0_lost`, `start_lost`, `missing`, `extra`, and from
 the rewritten file `file_order`, `file_tick0_lost`, `file_collapsed` (a tick-0 controller's second value at
-one tick, told apart from a lost one).
+one tick, told apart from a lost one); `collapsed` and `file_collapsed` no longer appear in any scenario now that
+the sequence keeps displaced same-tick values.
 
 Since B4(b) the diff expects an event due in the record-start window before the take's first event at that
 first event (where the engine now keeps it), and measures the capture offset from note-ons and note-offs, leaving
@@ -259,7 +260,9 @@ order (type, channel, number): CC 6 and 38 before CC 100 and 101, every channel'
 channel's reset. `Sequence` now remembers, for each time at which more than one controller was appended, the order
 they were (last) appended in, and the iterator breaks ties by it. It applies to playback (the playlist render)
 and to every rewrite of the file (save, `write_to`, `write_section_to`). Only times with a tie are stored; a
-controller repeated at one time counts where it was last (its list keeps that value). Edits that move points
+controller repeated at one time keeps its surviving value in the list, and its earlier values are kept in the tie
+record as displaced entries that the iterator emits first, in written order (an edit that removes or moves the
+surviving point drops that time's displaced values). Edits that move points
 keep working: a time with no recorded tie falls back to the old order. `Sequence::shift` (the model's
 `ShiftCommand`, used when a trim drag inserts silence at a region's start, and its undo) moves the recorded ties
 with the controllers; without that a shifted clip lost its order again (found by the independent check). Harness: `setup_order` no longer shows
@@ -273,8 +276,8 @@ skipped the point at T. Playing the clip left every list's cache at its tick-0 p
 (from tick 0, inclusive) then lost those points: 68 of 75 in the harness (and a second play from the region start
 lost them too). An inclusive search at `left == start` now re-searches; a non-inclusive search steps past a point
 at exactly `start` instead of reporting the list as ended (which a cache re-searched by another reader did).
-Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); only the collapsed
-configuration message is left (`file_collapsed`, B3).
+Harness: `setup_tick0` keeps its tick-0 setup in the file (`file_tick0_lost` absent); the configuration
+message is kept too (displaced same-tick values), so `setup_tick0` passes whole.
 
 **(b) Record-start window** (`libs/ardour/disk_writer.{h,cc}`). Before, an event whose (latency-compensated) time
 fell before the take's first recordable sample was skipped. The choice: keep a bounded pre-roll rather than
