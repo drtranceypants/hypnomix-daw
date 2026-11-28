@@ -160,4 +160,4 @@ format the user's free plug-ins come in.
 - A `set_mapping` render does not remap the gain envelope or fades and covers only the region's extent: remap both
   through the warp map and render from a whole-file region of the master source.
 - Loop recording & record mode (`r22-eng-loop-record-takes`): `transport_get_record_mode` / `transport_set_record_mode`
-  and `recordMode` in `transport_get_state` (session-persistent; `layered` records one take per loop pass).
+  and `recordMode` in `transport_get_state` (session-persistent; `layered` records one take per loop pass on audio tracks; MIDI takes not yet supported).

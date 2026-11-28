@@ -1341,9 +1341,27 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 	pl->set_capture_insertion_in_progress (false);
 	_session.add_command (new StatefulDiffCommand (pl));
 
-	/* Hypnomix: the pass also becomes a new take playlist (the comp keeps it too, as in Live) */
+	/* Hypnomix: each loop pass becomes its own take playlist (the comp keeps the newest on top) */
 	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
-		TakeComp::record_take (_session, self, captured);
+		if (_session.get_play_loop () && captured.size () > 1) {
+			Location* loop_loc = _session.locations ()->auto_loop_location ();
+			for (auto const& r : captured) {
+				if (loop_loc && r) {
+					const timepos_t ls = loop_loc->start ();
+					const timepos_t le = loop_loc->end ();
+					if (r->position () < ls && r->nt_last () > ls) {
+						r->trim_front (ls);
+					}
+					if (r->nt_last () > le && r->position () < le) {
+						r->trim_end (le);
+					}
+				}
+				std::vector<std::shared_ptr<Region> > one { r };
+				TakeComp::record_take (_session, self, one);
+			}
+		} else {
+			TakeComp::record_take (_session, self, captured);
+		}
 	}
 }
 
