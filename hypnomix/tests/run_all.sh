@@ -76,6 +76,8 @@ run capture_midi "$PY" hypnomix/tests/capture_midi_test.py --engine hypnomix/eng
 run control_truth "$PY" hypnomix/tests/control_truth_test.py --engine hypnomix/engine/engine-dev --port 5070 --scratch "$SCR/control-truth"
 # Instrument tracks and SF2 loading over MCP: track_add_midi, instrument_set, sf2_load
 run instrument_track "$PY" hypnomix/tests/instrument_track_test.py --engine hypnomix/engine/engine-dev --port 5073 --scratch "$SCR/instrument-track"
+# Richer plug-in control descriptions and inline display PNGs over MCP
+run plugin_controls "$PY" hypnomix/tests/plugin_controls_test.py --engine hypnomix/engine/engine-dev --port 5072 --scratch "$SCR/plugin-controls"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

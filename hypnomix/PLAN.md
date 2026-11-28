@@ -63,6 +63,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **Richer plug-in control descriptions and inline displays** (branch `neon/r16-eng-plugin-controls`):
+  `plugin_get_description` adds `default`, `unit`, `step`, `stepKind`, and `group` (LV2 port group / Lua parameter
+  group) to each parameter; new `plugin_inline_display` renders a plug-in's inline display off the audio thread as a
+  base64 PNG (rate-limited to 10 calls/s per plug-in). Test: `hypnomix/tests/plugin_controls_test.py`.
+
 - **Instrument tracks and SF2 loading over MCP** (branch `neon/r16-eng-instrument-track`, LIVE_GAPS #20): `track_add_midi`
   (creates a MIDI track with an optional instrument plug-in as its first processor), `instrument_set` (adds, swaps, or
   removes the instrument on a MIDI track), and `sf2_load` (loads an `.sf2`/`.sf3` file into an SF2 player such as ACE

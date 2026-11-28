@@ -118,6 +118,10 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   `automation_clear` (one undo step), `automation_set_state` (not an undo step; returns the previous state). Test
   `hypnomix/tests/automation_test.py` (playback followed: meters while rolling and a bounce within 0.5 dB; an ACE
   Amplifier parameter; save/reopen). Clip (region) automation beyond the gain envelope is not covered.
+
+- Plug-in control metadata and inline displays (branch `neon/r16-eng-plugin-controls`): built. `plugin_get_description`
+  now includes `default`, `unit`, `step`, `stepKind`, and `group`; new `plugin_inline_display` returns a base64 PNG
+  off the audio thread (rate-limited to 10 calls/s per plug-in). Test: `hypnomix/tests/plugin_controls_test.py`.
 - #15 tempo map (branch `automation`): built (MCP side). `tempo_get_map` (tempo points with BBT, bpm and bpmEnd,
   ramps, note type; meters; BBT markers), `tempo_set_points` (by bar/beat or seconds, ramps, replace-range or
   replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),

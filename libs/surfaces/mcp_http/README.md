@@ -114,9 +114,10 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/remove`
 - `plugin/reorder`
 - `plugin/set_position`
-- `plugin/get_description`
+- `plugin/get_description` (Hypnomix: each parameter also includes `default`, `unit` (`dB`, `Hz`, `ms`, `%`, `midi_note`, or `none`; LV2 `units:ms` / `units:pc` give `ms` / `%`), `step`, `stepKind` (`continuous`, `integer`, `enum`, `toggle`), and `group`)
 - `plugin/set_enabled`
 - `plugin/set_parameter`
+- `plugin/inline_display` (Hypnomix: renders a plug-in's inline display off the audio thread at `{width, height}` and returns `{width, height, mimeType:"image/png", pngBase64}`, or refuses if the plug-in has none; LV2 plug-ins draw their own, and Lua plug-ins' `render_inline` scripts run in a GUI-free Lua state with Cairo/Pango bindings on an image surface; rate-limited to 10 calls/s per plug-in)
 
 ## Markers and Ranges
 - `markers/list`

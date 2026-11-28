@@ -8796,6 +8796,82 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_inline_display",
+      "title": "Plug-in Inline Display",
+      "description": "Hypnomix: render a plug-in's inline display off the audio thread at the requested size and return a base64-encoded PNG plus its pixel dimensions, or refuse if the plug-in has no inline display. Rate-limited to at most 10 calls/s per plug-in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "processor_id": {
+            "type": "string",
+            "description": "Plug-in processor ID (or 0-based plugin index)"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024,
+            "default": 200
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 1024,
+            "default": 100
+          }
+        },
+        "required": [
+          "track_id",
+          "processor_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "processorId",
+          "pluginName",
+          "width",
+          "height",
+          "mimeType",
+          "pngBase64"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "pngBase64": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

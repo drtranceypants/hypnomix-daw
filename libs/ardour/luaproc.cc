@@ -406,6 +406,10 @@ LuaProc::load_script ()
 				} else {
 					_param_doc[pn] = "";
 				}
+				luabridge::LuaRef grp = lr["group"];
+				if (grp.isString ()) {
+					_param_group[pn - 1] = grp.cast<std::string> ();
+				}
 				assert (!(_param_desc[pn].toggled && _param_desc[pn].logarithmic));
 			}
 		}
@@ -1477,4 +1481,14 @@ LuaPluginInfo::get_presets (bool user_only) const
 	}
 	delete t;
 	return p;
+}
+
+std::string
+LuaProc::parameter_group (uint32_t port_index) const
+{
+	std::map<uint32_t, std::string>::const_iterator it = _param_group.find (port_index);
+	if (it != _param_group.end ()) {
+		return it->second;
+	}
+	return std::string ();
 }
