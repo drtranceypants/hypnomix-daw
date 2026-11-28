@@ -1203,6 +1203,28 @@ MidiTrack::realtime_handle_transport_stopped ()
 
 		_immediate_events.write (0, Evoral::MIDI_EVENT, 3, ev);
 	}
+
+	/* HypnoMix MPE: re-centre pitch bend, reset channel pressure to 0 and CC 74 to 64
+	 * on the zone's global and member channels so the next note starts clean. */
+	if (const uint32_t packed = _mpe_rt.load ()) {
+		const MPEConfig mpe = MPEConfig::unpack (packed);
+		if (mpe.on () && mpe_acquire_writer (false)) {
+			const size_t nch = 1 + (size_t) mpe.members;
+			const size_t per = sizeof (samplepos_t) + sizeof (Evoral::EventType) + sizeof (uint32_t) + 3;
+			if (_immediate_events.write_space () >= 3 * nch * per + 16) {
+				for (size_t i = 0; i < nch; ++i) {
+					const uint8_t ch     = (i == 0) ? mpe.global_channel () : mpe.member_channel ((int)(i - 1));
+					const uint8_t bend[] = { (uint8_t)(MIDI_CMD_BENDER | ch), 0x00, 0x40 };
+					const uint8_t pres[] = { (uint8_t)(MIDI_CMD_CHANNEL_PRESSURE | ch), 0x00 };
+					const uint8_t cc74[] = { (uint8_t)(MIDI_CMD_CONTROL | ch), 74, 64 };
+					_immediate_events.write (0, Evoral::MIDI_EVENT, 3, bend);
+					_immediate_events.write (0, Evoral::MIDI_EVENT, 2, pres);
+					_immediate_events.write (0, Evoral::MIDI_EVENT, 3, cc74);
+				}
+			}
+			_mpe_writer.store (0);
+		}
+	}
 }
 
 void

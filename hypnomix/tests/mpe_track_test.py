@@ -22,8 +22,13 @@ Checks, by name:
   lua         MidiTrack:set_playback_channel_mode / set_capture_channel_mode refuse filter and force while MPE is
               on (Ardour's Lua interpreter, this tree's build; skipped when it is not built)
   plugin      adding an instrument sends the setup again; track_get_mpe names it and its MPE hint
+<<<<<<< HEAD
   midnote_chase  starting playback inside held MPE notes sends each channel's chased bend, channel pressure and CC 74
                  ahead of its chased note-on (once per note); a plain track with MPE off gets just its note-on
+=======
+  stop_reset  transport stop on an MPE track re-centres bend and resets pressure (0) and CC 74 (64) on the zone's
+              channels only; a track with MPE off receives none of them
+>>>>>>> ad21c08cc9
 
 Exit status: number of failed checks. No audio device, no MIDI device, no microphone. See hypnomix/MPE.md.
 """
@@ -448,11 +453,23 @@ def t_capture_and_glide(eng, base, scratch, C):
     C.ok(allev and not [m for _, m in allev if setup_cc(m)], "capture: the setup the engine sent is not in Mid's "
          "recorded clip", "%d events, %d setup messages" % (len(allev), len([m for _, m in allev if setup_cc(m)])))
     # glide_take: what Mid's instrument got from its new take, against the written file (the setup bursts out)
-    # (and the engine's own stop messages: sustain off and all notes off on every channel). The stop messages are
+    # (and the engine's own stop messages: sustain off and all notes off on every channel, plus on an MPE track
+    # bend centre, pressure 0 and CC 74 = 64 in the same tap cycle as the stop's CC 123s). The stop messages are
     # taken out first: a burst the engine sends at a stop shares one buffer with them and arrives interleaved,
     # channel by channel, so it is found whole only without them (otherwise 68 "extra" setup events, now and then)
-    ev2 = strip_bursts([(t, m) for t, m in as_ev(t2)
-                        if not ((m[0] & 0xF0) == 0xB0 and (m[1], m[2]) in ((64, 0), (123, 0)))], burst)
+    stop_pos = {p for p, _, m in t2 if (m[0] & 0xF0) == 0xB0 and (m[1], m[2]) == (123, 0)}
+
+    def _is_stop_msg(p, m):
+        if (m[0] & 0xF0) == 0xB0 and (m[1], m[2]) in ((64, 0), (123, 0)):
+            return True
+        if p in stop_pos:
+            st = m[0] & 0xF0
+            if (st == 0xE0 and m[1:] == b"\x00\x40") or (st == 0xD0 and m[1:] == b"\x00") \
+                    or (st == 0xB0 and m[1:] == b"\x4a\x40"):
+                return True
+        return False
+
+    ev2 = strip_bursts(as_ev([(p, o, m) for p, o, m in t2 if not _is_stop_msg(p, m)]), burst)
     res = mpe_diff.compare(written, BAR, PPQ, ev2, global_ch=1)
     C.ok(res["ok"], "glide_take: the loopback harness's glide scenario as a new take on an MPE track plays back "
          "1:1, no ramp", "written %s, played %s, glide events %s, tags %s %s"
@@ -725,12 +742,57 @@ def t_midnote_chase(eng, base, scratch, C):
          "chased note-on once", "note-on count=%d, before=%s" % (len(nidxs2), [m.hex() for m in pre2[:6]]))
 
 
+def t_stop_reset(eng, base, scratch, C):
+    d = os.path.join(scratch, "stop_reset", NAME)
+    shutil.copytree(base, d)
+    eng.start(["--verbose", snap(d)])
+    try:
+        ids = mpe_engine.tracks(eng)
+        sid, rid = ids["Src"], ids["Rec"]
+        # 1. Track with MPE off (Rec): stop sends CC 64 / CC 123, and no bend centre, pressure 0, or CC 74 = 64
+        add_tap(eng, rid)
+        eng.call("transport_play")
+        time.sleep(0.3)
+        m_off = log_mark(eng)
+        eng.call("transport_stop")
+        time.sleep(0.4)
+        ms_off = [m for _, _, m in tap_events(eng, m_off)]
+        off_bends = [m[0] & 0x0F for m in ms_off if (m[0] & 0xF0) == 0xE0 and m[1:] == b"\x00\x40"]
+        off_press = [m[0] & 0x0F for m in ms_off if (m[0] & 0xF0) == 0xD0 and m[1:] == b"\x00"]
+        off_cc74 = [m[0] & 0x0F for m in ms_off if (m[0] & 0xF0) == 0xB0 and m[1:] == b"\x4a\x40"]
+        off_ano = {m[0] & 0x0F for m in ms_off if (m[0] & 0xF0) == 0xB0 and m[1:] == b"\x7b\x00"}
+        C.ok(off_ano == set(range(16)) and not off_bends and not off_press and not off_cc74,
+             "stop_reset: MPE off track receives CC 123 on all 16 channels and no bend/pressure/CC 74 reset",
+             "ano=%d bend=%s press=%s cc74=%s" % (len(off_ano), off_bends, off_press, off_cc74))
+        # 2. Track with MPE on (Src, lower zone, 4 members -> channels 0..4): stop sends bend centre,
+        # pressure 0 and CC 74 = 64 on channels 0..4 only (channels 5..15 get none of them)
+        add_tap(eng, sid)
+        set_mpe(eng, sid, zone="lower", members=4)
+        time.sleep(0.4)
+        eng.call("transport_play")
+        time.sleep(0.3)
+        m_on = log_mark(eng)
+        eng.call("transport_stop")
+        time.sleep(0.4)
+        ms_on = [m for _, _, m in tap_events(eng, m_on)]
+        want_chs = [0, 1, 2, 3, 4]
+        on_bends = [m[0] & 0x0F for m in ms_on if (m[0] & 0xF0) == 0xE0 and m[1:] == b"\x00\x40"]
+        on_press = [m[0] & 0x0F for m in ms_on if (m[0] & 0xF0) == 0xD0 and m[1:] == b"\x00"]
+        on_cc74 = [m[0] & 0x0F for m in ms_on if (m[0] & 0xF0) == 0xB0 and m[1:] == b"\x4a\x40"]
+        C.ok(on_bends == want_chs and on_press == want_chs and on_cc74 == want_chs,
+             "stop_reset: MPE on track (lower, 4 members) receives bend centre, pressure 0 and CC 74 = 64 on zone "
+             "channels 0..4 only",
+             "bend=%s press=%s cc74=%s" % (on_bends, on_press, on_cc74))
+    finally:
+        eng.stop()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
     ap.add_argument("--port", type=int, default=4946)
     ap.add_argument("--scratch", required=True)
-    ap.add_argument("--only", help="tap,capture,refuse,lua,plugin,midnote_chase")
+    ap.add_argument("--only", help="tap,capture,refuse,lua,plugin,midnote_chase,stop_reset")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     only = set(a.only.split(",")) if a.only else None
@@ -749,7 +811,8 @@ def main():
                          ("capture", lambda: t_capture_and_glide(eng, base, scratch, C)),
                          ("refuse", lambda: t_refuse(eng, base, scratch, C)),
                          ("plugin", lambda: t_plugin(eng, base, scratch, C)),
-                         ("midnote_chase", lambda: t_midnote_chase(eng, base, scratch, C))):
+                         ("midnote_chase", lambda: t_midnote_chase(eng, base, scratch, C)),
+                         ("stop_reset", lambda: t_stop_reset(eng, base, scratch, C))):
             if only and name not in only and not (name == "refuse" and "lua" in only):
                 continue
             print("== " + name, flush=True)

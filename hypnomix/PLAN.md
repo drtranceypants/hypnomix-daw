@@ -270,7 +270,9 @@ the same updater and the same virus-scanned release process. The full download c
   two controllers). Engine steps A1 and B1 to B4 are done; the page panels, the Python fallback and A2 to A8 wait
   for the HypnoMix package. New MCP tools: `midi_ports_list`, `midi_monitor_get`, `track_get_mpe` (read only);
   `midi_port_set_flags`, `midi_track_connect_input`, `midi_track_disconnect_input`, `midi_monitor_stop`,
-  `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Open: the transport-start
+  `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Transport stop on an MPE
+  track also re-centres pitch bend and resets channel pressure (0) and CC 74 (64) on the zone's channels. Open: the
+  transport-start
   setup burst lands after the clip's first events and its reset can release a sustain held at the very start;
   undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect. Built:
   mid-note chase (`DiskReader::midi_chase` tracks 2-byte pressure/program messages and `get_midi_playback` flushes
