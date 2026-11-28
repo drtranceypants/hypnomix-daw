@@ -159,7 +159,10 @@ While it is on:
   (after the restored controllers), after any change of the plug-in chain (add, remove, replace), on transport start,
   and after every locate (rolling or stopped). The locate's controller replay (`MidiTrack::non_realtime_locate`) is
   reconciled: it skips the setup controllers, goes first, and the controllers it replayed are sent once more after
-  the burst (its reset all controllers would otherwise clear the global channel's). Turning MPE off, or moving to the
+  the burst (its reset all controllers would otherwise clear the global channel's). On a rolling start inside a held
+  note, `DiskReader::midi_chase` now tracks 2-byte channel messages (channel pressure, program change) alongside
+  3-byte messages, and `DiskReader::get_midi_playback` flushes the tracked controllers, program, bend and channel
+  pressure at time `-1` ahead of the chased note-ons so each held note starts at its chased state. Turning MPE off, or moving to the
   other zone, sends the Configuration Message with 0 members for the old zone. The track's own recording never
   captures the burst (the disk writer skips immediate events). The burst is written by the process thread (or, for a
   locate, by the butler after the replay) with a small writer guard, all or nothing.
@@ -390,7 +393,7 @@ instrument matrix) live in the HypnoMix package, not in this fork.
   calls (upstream's single-writer assumption, now with one more writer). Not seen to corrupt anything.
 - **Looser argument checks than the schemas.** The server's JSON parser keeps every value as a string, so a
   number given as a string ("5") or a boolean as "true" is accepted by `track_set_mpe` (and by other tools).
-- **Not covered:** cue-slot clips bypass the playback filter; loop wraps send no burst; a capture latency longer
+- **Not covered:** cue-slot clips bypass the playback filter; loop wraps send no burst and do not chase non-note state; a capture latency longer
   than one cycle; punch and loop recording with the record-start window; the record-start window was not
   exercised on the Dummy backend in these runs (no capture latency appeared).
 - **Linear lists** still glide (A2 fixes existing clips; new takes are Discrete). With Linear lists `dense16`
