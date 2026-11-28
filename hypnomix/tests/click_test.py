@@ -320,6 +320,8 @@ def main():
         # Then sleep another 2.0 s (total 3.0 s) -> rolling=True, recorded region length ~1.0 s (delayed by 1 bar).
         ci_r = m.call("transport_set_count_in", {"bars": 1})
         check("count-in: set to 1 bar", ci_r.get("countInBars") == 1, ci_r)
+        regs_before = {str(r.get("id") or r.get("regionId"))
+                       for r in m.call("track_get_regions", {"id": cap_id}).get("regions", [])}
         m.call("transport_locate_sample", {"sample": 0})
         m.call("track_set_rec_enable", {"id": cap_id, "value": True})
         m.call("transport_set_record_enable", {"enabled": True})
@@ -335,6 +337,16 @@ def main():
         m.call("transport_stop")
         m.call("transport_set_record_enable", {"enabled": False})
         m.call("track_set_rec_enable", {"id": cap_id, "value": False})
+        # The recorded region starts at the roll position (sample 0) and holds only the ~1 s after the count-in,
+        # not the whole ~3 s: recording started one bar (2.0 s) after play was pressed.
+        new_regs = [r for r in m.call("track_get_regions", {"id": cap_id}).get("regions", [])
+                    if str(r.get("id") or r.get("regionId")) not in regs_before]
+        reg = new_regs[-1] if new_regs else {}
+        reg_len_s = reg.get("lengthSamples", 0) / float(sr)
+        check("count-in: recorded region starts at the roll position",
+              bool(reg) and abs(int(reg.get("startSample", -1))) <= 64, reg)
+        check(f"count-in: recorded region is about 1 s, not 3 s (got {reg_len_s:.2f} s)",
+              0.2 <= reg_len_s <= 1.6, reg)
 
         # ---------------------------------------------------------------- persist: save & reopen
         m.call("transport_set_click", {"enabled": True, "gain_db": -6.0, "record_only": True, "emphasis": False})
