@@ -40,6 +40,7 @@
 
 #include <glib/gstdio.h>
 #include <glibmm/fileutils.h>
+#include <glibmm/main.h>
 #include <glibmm/miscutils.h>
 
 #include "pbd/compose.h"
@@ -9857,6 +9858,106 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix MIDI note preview: midi_note_preview. One block with its own dispatcher
+ * (dispatch_hx_midi_preview_tool_call). Sends an immediate note-on on the track's instrument and
+ * schedules the matching note-off on the UI main loop; no undo step and does not dirty the session. ==== */
+
+static std::string
+hx_midi_note_preview (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "note", "velocity", "duration_ms", "durationMs", "channel" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+
+	const std::optional<std::string> track_id = hx_arg_string (root, { "track_id", "trackId" });
+	if (!track_id || track_id->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+
+	const std::optional<int64_t> note_opt = get_optional_std<int64_t> (root, "params.arguments.note");
+	if (!note_opt || *note_opt < 0 || *note_opt > 127) {
+		return jsonrpc_error (id, -32602, "note must be an integer 0..127");
+	}
+
+	const std::optional<int64_t> vel_opt = get_optional_std<int64_t> (root, "params.arguments.velocity");
+	if (!vel_opt || *vel_opt < 0 || *vel_opt > 127) {
+		return jsonrpc_error (id, -32602, "velocity must be an integer 0..127");
+	}
+
+	int64_t duration_ms = 250;
+	const std::optional<int64_t> dur_snake = get_optional_std<int64_t> (root, "params.arguments.duration_ms");
+	const std::optional<int64_t> dur_camel = get_optional_std<int64_t> (root, "params.arguments.durationMs");
+	if (dur_snake) {
+		duration_ms = *dur_snake;
+	} else if (dur_camel) {
+		duration_ms = *dur_camel;
+	}
+	if (duration_ms < 50 || duration_ms > 2000) {
+		return jsonrpc_error (id, -32602, "duration_ms must be an integer 50..2000");
+	}
+
+	int64_t channel = 1;
+	const std::optional<int64_t> ch_opt = get_optional_std<int64_t> (root, "params.arguments.channel");
+	if (ch_opt) {
+		channel = *ch_opt;
+	}
+	if (channel < 1 || channel > 16) {
+		return jsonrpc_error (id, -32602, "channel must be an integer 1..16");
+	}
+
+	ARDOUR::Session* sess    = &session;
+	const std::string tid    = *track_id;
+	const uint8_t     n_val  = (uint8_t)*note_opt;
+	const uint8_t     v_val  = (uint8_t)*vel_opt;
+	const uint8_t     ch_idx = (uint8_t)(channel - 1);
+	const unsigned int dur   = (unsigned int)duration_ms;
+
+	return hx_run_on_ui (loop, id, 5000, [sess, id, tid, n_val, v_val, ch_idx, channel, dur] () -> std::string {
+		std::shared_ptr<ARDOUR::Route>     route = route_by_mcp_id (*sess, tid);
+		std::shared_ptr<ARDOUR::MidiTrack> mt    = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, "track_id not found or not a MIDI track");
+		}
+
+		uint8_t on_ev[3] = { (uint8_t)(0x90 | ch_idx), n_val, v_val };
+		mt->write_immediate_event (Evoral::MIDI_EVENT, 3, on_ev);
+
+		std::weak_ptr<ARDOUR::MidiTrack> weak_mt (mt);
+		const uint8_t off_status = (uint8_t)(0x80 | ch_idx);
+		Glib::signal_timeout ().connect_once ([weak_mt, off_status, n_val] () {
+			std::shared_ptr<ARDOUR::MidiTrack> t = weak_mt.lock ();
+			if (!t) {
+				return;
+			}
+			uint8_t off_ev[3] = { off_status, n_val, 0 };
+			t->write_immediate_event (Evoral::MIDI_EVENT, 3, off_ev);
+		}, dur);
+
+		std::ostringstream st;
+		st << "{\"ok\":true"
+		   << ",\"trackId\":\"" << json_escape (tid) << "\""
+		   << ",\"note\":" << (int)n_val
+		   << ",\"velocity\":" << (int)v_val
+		   << ",\"channel\":" << channel
+		   << ",\"durationMs\":" << dur
+		   << "}";
+		return hx_result (id, "MIDI note previewed", st.str ());
+	});
+}
+
+static bool
+dispatch_hx_midi_preview_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_note/preview") {
+		response = hx_guarded (id, [&] () { return hx_midi_note_preview (session, loop, root, id); });
+		return true;
+	}
+	return false;
+}
+
+/* ---- end of Hypnomix MIDI note preview ---- */
+
 
 } // namespace
 
@@ -13188,7 +13289,10 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 {
 	ARDOUR::Session& _session = session;
 
-	const std::string region_id = root.get<std::string> ("params.arguments.regionId", "");
+	std::string region_id = root.get<std::string> ("params.arguments.regionId", "");
+	if (region_id.empty ()) {
+		region_id = root.get<std::string> ("params.arguments.region_id", "");
+	}
 	if (region_id.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing regionId");
 	}
@@ -13208,11 +13312,11 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	}
 
 	boost::optional<pt::ptree&> edits_opt = root.get_child_optional ("params.arguments.edits");
-	if (!edits_opt) {
-		return jsonrpc_error (id, -32602, "Missing edits array");
-	}
-	if (edits_opt->empty ()) {
-		return jsonrpc_error (id, -32602, "edits must contain at least one item");
+	boost::optional<pt::ptree&> add_opt   = root.get_child_optional ("params.arguments.add");
+	const bool                  has_edits = edits_opt && !edits_opt->empty ();
+	const bool                  has_adds  = add_opt && !add_opt->empty ();
+	if (!has_edits && !has_adds) {
+		return jsonrpc_error (id, -32602, "Provide at least one item in edits or add");
 	}
 
 	struct PlannedNoteEdit {
@@ -13239,12 +13343,16 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	size_t unchanged_count = 0;
 	size_t invalid_count   = 0;
 
+	if (has_edits)
 	for (pt::ptree::const_iterator it = edits_opt->begin (); it != edits_opt->end (); ++it) {
 		++requested_count;
 		const pt::ptree& edit       = it->second;
 		const size_t     edit_index = requested_count;
 
-		const std::optional<int64_t> note_id_opt = get_optional_std<int64_t> (edit, "noteId");
+		std::optional<int64_t> note_id_opt = get_optional_std<int64_t> (edit, "noteId");
+		if (!note_id_opt) {
+			note_id_opt = get_optional_std<int64_t> (edit, "note_id");
+		}
 		if (!note_id_opt) {
 			return jsonrpc_error (id, -32602, "Each edit item must include noteId");
 		}
@@ -13411,7 +13519,71 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		planned.push_back (planned_edit);
 	}
 
-	const size_t queued_count = planned.size ();
+	std::vector<std::shared_ptr<Evoral::Note<Temporal::Beats>>> planned_adds;
+	if (has_adds) {
+		for (pt::ptree::const_iterator it = add_opt->begin (); it != add_opt->end (); ++it) {
+			const pt::ptree& item = it->second;
+
+			const std::optional<int64_t> note_opt = get_optional_std<int64_t> (item, "note");
+			if (!note_opt || *note_opt < 0 || *note_opt > 127) {
+				return jsonrpc_error (id, -32602, "Each add item must include note (0..127)");
+			}
+
+			int64_t velocity_in = 100;
+			const std::optional<int64_t> vel_opt = get_optional_std<int64_t> (item, "velocity");
+			if (vel_opt) {
+				velocity_in = *vel_opt;
+			}
+			if (velocity_in < 0 || velocity_in > 127) {
+				return jsonrpc_error (id, -32602, "Invalid add velocity (expected 0..127)");
+			}
+
+			int64_t channel_in = 1;
+			const std::optional<int64_t> ch_opt = get_optional_std<int64_t> (item, "channel");
+			if (ch_opt) {
+				channel_in = *ch_opt;
+			}
+			if (channel_in < 1 || channel_in > 16) {
+				return jsonrpc_error (id, -32602, "Invalid add channel (expected 1..16)");
+			}
+
+			std::optional<double> start_opt = get_optional_std<double> (item, "startBeats");
+			if (!start_opt) {
+				start_opt = get_optional_std<double> (item, "start_beats");
+			}
+			if (!start_opt || !std::isfinite (*start_opt) || *start_opt < 0.0) {
+				return jsonrpc_error (id, -32602, "Each add item must include finite startBeats >= 0");
+			}
+
+			std::optional<double> len_opt = get_optional_std<double> (item, "lengthBeats");
+			if (!len_opt) {
+				len_opt = get_optional_std<double> (item, "length_beats");
+			}
+			if (!len_opt || !std::isfinite (*len_opt) || *len_opt <= 0.0) {
+				return jsonrpc_error (id, -32602, "Each add item must include finite lengthBeats > 0");
+			}
+
+			const Temporal::Beats start_source = midi_region->region_beats_to_source_beats (Temporal::Beats::from_double (*start_opt));
+			if (start_source < Temporal::Beats ()) {
+				return jsonrpc_error (id, -32602, "Add startBeats maps before source start");
+			}
+			const Temporal::Beats length_source = Temporal::Beats::from_double (*len_opt);
+			if (length_source < Temporal::Beats::one_tick ()) {
+				return jsonrpc_error (id, -32602, "Add lengthBeats too small (minimum is one tick)");
+			}
+
+			std::shared_ptr<Evoral::Note<Temporal::Beats>> new_note (
+			    new Evoral::Note<Temporal::Beats> (
+			        (uint8_t)(channel_in - 1),
+			        start_source,
+			        length_source,
+			        (uint8_t)*note_opt,
+			        (uint8_t)velocity_in));
+			planned_adds.push_back (new_note);
+		}
+	}
+
+	const size_t queued_count = planned.size () + planned_adds.size ();
 	if (queued_count > 0) {
 		ARDOUR::MidiModel::NoteDiffCommand* cmd = model->new_note_diff_command ("edit midi notes");
 		for (size_t i = 0; i < planned.size (); ++i) {
@@ -13435,6 +13607,9 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 			if (e.change_length) {
 				cmd->change (e.note, ARDOUR::MidiModel::NoteDiffCommand::Length, e.length_value);
 			}
+		}
+		for (size_t i = 0; i < planned_adds.size (); ++i) {
+			cmd->add (planned_adds[i]);
 		}
 		model->apply_diff_command_as_commit (_session, cmd);
 	}
@@ -13499,6 +13674,19 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		changed_notes_json.push_back (midi_note_json (region, after, "edit"));
 	}
 
+	std::vector<Evoral::event_id_t> added_ids;
+	std::vector<std::string>        added_notes_json;
+	for (size_t i = 0; i < planned_adds.size (); ++i) {
+		const std::shared_ptr<Evoral::Note<Temporal::Beats>> inserted = model->find_note (planned_adds[i]->id ());
+		if (!inserted) {
+			++rejected_count;
+			warnings.push_back ("Added note was rejected by overlap policy");
+			continue;
+		}
+		added_ids.push_back (inserted->id ());
+		added_notes_json.push_back (midi_note_json (region, inserted, "add"));
+	}
+
 	std::ostringstream structured;
 	structured << "{\"region\":" << midi_region_brief_json (region)
 	           << ",\"summary\":{"
@@ -13506,6 +13694,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	           << ",\"queued\":" << queued_count
 	           << ",\"changed\":" << changed_count
 	           << ",\"deleted\":" << deleted_count
+	           << ",\"added\":" << added_ids.size ()
 	           << ",\"unchanged\":" << unchanged_count
 	           << ",\"notFound\":" << not_found_ids.size ()
 	           << ",\"invalid\":" << invalid_count
@@ -13517,6 +13706,27 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 			structured << ",";
 		}
 		structured << changed_notes_json[i];
+	}
+	structured << "],\"added\":[";
+	for (size_t i = 0; i < added_notes_json.size (); ++i) {
+		if (i > 0) {
+			structured << ",";
+		}
+		structured << added_notes_json[i];
+	}
+	structured << "],\"addedNoteIds\":[";
+	for (size_t i = 0; i < added_ids.size (); ++i) {
+		if (i > 0) {
+			structured << ",";
+		}
+		structured << added_ids[i];
+	}
+	structured << "],\"addedIds\":[";
+	for (size_t i = 0; i < added_ids.size (); ++i) {
+		if (i > 0) {
+			structured << ",";
+		}
+		structured << added_ids[i];
 	}
 	structured << "],\"deletedNoteIds\":[";
 	for (size_t i = 0; i < deleted_ids.size (); ++i) {
@@ -15090,6 +15300,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_midi_preview_tool_response; /* Hypnomix: MIDI note preview */
+		if (dispatch_hx_midi_preview_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_preview_tool_response)) {
+			return hx_midi_preview_tool_response;
 		}
 
 		std::string midi_region_tool_response;

@@ -445,6 +445,13 @@ indices and sessions saved before load with the new controls at defaults that so
 `hypnomix/tools/hypnomix_devices_mcp.py build` builds the mastering chain with them (Glue: Range 3 dB, Auto
 Release; Warmth: the saturator, switched off).
 
+## Hypnomix MIDI note add + preview
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_note_edit {regionId, edits?, add?}` | extends `midi_note_edit` with an optional `add` list (`[{note, velocity?, channel?, startBeats, lengthBeats}]`, camelCase or snake_case) applied in the same `NoteDiffCommand` as `edits`; reply includes `added`, `addedIds`, `addedNoteIds`, and `summary.added` | yes: one undo step (`"edit midi notes"`) |
+| `midi_note_preview {track_id, note, velocity, duration_ms?, channel?}` | plays an immediate note-on on the MIDI track's instrument and schedules the matching note-off (`duration_ms` 50..2000, default 250; `channel` 1..16, default 1) | none (does not dirty the session) |
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
