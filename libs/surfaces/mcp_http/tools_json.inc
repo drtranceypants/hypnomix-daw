@@ -7567,6 +7567,95 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "engine_get_latency",
+      "title": "Engine Latency and Buffer Info",
+      "description": "Read-only. Return the audio engine sample rate, buffer size (samples and ms), backend-reported system input/output latency, and the session's worst playback/capture/route/IO latencies (all in samples and ms).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "sample_rate": { "type": "integer" },
+          "buffer_size": { "type": "integer" },
+          "buffer_size_ms": { "type": "number" },
+          "backend": { "type": "string" },
+          "system_input_latency_samples": { "type": "integer" },
+          "system_input_latency_ms": { "type": "number" },
+          "system_output_latency_samples": { "type": "integer" },
+          "system_output_latency_ms": { "type": "number" },
+          "worst_playback_latency_samples": { "type": "integer" },
+          "worst_playback_latency_ms": { "type": "number" },
+          "worst_capture_latency_samples": { "type": "integer" },
+          "worst_capture_latency_ms": { "type": "number" },
+          "worst_route_latency_samples": { "type": "integer" },
+          "worst_route_latency_ms": { "type": "number" },
+          "io_latency_samples": { "type": "integer" },
+          "io_latency_ms": { "type": "number" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_get_latency",
+      "title": "Track Latency Info",
+      "description": "Read-only. Return a route's own signal latency, per-processor delays (name, active, is_plugin, latency in samples and ms), playback latency, and alignment offset (all in samples and ms).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Route id from tracks_list."
+          }
+        },
+        "required": ["track_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": { "type": "string" },
+          "name": { "type": "string" },
+          "sample_rate": { "type": "integer" },
+          "route_latency_samples": { "type": "integer" },
+          "route_latency_ms": { "type": "number" },
+          "playback_latency_samples": { "type": "integer" },
+          "playback_latency_ms": { "type": "number" },
+          "playback_latency_incl_downstream_samples": { "type": "integer" },
+          "playback_latency_incl_downstream_ms": { "type": "number" },
+          "alignment_offset_samples": { "type": "integer" },
+          "alignment_offset_ms": { "type": "number" },
+          "processors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string" },
+                "active": { "type": "boolean" },
+                "is_plugin": { "type": "boolean" },
+                "latency_samples": { "type": "integer" },
+                "latency_ms": { "type": "number" }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

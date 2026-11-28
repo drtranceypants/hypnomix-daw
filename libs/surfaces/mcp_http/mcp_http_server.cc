@@ -73,6 +73,7 @@
 #include "ardour/export_status.h"
 #include "ardour/export_timespan.h"
 #include "ardour/audioengine.h"
+#include "ardour/audio_backend.h"
 #include "ardour/session_event.h"
 #include "ardour/file_source.h"
 #include "ardour/filename_extensions.h"
@@ -519,9 +520,12 @@ transport_tempo_bpm (ARDOUR::Session& session)
 static std::string
 session_info_json (ARDOUR::Session& session)
 {
-	std::ostringstream ss;
+	ARDOUR::AudioEngine* ae       = ARDOUR::AudioEngine::instance ();
+	const uint32_t       buf_size = ae ? ae->samples_per_cycle () : 0;
+	std::ostringstream   ss;
 	ss << "{\"sessionName\":\"" << json_escape (session.name ()) << "\""
 	   << ",\"sampleRate\":" << session.nominal_sample_rate ()
+	   << ",\"buffer_size\":" << buf_size
 	   << ",\"tempoBpm\":" << transport_tempo_bpm (session)
 	   << ",\"transport\":" << transport_state_json (session)
 	   << "}";
@@ -9857,6 +9861,141 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix latency: engine_get_latency, track_get_latency (read-only) ==== */
+
+static double
+hx_lat_samples_to_ms (double samples, uint32_t sample_rate)
+{
+	if (sample_rate == 0) {
+		return 0.0;
+	}
+	return samples * 1000.0 / (double)sample_rate;
+}
+
+static std::string
+hx_lat_engine_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id] () -> std::string {
+		ARDOUR::AudioEngine*                 ae      = ARDOUR::AudioEngine::instance ();
+		std::shared_ptr<ARDOUR::AudioBackend> backend = ae ? ae->current_backend () : std::shared_ptr<ARDOUR::AudioBackend> ();
+
+		const uint32_t    sr             = sess->nominal_sample_rate ();
+		const uint32_t    buf_size       = ae ? ae->samples_per_cycle () : 0;
+		const std::string backend_name   = ae ? ae->current_backend_name () : "";
+		const uint32_t    sys_in         = backend ? backend->systemic_input_latency () : 0;
+		const uint32_t    sys_out        = backend ? backend->systemic_output_latency () : 0;
+		const samplecnt_t worst_playback = sess->worst_output_latency ();
+		const samplecnt_t worst_capture  = sess->worst_input_latency ();
+		const samplecnt_t worst_route    = sess->worst_route_latency ();
+		const samplecnt_t io_lat         = sess->io_latency ();
+
+		std::ostringstream ss;
+		ss << "{\"sample_rate\":" << sr
+		   << ",\"buffer_size\":" << buf_size
+		   << ",\"buffer_size_ms\":" << hx_lat_samples_to_ms (buf_size, sr)
+		   << ",\"backend\":\"" << json_escape (backend_name) << "\""
+		   << ",\"system_input_latency_samples\":" << sys_in
+		   << ",\"system_input_latency_ms\":" << hx_lat_samples_to_ms (sys_in, sr)
+		   << ",\"system_output_latency_samples\":" << sys_out
+		   << ",\"system_output_latency_ms\":" << hx_lat_samples_to_ms (sys_out, sr)
+		   << ",\"worst_playback_latency_samples\":" << worst_playback
+		   << ",\"worst_playback_latency_ms\":" << hx_lat_samples_to_ms ((double)worst_playback, sr)
+		   << ",\"worst_capture_latency_samples\":" << worst_capture
+		   << ",\"worst_capture_latency_ms\":" << hx_lat_samples_to_ms ((double)worst_capture, sr)
+		   << ",\"worst_route_latency_samples\":" << worst_route
+		   << ",\"worst_route_latency_ms\":" << hx_lat_samples_to_ms ((double)worst_route, sr)
+		   << ",\"io_latency_samples\":" << io_lat
+		   << ",\"io_latency_ms\":" << hx_lat_samples_to_ms ((double)io_lat, sr)
+		   << "}";
+		return hx_result (id, "Engine latency and buffer info", ss.str ());
+	});
+}
+
+static std::string
+hx_lat_track_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid = hx_arg_string (root, { "track_id" }).value_or ("");
+	if (rid.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, rid, id] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, rid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "Track not found (track_id must be a route id from tracks_list)");
+		}
+
+		const uint32_t    sr             = sess->nominal_sample_rate ();
+		const samplecnt_t route_lat      = r->signal_latency ();
+		const samplecnt_t playback_lat   = r->playback_latency (false);
+		const samplecnt_t playback_total = r->playback_latency (true);
+		const samplecnt_t worst_out      = sess->worst_output_latency ();
+		const samplecnt_t align_offset   = (worst_out > playback_total) ? (worst_out - playback_total) : 0;
+
+		std::ostringstream ss;
+		ss << "{\"track_id\":\"" << json_escape (r->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"sample_rate\":" << sr
+		   << ",\"route_latency_samples\":" << route_lat
+		   << ",\"route_latency_ms\":" << hx_lat_samples_to_ms ((double)route_lat, sr)
+		   << ",\"playback_latency_samples\":" << playback_lat
+		   << ",\"playback_latency_ms\":" << hx_lat_samples_to_ms ((double)playback_lat, sr)
+		   << ",\"playback_latency_incl_downstream_samples\":" << playback_total
+		   << ",\"playback_latency_incl_downstream_ms\":" << hx_lat_samples_to_ms ((double)playback_total, sr)
+		   << ",\"alignment_offset_samples\":" << align_offset
+		   << ",\"alignment_offset_ms\":" << hx_lat_samples_to_ms ((double)align_offset, sr)
+		   << ",\"processors\":[";
+
+		bool first = true;
+		r->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+			std::shared_ptr<ARDOUR::Processor> p = wp.lock ();
+			if (!p) {
+				return;
+			}
+			const bool        is_plugin = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p) != nullptr;
+			const samplecnt_t plat      = p->signal_latency ();
+			if (!first) {
+				ss << ",";
+			}
+			first = false;
+			ss << "{\"id\":\"" << json_escape (p->id ().to_s ()) << "\""
+			   << ",\"name\":\"" << json_escape (p->display_name ()) << "\""
+			   << ",\"active\":" << (p->active () ? "true" : "false")
+			   << ",\"is_plugin\":" << (is_plugin ? "true" : "false")
+			   << ",\"latency_samples\":" << plat
+			   << ",\"latency_ms\":" << hx_lat_samples_to_ms ((double)plat, sr)
+			   << "}";
+		});
+
+		ss << "]}";
+		return hx_result (id, "Track latency info", ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_latency_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "engine/get_latency" || tool_name == "engine_get_latency" || tool_name == "engine.get_latency") {
+		response = hx_guarded (id, [&] () { return hx_lat_engine_get (session, loop, root, id); });
+	} else if (tool_name == "track/get_latency" || tool_name == "track_get_latency" || tool_name == "track.get_latency") {
+		response = hx_guarded (id, [&] () { return hx_lat_track_get (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix latency ---- */
+
 
 } // namespace
 
@@ -15090,6 +15229,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_latency_tool_response; /* Hypnomix: latency and buffer info */
+		if (dispatch_hx_latency_tool_call (_session, _event_loop, tool_name, root, id, hx_latency_tool_response)) {
+			return hx_latency_tool_response;
 		}
 
 		std::string midi_region_tool_response;
