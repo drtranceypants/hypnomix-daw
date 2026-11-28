@@ -645,13 +645,13 @@ PluginManager::refresh (bool cache_only)
 	detect_ambiguities ();
 }
 
-void
+bool
 PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au)
 {
 	PBD::Mutex::Lock lm (_lock, PBD::Mutex::TryLock);
 
 	if (!lm.locked()) {
-		return;
+		return false;
 	}
 
 	load_scanlog ();
@@ -659,6 +659,9 @@ PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool
 
 	if (do_lv2) {
 		lv2_refresh ();
+		if (Config->get_conceal_lv1_if_lv2_exists()) {
+			conceal_duplicates (_ladspa_plugin_info, _lv2_plugin_info);
+		}
 	}
 
 #ifdef WINDOWS_VST_SUPPORT
@@ -681,6 +684,11 @@ PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool
 	if (do_vst3 && Config->get_use_vst3()) {
 		vst3_refresh (cache_only);
 	}
+	if ((do_vst2 || do_vst3) && Config->get_conceal_vst2_if_vst3_exists()) {
+		conceal_duplicates (_windows_vst_plugin_info, _vst3_plugin_info);
+		conceal_duplicates (_lxvst_plugin_info, _vst3_plugin_info);
+		conceal_duplicates (_mac_vst_plugin_info, _vst3_plugin_info);
+	}
 #endif
 
 #ifdef AUDIOUNIT_SUPPORT
@@ -697,6 +705,7 @@ PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool
 	reset_scan_cancel_state ();
 	PluginScanMessage (X_("closeme"), "", false);
 	detect_ambiguities ();
+	return true;
 }
 
 void

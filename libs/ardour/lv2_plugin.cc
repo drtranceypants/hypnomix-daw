@@ -4050,6 +4050,9 @@ LV2PluginInfo::discover (std::function <void (std::string const&, PluginScanLogE
 						if (turi && 0 == strncmp (turi, prefix.c_str (), prefix.size ())) {
 							std::string cls (turi + prefix.size ());
 							if (!cls.empty () && cls != "Plugin") {
+								if (cls.size () > 6 && cls.compare (cls.size () - 6, 6, "Plugin") == 0) {
+									cls.erase (cls.size () - 6);
+								}
 								info->category = cls;
 								info->_is_instrument |= (0 == strcmp (turi, LV2_CORE__InstrumentPlugin));
 								info->_is_utility    |= (0 == strcmp (turi, LV2_CORE__UtilityPlugin));

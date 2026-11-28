@@ -132,14 +132,36 @@ try:
               err is None and st and st.get("scanning") is False and st.get("scanners", {}).get("vst3") is True,
               err or json.dumps(st))
 
-        # 4. plugin_rescan on empty VST3 folder returns zero count quickly
+        # 3b. Invalid timeoutSec rejected with error
+        _, err_bad_to = tool("plugin_rescan", {"formats": ["vst3"], "timeoutSec": 0})
+        check("plugin_rescan rejects timeoutSec <= 0", err_bad_to is not None, str(err_bad_to))
+        _, err_bad_to2 = tool("plugin_rescan", {"formats": ["vst3"], "timeoutSec": "abc"})
+        check("plugin_rescan rejects non-integer timeoutSec", err_bad_to2 is not None, str(err_bad_to2))
+
+        def run_rescan_and_poll(args, max_wait=30.0):
+            start_res, start_err = tool("plugin_rescan", args)
+            if start_err is not None or not start_res or not start_res.get("started"):
+                return None, start_err or json.dumps(start_res), 0
+            polls = 0
+            deadline = time.time() + max_wait
+            while time.time() < deadline:
+                cur, cur_err = tool("plugin_scan_status")
+                polls += 1
+                if cur_err is not None:
+                    return None, cur_err, polls
+                if not cur.get("scanning"):
+                    return cur, None, polls
+                time.sleep(0.05)
+            return None, "timed out waiting for scan", polls
+
+        # 4. plugin_rescan on empty VST3 folder starts async and finishes with 0 count quickly
         t0 = time.time()
-        res, err = tool("plugin_rescan", {"formats": ["vst3"], "force": True})
+        res, err, polls = run_rescan_and_poll({"formats": ["vst3"], "force": True})
         dt = time.time() - t0
-        check("plugin_rescan on empty VST3 folder returns 0 quickly",
+        check("plugin_rescan on empty VST3 folder completes async with 0 count",
               err is None and res and res.get("ok") is True and res.get("counts", {}).get("vst3") == 0
-              and len(res.get("failed", [])) == 0 and dt < 15.0,
-              err or f"dt={dt:.2f}s res={json.dumps(res)}")
+              and len(res.get("failed", [])) == 0 and polls >= 1 and dt < 15.0,
+              err or f"dt={dt:.2f}s polls={polls} res={json.dumps(res)}")
 
         # 5. Deliberately broken fake VST3 bundle in scratch folder: scan fails, engine stays up
         broken_bundle = os.path.join(vst3_dir, "BrokenDemo.vst3")
@@ -160,17 +182,26 @@ try:
             f.write(b"NOT_A_VALID_MACHO_BINARY_FOR_TEST\x00" * 16)
         os.chmod(broken_bin, 0o755)
 
-        res2, err2 = tool("plugin_rescan", {"formats": ["vst3"], "force": True})
+        res2, err2, _ = run_rescan_and_poll({"formats": ["vst3"], "force": True})
         failed_list = (res2 or {}).get("failed", [])
         matched = [x for x in failed_list if "BrokenDemo.vst3" in x.get("path", "") and x.get("reason")]
-        check("broken fake VST3 bundle reported in failed list with reason",
-              err2 is None and res2 and res2.get("ok") is True and len(matched) >= 1,
+        reason_ok = bool(matched) and not matched[0]["reason"].startswith("VST3 module-path")
+        check("broken fake VST3 bundle reported with real error reason (not module-path header)",
+              err2 is None and res2 and res2.get("ok") is True and reason_ok,
               err2 or json.dumps(res2))
+
+        # 5b. Remove broken bundle and rescan: stale entry must no longer appear
+        shutil.rmtree(broken_bundle, ignore_errors=True)
+        res3, err3, _ = run_rescan_and_poll({"formats": ["vst3"], "force": True})
+        stale = [x for x in (res3 or {}).get("failed", []) if "BrokenDemo.vst3" in x.get("path", "")]
+        check("removed broken VST3 bundle no longer appears after rescan",
+              err3 is None and res3 and res3.get("ok") is True and len(stale) == 0,
+              err3 or json.dumps(res3))
 
         info, err_info = tool("session_get_info")
         check("engine stays up after broken VST3 scan", err_info is None and info is not None, err_info or "")
 
-        # 6. LV2 categories for ACE / HypnoMix LV2s are not empty and not generic "Plugin"
+        # 6. LV2 categories for ACE / HypnoMix LV2s are not empty, not "Plugin", and normalized (no "Plugin" suffix)
         lv2_res, lv2_err = tool("plugin_list_available", {"type": "lv2"})
         lv2s = (lv2_res or {}).get("plugins", [])
         targets = {}
@@ -179,8 +210,8 @@ try:
             if uid in ("urn:ardour:a-reverb", "urn:ardour:a-delay", "urn:ardour:a-comp",
                        "urn:ardour:a-eq", "urn:hypnomix:limiter", "urn:hypnomix:utility"):
                 targets[uid] = p.get("category", "")
-        bad = {k: v for k, v in targets.items() if not v or v == "Plugin"}
-        check("ACE and HypnoMix LV2 categories are non-empty and specific",
+        bad = {k: v for k, v in targets.items() if not v or v == "Plugin" or v.endswith("Plugin")}
+        check("ACE and HypnoMix LV2 categories are non-empty, specific, and normalized",
               lv2_err is None and len(targets) >= 4 and not bad,
               lv2_err or f"found={targets}")
 finally:
