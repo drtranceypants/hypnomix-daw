@@ -368,18 +368,14 @@ state_restore (LV2_Handle                  instance,
 	char*       apath = map_path ? map_path->absolute_path (map_path->handle, raw) : NULL;
 	const char* path  = apath ? apath : raw;
 
-	/* restore() is non-RT per LV2 spec: decode directly so sample is ready immediately */
-	SampleBuf* buf = load_sample_file (path);
-	if (buf) {
-		SampleBuf* old = self->sample;
-		self->sample   = buf;
-		strncpy (self->current_path, buf->path, HX_MAX_PATH - 1);
-		self->current_path[HX_MAX_PATH - 1] = '\0';
-		self->inform_ui = 1;
-		for (int i = 0; i < HX_MAX_VOICES; ++i) {
-			self->voices[i].active = 0;
-		}
-		free_sample_buf (old);
+	/* restore() may run while the audio thread is processing: hand the decode to the
+	 * worker so the buffer swap happens in work_response (audio thread), never here */
+	if (self->schedule && path && path[0]) {
+		WorkMsg wmsg;
+		memset (&wmsg, 0, sizeof (wmsg));
+		wmsg.type = CMD_LOAD;
+		strncpy (wmsg.path, path, HX_MAX_PATH - 1);
+		self->schedule->schedule_work (self->schedule->handle, sizeof (wmsg), &wmsg);
 	}
 
 	if (apath) {
