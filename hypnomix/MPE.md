@@ -50,6 +50,13 @@ Fine:
 - With **Discrete** interpolation on the source's bend, pressure and CC 74 lists, a chord with per-note curves and
   a dense 16-channel stream (2368 events) play back 1:1, on time.
 - Stop sends all-notes-off and re-centres bend on every channel.
+- With the Generic MIDI control surface active and its `MIDI Control In` port fed from the same MIDI input as the
+  track, pitch bend, channel pressure and CC 74 on every channel (global 1 and members 2-16) still reach the track
+  unchanged: 496 of 496 events match 1:1 in the monitor ring and in the recording, the same as with the surface off
+  (`hypnomix/tests/mpe_surface_test.py`). A surface binding on one of those messages also moves its control: with
+  CC 74 on channel 2 bound to a track's gain, the gain moved from 0 dB to about -16 dB during the stream. With the
+  surface's default pickup (not motorized), the control moves only once the incoming values reach its current
+  position.
 
 Damaging (each is an expected failure in the harness):
 
