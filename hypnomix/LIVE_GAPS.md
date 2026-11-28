@@ -123,6 +123,10 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
   replace-all, 20-400 BPM, one undo step through `TempoMap::write_copy`/`update` and a `TempoCommand`),
   `tempo_set_meter`. Test `hypnomix/tests/tempo_test.py`. Still open: hypnomix reading ramps exactly and
   `tempomap`/`breathe` writing Ardour tempo maps (app side), and audio following the map (#2).
+- Solo / cue (gap survey section 6, branch `neon/r12-solo-modes`): built (MCP side). `track_set_solo_isolate`,
+  `track_set_solo_safe`, `track_set_listen`, `session_set_solo_mode` (`in_place` / `after_fader` / `pre_fader`),
+  `session_clear_solos`, and `session_set_monitor_section`, plus `soloIsolate`/`soloSafe`/`listen` in track info.
+  Test `hypnomix/tests/solo_modes_test.py`.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

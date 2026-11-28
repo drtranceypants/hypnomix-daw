@@ -74,6 +74,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Solo modes and listen over MCP** (branch `neon/r12-solo-modes`, gap survey section 6): `track_set_solo_isolate`,
+  `track_set_solo_safe`, `track_set_listen`, `session_set_solo_mode` (`in_place` / `after_fader` / `pre_fader`),
+  `session_clear_solos`, and `session_set_monitor_section`, plus `soloIsolate`, `soloSafe`, and `listen` on
+  `track_get_info` (`soloMode` and `monitorSection` on `session_get_info`). Test `hypnomix/tests/solo_modes_test.py`.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
