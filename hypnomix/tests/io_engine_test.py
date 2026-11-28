@@ -129,6 +129,36 @@ def main():
         c.ok(bus_io["outputs"] == [[out_ports[0]["port"]], [out_ports[1]["port"]]],
              "bus routed to hardware output pair", bus_io["outputs"])
 
+        # Master feeding the bus keeps its hardware output; the bus may not feed back into master
+        master_id = [r["id"] for r in eng.call("tracks_list", {"includeHidden": True}).get("tracks", []) if r.get("name") == "Master"][0]
+        bus_in0 = eng.call("track_get_io", {"track_id": bus_id})
+        eng.call("route_connect_output", {"route_id": master_id, "channel": 0, "port": "hypnomix:Stream/audio_in 1"})
+        m_io = eng.call("track_get_io", {"track_id": master_id})
+        c.ok(len(m_io["outputs"][0]) == 2 and any(p.startswith("system:") for p in m_io["outputs"][0]),
+             "master keeps its hardware output when also sent to the bus", m_io["outputs"][0])
+        try:
+            eng.call("route_connect_output", {"route_id": bus_id, "channel": 0, "port": "hypnomix:Master/audio_in 1"})
+            looped = True
+        except EngineError:
+            looped = False
+        c.ok(not looped, "bus to master is refused while master feeds the bus (feedback loop)")
+        try:
+            eng.call("route_set_output_auto", {"route_id": bus_id})
+            looped = True
+        except EngineError:
+            looped = False
+        c.ok(not looped, "route_set_output_auto refuses a feedback loop")
+        eng.call("route_disconnect_output", {"route_id": master_id, "channel": 0, "port": "hypnomix:Stream/audio_in 1"})
+
+        eng.call("route_connect_output", {"route_id": bus_id, "channel": 0, "port": "hypnomix:Master/audio_in 1"})
+        try:
+            eng.call("route_connect_output", {"route_id": master_id, "channel": 0, "port": "hypnomix:Stream/audio_in 1"})
+            looped = True
+        except EngineError:
+            looped = False
+        c.ok(not looped, "master to bus is refused while the bus feeds master (feedback loop)")
+        eng.call("route_disconnect_output", {"route_id": bus_id, "channel": 0, "port": "hypnomix:Master/audio_in 1"})
+
         # Restore bus output to auto (master)
         auto_res = eng.call("route_set_output_auto", {"route_id": bus_id})
         outs = auto_res.get("outputs", [])

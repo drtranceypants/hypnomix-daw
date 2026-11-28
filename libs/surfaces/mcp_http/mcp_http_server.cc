@@ -8372,6 +8372,43 @@ hxio_track_get_io (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 	});
 }
 
+/* True when route 'a' feeds route 'b' through the actual port connections (any depth). */
+static bool
+hxio_feeds (std::shared_ptr<ARDOUR::RouteList const> const& rl, std::shared_ptr<ARDOUR::Route> const& a,
+            std::shared_ptr<ARDOUR::Route> const& b, std::set<ARDOUR::Route*>& seen)
+{
+	if (!seen.insert (a.get ()).second) {
+		return false;
+	}
+	for (auto const& n : *rl) {
+		if (n != a && a->output () && n->input () && a->output ()->connected_to (n->input ())) {
+			if (n == b || hxio_feeds (rl, n, b, seen)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* True when connecting route r's output to the input port 'dest' would make r feed itself
+ * (dest belongs to r, or to a route that already feeds r). Hardware ports never do. */
+static bool
+hxio_output_would_loop (ARDOUR::Session& sess, std::shared_ptr<ARDOUR::Route> const& r, std::string const& dest)
+{
+	std::shared_ptr<ARDOUR::RouteList const> rl = sess.get_routes ();
+	for (auto const& d : *rl) {
+		const uint32_t n = d->input () ? d->input ()->n_ports ().n_audio () : 0;
+		for (uint32_t i = 0; i < n; ++i) {
+			std::shared_ptr<ARDOUR::Port> p = d->input ()->ports ()->port (ARDOUR::DataType::AUDIO, i);
+			if (p && (p->name () == dest || ARDOUR::AudioEngine::instance ()->make_port_name_non_relative (p->name ()) == dest)) {
+				std::set<ARDOUR::Route*> seen;
+				return d == r || hxio_feeds (rl, d, r, seen);
+			}
+		}
+	}
+	return false;
+}
+
 static std::string
 hxio_route_port_conn (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id, bool is_input, bool connect)
 {
@@ -8428,6 +8465,9 @@ hxio_route_port_conn (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::
 					return jsonrpc_error (id, -32602, err);
 				}
 			}
+		}
+		if (connect && !is_input && !name.empty () && hxio_output_would_loop (*sess, r, name)) {
+			return jsonrpc_error (id, -32602, "That connection would create a feedback loop (the destination already feeds this route)");
 		}
 		const std::vector<std::string> before = hxm_connections (ap);
 		int rv = 0;
@@ -8487,6 +8527,9 @@ hxio_route_set_output_auto (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 		}
 		std::shared_ptr<ARDOUR::IO> out = r->output ();
 		const uint32_t n_out = out->n_ports ().n_audio ();
+		if (r != sess->master_out () && sess->master_out () && [&] () { std::set<ARDOUR::Route*> seen; return hxio_feeds (sess->get_routes (), sess->master_out (), r, seen); } ()) {
+			return jsonrpc_error (id, -32602, "Sending this route to the master bus would create a feedback loop (the master bus already feeds it)");
+		}
 		for (uint32_t i = 0; i < n_out; ++i) {
 			std::shared_ptr<ARDOUR::Port> p = out->ports ()->port (ARDOUR::DataType::AUDIO, i);
 			for (auto const& c : hxm_connections (p)) {
