@@ -175,6 +175,20 @@ SCENARIOS = [
                 "(with their note-offs) at the take's first sample. A take with no capture latency has an empty "
                 "window, so the summary says how many takes exercised it",
     },
+    {
+        "name": "back_to_back_channel",
+        "what": "two back-to-back notes on member channel 2: note A's off and note B's initial bend, CC 74, "
+                "pressure and note-on at the same tick; Discrete lists",
+        "spec": {"zone": "lower", "members": 15, "setup_tick": None, "end": 2 * BAR,
+                 "notes": [
+                     note(2, 60, PPQ // 2, PPQ, -0.5, slide=30, pressure=20, reset=False),
+                     note(2, 64, PPQ, 2 * PPQ, 0.5, slide=90, pressure=50),
+                 ]},
+        "region_at": BAR, "discrete": True,
+        "expect": "pass", "flips": None,
+        "why": "guard for reused-channel same-tick order: note A's note-off must precede note B's CC 74, "
+               "pressure, bend and note-on",
+    },
 ]
 
 

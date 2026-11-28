@@ -108,7 +108,7 @@ static bool channel_order_ok (std::vector<std::string> const& v, int ch, bool wi
 	          cc = pos (v, "cc74." + c), poly = pos (v, "poly" + c);
 	if (on < 0 || bend < 0 || pres < 0 || cc < 0) return false;
 	if (!(bend < on && pres < on && cc < on)) return false;
-	if (with_off && !(off >= 0 && off < bend && off < pres)) return false;
+	if (with_off && !(off >= 0 && off < cc && off < bend && off < pres)) return false;
 	if (with_poly && !(poly > on)) return false;
 	return true;
 }
@@ -251,6 +251,28 @@ int main ()
 		got = dump_ccs (seq, t0 + delta);
 		check (got == want, "Sequence: shift moves same-time MCM + RPN 0 burst", got);
 	}
+
+	/* 7. back-to-back notes on one member channel: old note-off and new note's CC 74, pressure, bend, note-on
+	 * at one timestamp, arriving in the worst order (CC 74 first, note-off last) */
+	std::vector<std::vector<uint8_t> > b2b = {
+		{ 0xB1, 74, 0x55 },       /* new note CC 74 first */
+		{ 0x91, 64, 0x64 },       /* new note-on */
+		{ 0xE1, 0x00, 0x50 },     /* new note bend */
+		{ 0xD1, 0x33 },           /* new note pressure */
+		{ 0x81, 60, 0x40 }        /* old note-off last */
+	};
+	b = backend_sort (b2b);
+	check (channel_order_ok (b, 2, true, false) && join (b) == "off2 cc74.2 pres2 bend2 on2",
+	       "backend sort: back-to-back on one channel puts old note-off before new CC 74, pressure, bend, note-on", join (b));
+	m = buffer_insert (b2b);
+	check (channel_order_ok (m, 2, true, false) && join (m) == "off2 cc74.2 pres2 bend2 on2",
+	       "MidiBuffer insert_event: back-to-back on one channel puts old note-off before new CC 74, pressure, bend, note-on", join (m));
+	/* a controller on a different channel (sustain on channel 1) is still ordered as before */
+	std::vector<std::vector<uint8_t> > diff_ch = { { 0xB0, 64, 0x7f }, { 0x81, 60, 0x40 }, { 0x91, 64, 0x64 } };
+	b = backend_sort (diff_ch);
+	check (pos (b, "cc64.1") < pos (b, "on2"), "backend sort: sustain on channel 1 still comes before channel 2's note-on", join (b));
+	m = buffer_insert (diff_ch);
+	check (join (m) == "cc64.1 off2 on2", "MidiBuffer insert_event: sustain on channel 1 keeps its arrival order against channel 2", join (m));
 
 	printf ("%d failed\n", fails);
 	return fails;
