@@ -24,6 +24,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
 | Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
 | De-essing (split-band sibilance control) | JS de-esser | **HypnoMix De-esser** LV2 `urn:hypnomix:deess` (`libs/plugins/hx-deess.lv2`), zero-latency split-band | done, tested offline and in the engine |
+| Live's Simpler (one-shot / classic) | ReaSamplOmatic5000 | **HypnoMix Sampler** LV2 `urn:hypnomix:sampler` (`libs/plugins/hx-sampler.lv2`), 8 fixed voices, worker-decoded `atom:Path` | done, tested offline and in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
