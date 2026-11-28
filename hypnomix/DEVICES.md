@@ -21,6 +21,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Redux (bit depth, downsample, soft/hard, pre/post filter) | JS bitcrusher | **Hypnomix Redux** LV2 `urn:hypnomix:redux` (`libs/plugins/hx-redux.lv2`), zero latency | done, tested offline |
 | Live's Overdrive / Pedal / Erosion-style grit | JS overdrive/distortion | **Hypnomix Drive** LV2 `urn:hypnomix:drive` (`libs/plugins/hx-drive.lv2`), 4x oversampled | done, tested offline |
 | Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
+| Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -253,6 +254,14 @@ at set delay (within 1 sample at rate 0) and LFO sweep at set rate/amount; vibra
 expected all-pass frequencies with feedback deepening peak-to-notch contrast; flanger comb spacing = 1/delay; synced
 LFO period matches 120 and 90 BPM divisions; Dry/Wet 0 % bit-identical; stable at max feedback; no click on a
 Mode or Stages change; no subnormal tail after max feedback; CPU bound.
+
+## MIDI Effects (HypnoMix Chord, HypnoMix Scale, Arpeggiators)
+
+Lua DSP MIDI processors (`category: "midi_effect"` in MCP `plugin_list_available`) that can be inserted pre-instrument on any MIDI track (`plugin_add_by_plugin_id` with `position: 0`):
+
+- **HypnoMix Chord** (`share/scripts/hx_chord.lua`): adds up to 6 semitone intervals (`Shift 1`..`Shift 6`, -36..+36, 0 = off), each with a velocity scale (`Vel 1`..`Vel 6`, 0..2), plus `Bypass`. Uses per-channel reference-counted note-off tracking so overlapping input notes and mid-note parameter changes never leave hanging notes.
+- **HypnoMix Scale** (`share/scripts/hx_scale.lua`): snaps incoming MIDI notes to `Root` (C..B) and `Scale` (Chromatic/Off, Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Harmonic Minor, Major Pentatonic, Minor Pentatonic) with `Direction` (Nearest, Down, Up) and `Bypass`. Tracks each active input note's mapped output note with reference counting so note-offs always match even if the scale changes mid-note.
+- **Arpeggiators**: the shipped Lua DSP arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) are also surfaced with `category: "midi_effect"` in `plugin_list_available`.
 
 ## Not covered yet, and where it belongs
 

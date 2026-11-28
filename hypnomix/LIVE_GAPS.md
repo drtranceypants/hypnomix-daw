@@ -155,6 +155,11 @@ devices; see `hypnomix/PLAN.md`, where merging `review/ardour-write` from step 1
 The hypnomix side of each step (`daw-takes`, `daw-groups`, `daw-meters`, `daw-cues`) is in the hypnomix repo and
 was not part of this merge.
 
+- **MIDI effects (Chord, Scale, Arpeggiators)** (`neon/r16-midi-effects`): built — `share/scripts/hx_chord.lua`
+  (**HypnoMix Chord**), `share/scripts/hx_scale.lua` (**HypnoMix Scale**), and the shipped Lua arpeggiators are
+  surfaced with `category: "midi_effect"` in `plugin_list_available` and can be added pre-instrument via
+  `plugin_add_by_plugin_id`. Tested by `hypnomix/tests/midi_effects_test.py`.
+
 ## Not verified
 
 This was first a reading of code and docs (steps 1-3, 7, 8 and 10 have since been built and tested, above). Two claims to confirm by test before

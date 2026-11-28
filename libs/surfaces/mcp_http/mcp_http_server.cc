@@ -2636,14 +2636,41 @@ plugin_catalog_id (const ARDOUR::PluginInfoPtr& info)
 }
 
 static bool
+is_midi_effect_plugin (const ARDOUR::PluginInfoPtr& info)
+{
+	if (!info || info->is_instrument ()) {
+		return false;
+	}
+	const std::string cat = lower_ascii (info->category);
+	if (cat == "midi_effect" || cat == "midi effect" || cat == "midi") {
+		return true;
+	}
+	if (info->n_inputs.n_midi () > 0 && info->n_outputs.n_midi () > 0) {
+		return true;
+	}
+	if (info->type == ARDOUR::Lua) {
+		const std::string p = lower_ascii (info->path);
+		if (p.find ("simple_arp.lua") != std::string::npos ||
+		    p.find ("barlow_arp.lua") != std::string::npos ||
+		    p.find ("raptor_arp.lua") != std::string::npos ||
+		    p.find ("hx_chord.lua") != std::string::npos ||
+		    p.find ("hx_scale.lua") != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
 plugin_matches_search (const ARDOUR::PluginInfoPtr& info, const std::string& search_lower)
 {
 	if (search_lower.empty ()) {
 		return true;
 	}
 
+	const std::string category = is_midi_effect_plugin (info) ? "midi_effect" : info->category;
 	const std::string haystack = lower_ascii (
-	    info->name + " " + info->creator + " " + info->category + " " + info->unique_id + " " + info->path);
+	    info->name + " " + info->creator + " " + category + " " + info->category + " " + info->unique_id + " " + info->path);
 	return haystack.find (search_lower) != std::string::npos;
 }
 
@@ -2687,11 +2714,13 @@ append_plugin_catalog_entries_json (
 		first_entry = false;
 		++count;
 
+		const std::string category = is_midi_effect_plugin (info) ? "midi_effect" : info->category;
+
 		out << "{\"pluginId\":\"" << json_escape (plugin_catalog_id (info)) << "\""
 		    << ",\"type\":\"" << json_escape (plugin_type_token (info->type)) << "\""
 		    << ",\"typeLabel\":\"" << json_escape (ARDOUR::PluginManager::plugin_type_name (info->type, false)) << "\""
 		    << ",\"name\":\"" << json_escape (info->name) << "\""
-		    << ",\"category\":\"" << json_escape (info->category) << "\""
+		    << ",\"category\":\"" << json_escape (category) << "\""
 		    << ",\"creator\":\"" << json_escape (info->creator) << "\""
 		    << ",\"uniqueId\":\"" << json_escape (info->unique_id) << "\""
 		    << ",\"path\":\"" << json_escape (info->path) << "\""

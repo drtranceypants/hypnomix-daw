@@ -91,6 +91,8 @@ run plugin_remove "$PY" hypnomix/tests/plugin_remove_test.py --engine hypnomix/e
 run stems "$PY" hypnomix/tests/stems_test.py --engine hypnomix/engine/engine-dev --port 5040 --scratch "$SCR/stems"
 # Track macro controls over MCP (LIVE_GAPS #18): macro_list, macro_set, macro_map, macro_unmap, automation, undo, reopen
 run macros "$PY" hypnomix/tests/macros_test.py --engine hypnomix/engine/engine-dev --port 5041 --scratch "$SCR/macros"
+# MIDI effects: HypnoMix Chord, HypnoMix Scale, and shipped Lua arpeggiators
+run midi_effects "$PY" hypnomix/tests/midi_effects_test.py --engine hypnomix/engine/engine-dev --port 5044 --scratch "$SCR/midi-effects"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
