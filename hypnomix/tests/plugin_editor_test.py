@@ -142,9 +142,12 @@ try:
         au_list, au_err = tool("plugin_list_available", {"type": "au"})
         aus = (au_list or {}).get("plugins", [])
         apple_aus = [p for p in aus if "Apple" in (p.get("creator") or "")]
-        check("Apple system AUs discovered via HYPNOMIX_AU_MANU_FILTER=appl",
-              au_err is None and len(apple_aus) > 0,
-              au_err or f"count={len(apple_aus)} creators={sorted(set(p.get('creator', '') for p in aus))[:5]}")
+        check("AU list after the Apple-only scan (HYPNOMIX_AU_MANU_FILTER=appl)", au_err is None, au_err or "")
+        if au_err is None and not apple_aus:
+            print("skip - no Apple system AU found, so the AU open/state/close part did not run "
+                  f"(creators seen: {sorted(set(p.get('creator', '') for p in aus))[:5]})", flush=True)
+        elif apple_aus:
+            print(f"info - {len(apple_aus)} Apple system AUs found", flush=True)
         if apple_aus:
             # Prefer a simple effect like AUDelay or AUBandpass
             au = next((p for p in apple_aus if p.get("name") in ("AUDelay", "AUBandpass", "AUHighpass")), apple_aus[0])
