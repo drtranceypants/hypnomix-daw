@@ -212,6 +212,7 @@ the same updater and the same virus-scanned release process. The full download c
   `track_set_mpe` (only `track_set_mpe` is an undo step; the others return `previous`). Open: the transport-start
   setup burst lands after the clip's first events and its reset can release a sustain held at the very start;
   undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect.
+  Plug-in per-note expression reading map (B6: VST3 note expression, CLAP): `hypnomix/PLUGIN_EXPRESSION.md`.
 - MPE ordering fixes (plan step B4; upstreamable, see `hypnomix/MPE.md`; (a), (b), (d), (e) on `mpe-order`,
   (c) on `mpe`):
   - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of

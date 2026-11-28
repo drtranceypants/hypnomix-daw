@@ -365,7 +365,7 @@ Tests:
 | B3 | Track MPE mode: zone and ranges saved per track; Discrete lists on capture; the engine sends the setup in order | done (branch `mpe-track`); the page's MPE button and preset menu wait for the package |
 | B4 | Small ordering fixes: (a) same-tick ties by original order, (b) tick-0 loss and record-start policy, (c) live-input sorter, (d) two state-tracker bugs, (e) truncation | done: (a), (b), (d), (e) on `mpe-order`, (c) on `mpe` |
 | B5 | Note editor with per-note lanes | not started |
-| B6 | Plug-in format details (VST3 note expression, CLAP) | not started; only if the instrument matrix (A8) needs it |
+| B6 | Plug-in format details (VST3 note expression, CLAP) | not started; only if the instrument matrix (A8) needs it (reading map: `hypnomix/PLUGIN_EXPRESSION.md`) |
 
 All of A1 and B1 to B4 are merged on branch `mpe` (from `mpe-harness`: `mpe-order`, then `mpe-track`, then
 `mpe-input`, then B4(c)). Not pushed.
