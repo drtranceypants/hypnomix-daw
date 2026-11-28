@@ -244,6 +244,13 @@ the same updater and the same virus-scanned release process. The full download c
   output and engine kit (`hypnomix/fix_bundle.py`), and `PluginManager` searches next to the running binary; MCP
   `plugin_rescan` and `plugin_scan_status` run scans off the GUI/audio threads with per-plug-in timeouts and failure
   reporting; LV2 plug-ins report their specific `lv2:*Plugin` class as `category`. Test: `hypnomix/tests/plugin_scan_test.py`.
+- **Plug-in host isolation** (branch `neon/r24-eng-plugin-host-isolation`): in review. `plugin_add` refuses a
+  plug-in the last scan marked failed or timed out, or one on the blocklist, with a one-line reason. A `loading <id>`
+  marker in the engine config folder is written before a plug-in is created and cleared after; if it is still there at
+  the next start, that plug-in goes on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A session that
+  holds a blocklisted plug-in still opens, with a placeholder that keeps its settings. A process call that returns
+  later than `HYPNOMIX_PLUGIN_WATCHDOG_MS` (500 ms) deactivates the plug-in and is listed under `bypassed` in
+  `plugin_scan_status`; a call that never returns is not rescued yet. Test: `hypnomix/tests/plugin_isolation_test.py`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

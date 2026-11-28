@@ -171,6 +171,10 @@ try:
         # 2. Add a real LV2 plug-in (a-delay) and save session
         add_ok, add_ok_err = tool("plugin_add", {"id": track_id, "uniqueId": "urn:ardour:a-delay"})
         check("plugin_add succeeds for valid LV2 plug-in", add_ok_err is None and add_ok is not None, add_ok_err or "")
+        info1, info1_err = tool("track_get_info", {"id": track_id})
+        names1 = [p.get("name", "") for p in (info1 or {}).get("plugins", [])]
+        check("track lists the added delay plug-in", info1_err is None and any("delay" in n.lower() for n in names1),
+              info1_err or json.dumps(info1))
         _, save_err = tool("session_save")
         check("session_save succeeds", save_err is None, str(save_err or ""))
 
@@ -188,6 +192,13 @@ try:
         check("session reopens cleanly with blocklisted plug-in bypassed", ready2, detail2)
 
         if ready2:
+            info2, info2_err = tool("track_get_info", {"id": track_id})
+            names2 = [p.get("name", "") for p in (info2 or {}).get("plugins", [])]
+            check("reopened track is intact and the blocklisted plug-in is not instantiated",
+                  info2_err is None and (info2 or {}).get("name") == "IsoTrack"
+                  and not any("delay" in n.lower() for n in names2),
+                  info2_err or json.dumps(info2))
+
             bl, bl_err = tool("plugin_blocklist", {"action": "list"})
             ids = [e.get("id") for e in (bl or {}).get("entries", [])]
             check("plugin_blocklist lists crashed plug-in after restart",
@@ -204,6 +215,25 @@ try:
             check("plugin_blocklist remove clears entry",
                   rm_err is None and rm and rm.get("removed") is True and "urn:ardour:a-delay" not in rm_ids,
                   rm_err or json.dumps(rm))
+
+            # 5. The skipped plug-in was kept as a placeholder, not dropped: save while it is
+            #    still bypassed, reopen after unblocking, and it must come back.
+            _, save2_err = tool("session_save")
+            check("session_save succeeds with the bypassed placeholder", save2_err is None, str(save2_err or ""))
+            stop_engine(proc)
+            proc = None
+            proc, ready3, detail3 = start_engine(new_session=False, tag="run3")
+            check("session reopens after unblocking", ready3, detail3)
+            if ready3:
+                info3, info3_err = tool("track_get_info", {"id": track_id})
+                names3 = [p.get("name", "") for p in (info3 or {}).get("plugins", [])]
+                check("unblocked plug-in is restored from the placeholder on reopen",
+                      info3_err is None and any("delay" in n.lower() for n in names3),
+                      info3_err or json.dumps(info3))
+                bl3, bl3_err = tool("plugin_blocklist", {"action": "list"})
+                check("blocklist removal persists across restart",
+                      bl3_err is None and (bl3 or {}).get("count") == 0,
+                      bl3_err or json.dumps(bl3))
 finally:
     stop_engine(proc)
 

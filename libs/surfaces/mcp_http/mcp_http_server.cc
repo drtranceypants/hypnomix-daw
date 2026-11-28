@@ -10336,7 +10336,9 @@ hx_scan_failure_for_key (ARDOUR::PluginManager& manager, std::string const& key,
 		}
 		const std::string& p    = entry->path ();
 		const std::string  base = Glib::path_get_basename (p);
-		if (p == key || base == key || p.find (key) != std::string::npos) {
+		/* exact path or bundle-name match only: a substring match let e.g. a healthy
+		 * "/x/Foo.vst" be refused because a failed "/x/Foo.vst3" contains it */
+		if (p == key || base == key) {
 			reason_out = hx_scan_error_reason (entry->log ());
 			if (reason_out.empty ()) {
 				reason_out = (entry->result () & ARDOUR::PluginScanLogEntry::TimeOut) ? "Plug-in scan timed out" : "Plug-in failed out-of-process scan";
