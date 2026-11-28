@@ -7,7 +7,7 @@
 
 - **Library & Licence:** Ableton Link (`ableton/link` on GitHub) is a C++11 header-only library (with Asio standalone headers bundled in its `modules/asio-standalone` submodule) dual-licensed under **GPLv2+** and a commercial proprietary licence *(unverified: confirm exact GPLv2+ header text and Asio BSL-1.0 licence in the upstream repo before vendoring)*.
   - **GPL compatibility:** Because HypnoMix Studio's engine is GPLv2+, using Link under GPLv2+ is licence-compatible with no commercial fee, provided we preserve Link's copyright/licence notices and keep our engine source GPLv2+.
-- **Build Size & Dependencies:** Header-only C++11 (~15–25 KB of Link headers + standalone Asio headers; ~1–2 MB on disk including tests/examples, which we would exclude). On macOS it uses standard POSIX/BSD sockets (UDP multicast for peer discovery) and `mach_absolute_time` for its monotonic clock—no extra system frameworks beyond what the engine already links *(unverified: verify exact macOS SDK headers required by the current Link release)*.
+- **Build Size & Dependencies:** Header-only C++11 (a few hundred KB of Link headers plus the standalone Asio headers, unverified; tests and examples would be excluded). On macOS it uses standard POSIX/BSD sockets (UDP multicast for peer discovery) and `mach_absolute_time` for its monotonic clock—no extra system frameworks beyond what the engine already links *(unverified: verify exact macOS SDK headers required by the current Link release)*.
 - **Threads:** Link spawns its own background network I/O thread (via Asio `io_context`) for peer discovery and timeline/session-state synchronization. It never blocks the audio thread.
 - **Audio-Thread Contract:** Each process cycle, the host calls `link.captureAudioSessionState()` (lock-free, realtime-safe) with the audio callback's host output time (`std::chrono::microseconds` from `link.clock().micros()` + output latency), reads:
   - `state.tempo()` (BPM),
@@ -20,7 +20,7 @@
 The engine already has a clean external-sync abstraction:
 
 - **`libs/ardour/ardour/types.h` (lines 657–668):** `enum SyncSource` currently defines `JACK/Engine`, `MTC`, `MIDIClock`, `LTC`, `WallClock`. We would add `Link` (and `TRS_Link` in `enum TransportRequestSource`, lines 670–675).
-- **`libs/ardour/ardour/transport_master.h` (lines 146, 701–776):** `TransportMaster` is the base class, and `MIDIClock_TransportMaster` is the closest template (beat/tempo-based rather than SMPTE timecode-based). We would add a `Link_TransportMaster : public TransportMaster` in `libs/ardour/transport_master.h` and `libs/ardour/transport_master.cc`, registered in `TransportMasterManager` (`libs/ardour/ardour/transport_master_manager.h`, `libs/ardour/transport_master_manager.cc`).
+- **`libs/ardour/ardour/transport_master.h` (lines 146, 701–776):** `TransportMaster` is the base class, and `MIDIClock_TransportMaster` is the closest template (beat/tempo-based rather than SMPTE timecode-based). We would add a `Link_TransportMaster : public TransportMaster` in `libs/ardour/ardour/transport_master.h` and `libs/ardour/transport_master.cc`, registered in `TransportMasterManager` (`libs/ardour/ardour/transport_master_manager.h`, `libs/ardour/transport_master_manager.cc`).
 - **`pre_process(pframes_t nframes, samplepos_t now, std::optional<samplepos_t>)`:** Called once per audio cycle. `Link_TransportMaster` would:
   1. Capture the Link audio session state at `now_micros + output_latency_micros`.
   2. Read Link's BPM and beat/phase for the current bar quantum (`meter.divisions_per_bar()`, typically 4.0).
@@ -35,7 +35,7 @@ The engine already has a clean external-sync abstraction:
 
 ### Existing Engine Support
 - **MIDI Clock Follow:** `MIDIClock_TransportMaster` (`libs/ardour/ardour/transport_master.h:701`, `libs/ardour/transport_master.cc`) already parses 24 PPQN MIDI Clock (`0xF8`), Start (`0xFA`), Continue (`0xFB`), Stop (`0xFC`), and Song Position Pointer (`0xF2`) through a dedicated MIDI input port, tracking tempo via a DLL (`_bpm`, `_speed`, `_running`).
-- **MIDI Clock Send:** `Session::midi_clock_output_port()` (`libs/ardour/session_midi.cc:725`) and `RCConfiguration::get_send_midi_clock()` / `set_send_midi_clock()` already exist in `libardour` to emit 24 PPQN clock + Start/Stop/SPP on the MIDI clock output port.
+- **MIDI Clock Send:** `Session::midi_clock_output_port()` (`libs/ardour/session_midi.cc:725`), the `send_midi_clock` config variable (`libs/ardour/ardour/rc_configuration_vars.inc.h`) and the clock ticker (`libs/ardour/ticker.cc`) already exist in `libardour` to emit 24 PPQN clock + Start/Stop/SPP on the MIDI clock output port.
 
 ### MCP Tools Needed
 Neither MIDI clock send nor transport sync source selection is currently exposed over MCP. We would add:
