@@ -1,0 +1,430 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<urn:hypnomix:contributors>
+    a foaf:Person ;
+    foaf:name "HypnoMix Contributors" .
+
+<urn:hypnomix:multiband>
+    a lv2:Plugin, doap:Project, lv2:DynamicsPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Low/Mid Crossover" ;
+        lv2:symbol "xover_low" ;
+        lv2:default 120 ;
+        lv2:minimum 20 ;
+        lv2:maximum 4000 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Mid/High Crossover" ;
+        lv2:symbol "xover_high" ;
+        lv2:default 2500 ;
+        lv2:minimum 100 ;
+        lv2:maximum 18000 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Amount" ;
+        lv2:symbol "amount" ;
+        lv2:default 100 ;
+        lv2:minimum 0 ;
+        lv2:maximum 100 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Time Scale" ;
+        lv2:symbol "time_scale" ;
+        lv2:default 100 ;
+        lv2:minimum 10 ;
+        lv2:maximum 1000 ;
+        unit:unit unit:pc ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Output" ;
+        lv2:symbol "output" ;
+        lv2:default 0 ;
+        lv2:minimum -36 ;
+        lv2:maximum 36 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "RMS Detection" ;
+        lv2:symbol "rms_mode" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:name "Low Above Threshold" ;
+        lv2:symbol "low_above_thresh" ;
+        lv2:default -12 ;
+        lv2:minimum -60 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:name "Low Above Ratio" ;
+        lv2:symbol "low_above_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 1 ;
+        lv2:maximum 100 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 9 ;
+        lv2:name "Low Below Threshold" ;
+        lv2:symbol "low_below_thresh" ;
+        lv2:default -40 ;
+        lv2:minimum -80 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 10 ;
+        lv2:name "Low Below Ratio" ;
+        lv2:symbol "low_below_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 10 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 11 ;
+        lv2:name "Low Attack" ;
+        lv2:symbol "low_attack" ;
+        lv2:default 10 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 200 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 12 ;
+        lv2:name "Low Release" ;
+        lv2:symbol "low_release" ;
+        lv2:default 100 ;
+        lv2:minimum 10 ;
+        lv2:maximum 2000 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 13 ;
+        lv2:name "Low Gain" ;
+        lv2:symbol "low_gain" ;
+        lv2:default 0 ;
+        lv2:minimum -36 ;
+        lv2:maximum 36 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 14 ;
+        lv2:name "Low Solo" ;
+        lv2:symbol "low_solo" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 15 ;
+        lv2:name "Low Bypass" ;
+        lv2:symbol "low_bypass" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 16 ;
+        lv2:name "Mid Above Threshold" ;
+        lv2:symbol "mid_above_thresh" ;
+        lv2:default -12 ;
+        lv2:minimum -60 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 17 ;
+        lv2:name "Mid Above Ratio" ;
+        lv2:symbol "mid_above_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 1 ;
+        lv2:maximum 100 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 18 ;
+        lv2:name "Mid Below Threshold" ;
+        lv2:symbol "mid_below_thresh" ;
+        lv2:default -40 ;
+        lv2:minimum -80 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 19 ;
+        lv2:name "Mid Below Ratio" ;
+        lv2:symbol "mid_below_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 10 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 20 ;
+        lv2:name "Mid Attack" ;
+        lv2:symbol "mid_attack" ;
+        lv2:default 10 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 200 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 21 ;
+        lv2:name "Mid Release" ;
+        lv2:symbol "mid_release" ;
+        lv2:default 100 ;
+        lv2:minimum 10 ;
+        lv2:maximum 2000 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 22 ;
+        lv2:name "Mid Gain" ;
+        lv2:symbol "mid_gain" ;
+        lv2:default 0 ;
+        lv2:minimum -36 ;
+        lv2:maximum 36 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 23 ;
+        lv2:name "Mid Solo" ;
+        lv2:symbol "mid_solo" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 24 ;
+        lv2:name "Mid Bypass" ;
+        lv2:symbol "mid_bypass" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 25 ;
+        lv2:name "High Above Threshold" ;
+        lv2:symbol "high_above_thresh" ;
+        lv2:default -12 ;
+        lv2:minimum -60 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 26 ;
+        lv2:name "High Above Ratio" ;
+        lv2:symbol "high_above_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 1 ;
+        lv2:maximum 100 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 27 ;
+        lv2:name "High Below Threshold" ;
+        lv2:symbol "high_below_thresh" ;
+        lv2:default -40 ;
+        lv2:minimum -80 ;
+        lv2:maximum 0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 28 ;
+        lv2:name "High Below Ratio" ;
+        lv2:symbol "high_below_ratio" ;
+        lv2:default 1 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 10 ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 29 ;
+        lv2:name "High Attack" ;
+        lv2:symbol "high_attack" ;
+        lv2:default 10 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 200 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 30 ;
+        lv2:name "High Release" ;
+        lv2:symbol "high_release" ;
+        lv2:default 100 ;
+        lv2:minimum 10 ;
+        lv2:maximum 2000 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 31 ;
+        lv2:name "High Gain" ;
+        lv2:symbol "high_gain" ;
+        lv2:default 0 ;
+        lv2:minimum -36 ;
+        lv2:maximum 36 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 32 ;
+        lv2:name "High Solo" ;
+        lv2:symbol "high_solo" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 33 ;
+        lv2:name "High Bypass" ;
+        lv2:symbol "high_bypass" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 34 ;
+        lv2:name "Low Gain Reduction" ;
+        lv2:symbol "low_gr" ;
+        lv2:minimum -60 ;
+        lv2:maximum 30 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 35 ;
+        lv2:name "Mid Gain Reduction" ;
+        lv2:symbol "mid_gr" ;
+        lv2:minimum -60 ;
+        lv2:maximum 30 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 36 ;
+        lv2:name "High Gain Reduction" ;
+        lv2:symbol "high_gr" ;
+        lv2:minimum -60 ;
+        lv2:maximum 30 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 37 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 38 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 39 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 40 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+3-band upward/downward multiband dynamics processor with phase-coherent Linkwitz-Riley 24 dB/oct
+crossovers (all-pass compensated so all bands sum flat), per-band above/below thresholds and ratios,
+attack/release, gain, solo, bypass, global amount, time scale, RMS/Peak detection, and per-band
+gain reduction meters. Zero latency.
+""" ;
+
+    doap:name "HypnoMix Multiband" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:contributors> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

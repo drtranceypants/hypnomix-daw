@@ -106,6 +106,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `session_clear_solos`, and `session_set_monitor_section`, plus `soloIsolate`, `soloSafe`, and `listen` on
   `track_get_info` (`soloMode` and `monitorSection` on `session_get_info`). Test `hypnomix/tests/solo_modes_test.py`.
 
+- **Multiband dynamics device** (branch `neon/r16-hx-multiband`, LIVE_GAPS #10): new LV2 **HypnoMix Multiband**
+  `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`: 3-band Linkwitz-Riley 24 dB/oct crossovers with
+  all-pass compensation, per-band upward/downward dynamics, zero latency). Offline test
+  `hypnomix/tests/test_multiband_plugin.py` wired into `run_all.sh`. Wiring Tame into `hypnomix_master_chain.lua`
+  is a follow-up.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 
