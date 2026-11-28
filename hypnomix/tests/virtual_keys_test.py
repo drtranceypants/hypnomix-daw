@@ -114,7 +114,7 @@ def main():
         k2.call("midi_virtual_note", {"note": 65, "velocity": 70, "on": True, "channel": 2})
         time.sleep(0.4)
         k2.close()
-        time.sleep(0.6)
+        time.sleep(1.5)  # long enough that a note only the stop ended would be far longer than the checks allow
         eng.call("transport_stop")
         eng.call("transport_set_record_enable", {"enabled": False})
         eng.call("track_set_rec_enable", {"id": lead, "value": False})
@@ -127,7 +127,8 @@ def main():
         check("velocity", [n["velocity"] for n in first4] == [v for _, v in sent], [n["velocity"] for n in first4])
         check("lengths_sane", all(0.1 < n["lengthBeats"] < 1.5 for n in first4), [n["lengthBeats"] for n in first4])
         held = [n for n in got if n["note"] in (62, 65)]
-        check("held_notes_ended", len(held) == 2 and all(n["lengthBeats"] < 2.5 for n in held),
+        # 120 bpm: about 0.8 beats each (0.4 s); the stop alone would have made them 3.8 beats or more
+        check("held_notes_ended", len(held) == 2 and all(n["lengthBeats"] < 1.6 for n in held),
               [(n["note"], n["lengthBeats"]) for n in held])
         check("held_channel", any(n["note"] == 65 and n["channel"] == 2 for n in held))
         check("keys_empty", notes_of(eng, keys) == [])
@@ -135,6 +136,7 @@ def main():
         # "armed" follows the arm: a newly armed track is connected, one it connected and now disarmed is dropped
         check("armed_connected", vkbd_tracks(eng) == ["Lead"], vkbd_tracks(eng))
         eng.call("track_set_rec_enable", {"id": keys, "value": True})
+        time.sleep(0.5)  # the arm lands on a later process cycle
         k.call("midi_virtual_note", {"note": 60, "velocity": 90, "on": True})
         k.call("midi_virtual_note", {"note": 60, "on": False})
         check("armed_follows_arm", vkbd_tracks(eng) == ["Keys"], vkbd_tracks(eng))

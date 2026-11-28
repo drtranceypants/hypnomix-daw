@@ -9928,10 +9928,6 @@ hx_vkbd_connect_targets (ARDOUR::Session& session, const std::string& target)
 static void
 hx_vkbd_send_panic (ARDOUR::Session& session, void* owner = 0)
 {
-	auto vport = session.vkbd_output_port ();
-	if (!vport) {
-		return;
-	}
 	std::vector<uint16_t> release;
 	{
 		std::lock_guard<std::mutex> lk (g_hx_vkbd_mu);
@@ -9943,6 +9939,13 @@ hx_vkbd_send_panic (ARDOUR::Session& session, void* owner = 0)
 				++i;
 			}
 		}
+	}
+	if (owner && release.empty ()) {
+		return; /* every connection close lands here, the last ones while the server shuts down */
+	}
+	auto vport = session.vkbd_output_port ();
+	if (!vport) {
+		return;
 	}
 	for (uint16_t key : release) {
 		MIDI::byte buf[3] = { (MIDI::byte) (0x80 | ((key >> 8) & 0x0F)), (MIDI::byte) (key & 0x7F), 0 };
@@ -15354,10 +15357,9 @@ MCPHttpServer::callback (struct lws* wsi, enum lws_callback_reasons reason, void
 			rc = handle_http_writeable (wsi, ctx);
 			break;
 		case LWS_CALLBACK_CLOSED:
-#ifdef LWS_CALLBACK_CLOSED_HTTP
+		/* Hypnomix: these are enum values, not macros, so an #ifdef never saw them and HTTP closes went unseen */
 		case LWS_CALLBACK_CLOSED_HTTP:
-#endif
-#ifdef LWS_CALLBACK_WSI_DESTROY
+#if LWS_LIBRARY_VERSION_MAJOR >= 2
 		case LWS_CALLBACK_WSI_DESTROY:
 #endif
 			hx_vkbd_send_panic (_session, wsi); /* notes this connection left on */
