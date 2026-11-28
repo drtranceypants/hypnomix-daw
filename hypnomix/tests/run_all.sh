@@ -62,6 +62,8 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
+# Consolidate (Cmd+J) over MCP (r22-eng-consolidate): region_consolidate, region_unconsolidate
+run consolidate "$PY" hypnomix/tests/consolidate_test.py --engine hypnomix/engine/engine-dev --port 5143 --scratch "$SCR/consolidate"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

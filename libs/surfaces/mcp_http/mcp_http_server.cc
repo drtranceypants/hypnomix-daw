@@ -9857,6 +9857,154 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix Consolidate (r22-eng-consolidate): region_consolidate, region_unconsolidate ==== */
+
+static std::string
+hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for region_consolidate.");
+	}
+	const pt::ptree& args = *args_opt;
+	std::string track_id = args.get<std::string> ("track_id", args.get<std::string> ("trackId", ""));
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "track_id is required for region_consolidate.");
+	}
+	std::string mode = args.get<std::string> ("mode", "render");
+	if (mode != "render" && mode != "combine") {
+		return jsonrpc_error (id, -32602, "mode must be 'render' or 'combine'.");
+	}
+	std::string name = args.get<std::string> ("name", "");
+
+	auto start_opt = args.get_optional<int64_t> ("start");
+	auto end_opt = args.get_optional<int64_t> ("end");
+	if (!start_opt || !end_opt) {
+		return jsonrpc_error (id, -32602, "start and end (in samples) are required for region_consolidate.");
+	}
+	samplepos_t start_sample = (samplepos_t) *start_opt;
+	samplepos_t end_sample = (samplepos_t) *end_opt;
+	if (start_sample < 0 || end_sample <= start_sample) {
+		return jsonrpc_error (id, -32602, "end must be greater than start and start must be non-negative.");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, track_id, mode, name, start_sample, end_sample] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = sess->route_by_id (PBD::ID (track_id));
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Track not found: " + track_id);
+		}
+		if (sess->actively_recording () && track->rec_enable_control () && track->rec_enable_control ()->get_value () > 0.5) {
+			return jsonrpc_error (id, -32602, "Cannot consolidate while the track is recording.");
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "Track has no active playlist.");
+		}
+
+		std::shared_ptr<ARDOUR::RegionList> in_range = pl->regions_touched (Temporal::timepos_t (start_sample), Temporal::timepos_t (end_sample));
+		if (!in_range || in_range->empty ()) {
+			return jsonrpc_error (id, -32602, "No regions found in the requested range.");
+		}
+		for (auto const& r : *in_range) {
+			if (r && r->locked ()) {
+				return jsonrpc_error (id, -32602, "Cannot consolidate a range containing a locked region.");
+			}
+		}
+
+		const bool is_midi = (track->data_type () == ARDOUR::DataType::MIDI);
+		const bool use_combine = (mode == "combine" && !is_midi);
+
+		sess->begin_reversible_command ("consolidate");
+		pl->clear_changes ();
+
+		std::shared_ptr<ARDOUR::Region> result_region;
+		if (use_combine) {
+			result_region = pl->combine (*in_range, track);
+			if (!result_region) {
+				sess->abort_reversible_command ();
+				return jsonrpc_error (id, -32603, "Failed to combine regions in range.");
+			}
+		} else {
+			ARDOUR::InterThreadInfo itt;
+			itt.cancel = false;
+			itt.done = false;
+			itt.progress = 0.0f;
+			std::string bounce_name = name.empty () ? (track->name () + " Consolidated") : name;
+			result_region = track->bounce_range (start_sample, end_sample, itt, std::shared_ptr<ARDOUR::Processor> (), false, bounce_name, false);
+			if (!result_region) {
+				sess->abort_reversible_command ();
+				return jsonrpc_error (id, -32603, "Failed to render consolidated region.");
+			}
+			pl->freeze ();
+			for (auto const& r : *in_range) {
+				pl->remove_region (r);
+			}
+			pl->add_region (result_region, Temporal::timepos_t (start_sample));
+			pl->thaw ();
+		}
+
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		sess->commit_reversible_command ();
+
+		std::ostringstream os;
+		os << "{\"ok\":true,\"regionId\":\"" << result_region->id ().to_s () << "\""
+		   << ",\"name\":\"" << json_escape (result_region->name ()) << "\""
+		   << ",\"mode\":\"" << (use_combine ? "combine" : "render") << "\""
+		   << ",\"start\":" << result_region->position_sample ()
+		   << ",\"length\":" << result_region->length_samples ()
+		   << ",\"replacedCount\":" << in_range->size ()
+		   << ",\"undoable\":true}";
+		return hx_result (id, "Consolidated " + std::to_string (in_range->size ()) + " region(s) into one.", os.str ());
+	});
+}
+
+static std::string
+hx_region_unconsolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	if (!args_opt) {
+		return jsonrpc_error (id, -32602, "Missing arguments for region_unconsolidate.");
+	}
+	std::string region_id = args_opt->get<std::string> ("region_id", args_opt->get<std::string> ("regionId", ""));
+	if (region_id.empty ()) {
+		return jsonrpc_error (id, -32602, "region_id is required for region_unconsolidate.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, region_id] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> region = ARDOUR::RegionFactory::region_by_id (PBD::ID (region_id));
+		if (!region) {
+			return jsonrpc_error (id, -32602, "Region not found: " + region_id);
+		}
+		std::shared_ptr<ARDOUR::Playlist> pl = region->playlist ();
+		if (!pl) {
+			return jsonrpc_error (id, -32602, "Region is not on a playlist.");
+		}
+		sess->begin_reversible_command ("unconsolidate");
+		pl->clear_changes ();
+		pl->uncombine (region);
+		sess->add_command (new PBD::StatefulDiffCommand (pl));
+		sess->commit_reversible_command ();
+		return hx_result (id, "Unconsolidated compound region.", "{\"ok\":true,\"regionId\":\"" + region_id + "\",\"undoable\":true}");
+	});
+}
+
+static bool
+dispatch_hx_consolidate_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "region/consolidate") {
+		response = hx_guarded (id, [&] () { return hx_region_consolidate (session, loop, root, id); });
+	} else if (tool_name == "region/unconsolidate") {
+		response = hx_guarded (id, [&] () { return hx_region_unconsolidate (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix Consolidate ---- */
+
 
 } // namespace
 
@@ -15090,6 +15238,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_consolidate_tool_response; /* Hypnomix: consolidate */
+		if (dispatch_hx_consolidate_tool_call (_session, _event_loop, tool_name, root, id, hx_consolidate_tool_response)) {
+			return hx_consolidate_tool_response;
 		}
 
 		std::string midi_region_tool_response;

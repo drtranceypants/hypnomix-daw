@@ -159,3 +159,5 @@ format the user's free plug-ins come in.
   (`std::map<size_t,size_t>` plus an optional progress functor, guarded `if (_cb && ...)`).
 - A `set_mapping` render does not remap the gain envelope or fades and covers only the region's extent: remap both
   through the warp map and render from a whole-file region of the master source.
+- Consolidate (`r22-eng-consolidate`): `region_consolidate` (`render` / `combine`) and `region_unconsolidate` over MCP,
+  one undo step.
