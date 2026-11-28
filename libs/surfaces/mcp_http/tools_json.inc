@@ -7567,6 +7567,210 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "track_add_midi",
+      "title": "Add MIDI Track",
+      "description": "Create a MIDI track, optionally with an installed instrument plug-in as its first processor.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Track name."
+          },
+          "instrument": {
+            "type": "string",
+            "description": "URI, pluginId (type:uniqueId), or name of an installed instrument plug-in."
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional 0-based track order position; omit to append at the end."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "name",
+          "type",
+          "instrument",
+          "plugins",
+          "undoable"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "plugins": {
+            "type": "array"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "instrument_set",
+      "title": "Set Track Instrument",
+      "description": "Add, replace, or remove the instrument plug-in on an existing MIDI track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track ID."
+          },
+          "instrument": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "URI, pluginId (type:uniqueId), or name of an installed instrument plug-in; empty, null, or 'none' removes the current instrument."
+          }
+        },
+        "required": [
+          "track_id",
+          "instrument"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "trackName",
+          "previousInstrument",
+          "instrument",
+          "plugins",
+          "undoable"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "previousInstrument": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "instrument": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "plugins": {
+            "type": "array"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "sf2_load",
+      "title": "Load Soundfont (SF2/SF3)",
+      "description": "Load an .sf2 or .sf3 soundfont file into an SF2 player plug-in via its LV2 file property and report its banks and presets.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track ID containing the soundfont player plug-in."
+          },
+          "processor_id": {
+            "type": "string",
+            "description": "Processor ID of the soundfont player plug-in (optional: defaults to the track's instrument)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Path to an existing .sf2 or .sf3 soundfont file."
+          }
+        },
+        "required": [
+          "track_id",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "processorId",
+          "pluginName",
+          "path",
+          "presetCount",
+          "banks",
+          "undoable"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "midnamUpdated": {
+            "type": "boolean"
+          },
+          "presetCount": {
+            "type": "integer"
+          },
+          "banks": {
+            "type": "array"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

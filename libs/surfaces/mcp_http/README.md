@@ -91,6 +91,7 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `track/set_rec_enable`
 - `track/set_rec_safe`
 - `track/set_color`, `track/reorder`, `track/remove` (Hypnomix)
+- `track/add_midi`, `instrument/set`, `sf2/load` (Hypnomix: instrument tracks and SF2 soundfonts)
 - `meters/get` (Hypnomix)
 - `meters/stream_info` (Hypnomix: the meter stream's WebSocket)
 - `track/bounce` (Hypnomix)

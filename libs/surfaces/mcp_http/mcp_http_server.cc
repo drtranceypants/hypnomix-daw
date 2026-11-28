@@ -88,6 +88,7 @@
 #include "ardour/internal_send.h"
 #include "ardour/location.h"
 #include "ardour/midi_model.h"
+#include "ardour/midi_patch_manager.h" /* Hypnomix: instrument tracks and SF2 */
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
@@ -9857,6 +9858,568 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix instrument tracks and SF2 loading: track_add_midi, instrument_set, sf2_load.
+ * One block with its own dispatcher (dispatch_hx_inst_tool_call). All engine state changes run on
+ * the UI event loop via hx_run_on_ui; interactive instrument setup prompts are suppressed. ==== */
+
+static std::string
+hx_inst_lower (const std::string& s)
+{
+	std::string out = s;
+	for (size_t i = 0; i < out.size (); ++i) {
+		out[i] = (char)std::tolower ((unsigned char)out[i]);
+	}
+	return out;
+}
+
+static bool
+hx_inst_resolve_plugin (ARDOUR::PluginManager& manager, const std::string& spec, ARDOUR::PluginInfoPtr& resolved, std::string& err)
+{
+	resolved.reset ();
+	err.clear ();
+	if (spec.empty ()) {
+		err = "Empty instrument specification";
+		return false;
+	}
+
+	std::optional<ARDOUR::PluginType> req_type;
+	std::string                       req_key = spec;
+	const std::string::size_type      sep     = spec.find (':');
+	if (sep != std::string::npos && sep > 0 && sep + 1 < spec.size ()) {
+		ARDOUR::PluginType parsed_type;
+		if (parse_plugin_type_token (spec.substr (0, sep), parsed_type)) {
+			req_type = parsed_type;
+			req_key  = spec.substr (sep + 1);
+		}
+	}
+
+	std::vector<ARDOUR::PluginInfoPtr> all;
+	append_all_plugin_infos (all, manager.lv2_plugin_info ());
+	append_all_plugin_infos (all, manager.vst3_plugin_info ());
+	append_all_plugin_infos (all, manager.au_plugin_info ());
+	append_all_plugin_infos (all, manager.ladspa_plugin_info ());
+	append_all_plugin_infos (all, manager.mac_vst_plugin_info ());
+	append_all_plugin_infos (all, manager.lxvst_plugin_info ());
+	append_all_plugin_infos (all, manager.windows_vst_plugin_info ());
+	append_all_plugin_infos (all, manager.lua_plugin_info ());
+
+	const std::string key_low = hx_inst_lower (req_key);
+
+	/* 1. Exact unique_id match */
+	std::vector<ARDOUR::PluginInfoPtr> exact_id;
+	for (const auto& info : all) {
+		if (!info) {
+			continue;
+		}
+		if (req_type && info->type != *req_type) {
+			continue;
+		}
+		if (info->unique_id == req_key) {
+			exact_id.push_back (info);
+		}
+	}
+	if (exact_id.size () == 1) {
+		resolved = exact_id[0];
+		return true;
+	}
+	if (exact_id.size () > 1) {
+		for (const auto& info : exact_id) {
+			if (info->is_instrument ()) {
+				resolved = info;
+				return true;
+			}
+		}
+		resolved = exact_id[0];
+		return true;
+	}
+
+	/* 2. Exact name match (case-insensitive) */
+	std::vector<ARDOUR::PluginInfoPtr> exact_name;
+	for (const auto& info : all) {
+		if (!info) {
+			continue;
+		}
+		if (req_type && info->type != *req_type) {
+			continue;
+		}
+		if (hx_inst_lower (info->name) == key_low) {
+			exact_name.push_back (info);
+		}
+	}
+	if (exact_name.size () == 1) {
+		resolved = exact_name[0];
+		return true;
+	}
+	if (exact_name.size () > 1) {
+		for (const auto& info : exact_name) {
+			if (info->is_instrument ()) {
+				resolved = info;
+				return true;
+			}
+		}
+		resolved = exact_name[0];
+		return true;
+	}
+
+	/* 3. Substring match among instrument plugins (name or unique_id) */
+	std::vector<ARDOUR::PluginInfoPtr> partial;
+	for (const auto& info : all) {
+		if (!info || !info->is_instrument ()) {
+			continue;
+		}
+		if (req_type && info->type != *req_type) {
+			continue;
+		}
+		if (hx_inst_lower (info->name).find (key_low) != std::string::npos ||
+		    hx_inst_lower (info->unique_id).find (key_low) != std::string::npos) {
+			partial.push_back (info);
+		}
+	}
+	if (partial.size () == 1) {
+		resolved = partial[0];
+		return true;
+	}
+	if (partial.size () > 1) {
+		err = "Ambiguous instrument '" + spec + "'; provide its exact name or URI";
+		return false;
+	}
+
+	err = "Instrument plugin not found: " + spec;
+	return false;
+}
+
+static std::string
+hx_inst_processor_json (std::shared_ptr<ARDOUR::Route> const& route, std::shared_ptr<ARDOUR::Processor> const& proc)
+{
+	if (!proc) {
+		return "null";
+	}
+	std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+	if (!pi || !pi->plugin ()) {
+		return "null";
+	}
+	ARDOUR::PluginInfoPtr info = pi->plugin ()->get_info ();
+	int                   idx  = -1;
+	for (uint32_t i = 0;; ++i) {
+		std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+		if (!p) {
+			break;
+		}
+		if (p == proc) {
+			idx = (int)i;
+			break;
+		}
+	}
+	std::ostringstream ss;
+	ss << "{\"processorId\":\"" << json_escape (proc->id ().to_s ()) << "\""
+	   << ",\"pluginIndex\":" << idx
+	   << ",\"name\":\"" << json_escape (info ? info->name : proc->name ()) << "\"";
+	if (info) {
+		ss << ",\"pluginId\":\"" << json_escape (plugin_catalog_id (info)) << "\""
+		   << ",\"type\":\"" << json_escape (plugin_type_token (info->type)) << "\""
+		   << ",\"uniqueId\":\"" << json_escape (info->unique_id) << "\"";
+	}
+	ss << ",\"enabled\":" << (proc->enabled () ? "true" : "false")
+	   << ",\"active\":" << (proc->active () ? "true" : "false")
+	   << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_track_add_midi (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"name", "instrument", "position"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+
+	const std::string name_in = root.get<std::string> ("params.arguments.name", "");
+	const std::string inst_in = root.get<std::string> ("params.arguments.instrument", "");
+
+	ARDOUR::PresentationInfo::order_t insert_order = ARDOUR::PresentationInfo::max_order;
+	if (const auto pos_node = root.get_child_optional ("params.arguments.position")) {
+		const std::string pos_raw = pos_node->get_value<std::string> ("");
+		if (!pos_raw.empty () && pos_raw != "null") {
+			try {
+				int64_t p = std::stoll (pos_raw);
+				if (p < 0) {
+					return jsonrpc_error (id, -32602, "position must be >= 0");
+				}
+				insert_order = (ARDOUR::PresentationInfo::order_t)p;
+			} catch (...) {
+				return jsonrpc_error (id, -32602, "Invalid position (expected non-negative integer)");
+			}
+		}
+	}
+
+	ARDOUR::PluginInfoPtr inst_info;
+	if (!inst_in.empty ()) {
+		std::string resolve_err;
+		if (!hx_inst_resolve_plugin (ARDOUR::PluginManager::instance (), inst_in, inst_info, resolve_err)) {
+			return jsonrpc_error (id, -32602, resolve_err);
+		}
+		if (!inst_info->is_instrument ()) {
+			return jsonrpc_error (id, -32602, "Plugin is not an instrument: " + inst_info->name);
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, id, name_in, inst_info, insert_order] () -> std::string {
+		ScopedInstrumentPromptDisable suppress_prompts;
+		const ARDOUR::ChanCount       midi_io (ARDOUR::DataType::MIDI, 1);
+		std::list<std::shared_ptr<ARDOUR::MidiTrack>> tracks = sess->new_midi_track (
+		    midi_io,
+		    midi_io,
+		    false,
+		    inst_info,
+		    static_cast<ARDOUR::Plugin::PresetRecord*> (0),
+		    std::shared_ptr<ARDOUR::RouteGroup> (),
+		    1,
+		    name_in,
+		    insert_order,
+		    ARDOUR::Normal,
+		    true,
+		    false);
+
+		if (tracks.empty () || !tracks.front ()) {
+			return jsonrpc_error (id, -32000, "Failed to create MIDI track");
+		}
+
+		std::shared_ptr<ARDOUR::MidiTrack> mt   = tracks.front ();
+		std::shared_ptr<ARDOUR::Processor> inst = mt->the_instrument ();
+
+		std::ostringstream structured;
+		structured << "{\"trackId\":\"" << json_escape (mt->id ().to_s ()) << "\""
+		           << ",\"name\":\"" << json_escape (mt->name ()) << "\""
+		           << ",\"type\":\"midi\""
+		           << ",\"instrument\":" << hx_inst_processor_json (mt, inst)
+		           << ",\"plugins\":" << plugin_list_json (mt)
+		           << ",\"undoable\":false"
+		           << "}";
+
+		std::string msg = "MIDI track '" + mt->name () + "' created";
+		if (inst) {
+			msg += " with " + inst->name ();
+		}
+		return hx_result (id, msg, structured.str ());
+	});
+}
+
+static std::string
+hx_instrument_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"track_id", "trackId", "instrument"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+
+	const std::string track_id = root.get<std::string> ("params.arguments.track_id",
+	                                                    root.get<std::string> ("params.arguments.trackId", ""));
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing required argument: track_id");
+	}
+
+	const auto inst_node = root.get_child_optional ("params.arguments.instrument");
+	if (!inst_node) {
+		return jsonrpc_error (id, -32602, "Missing required argument: instrument");
+	}
+	const std::string inst_in = inst_node->get_value<std::string> ("");
+	const bool        remove_only = (inst_in.empty () || inst_in == "null" || inst_in == "none");
+
+	ARDOUR::PluginInfoPtr inst_info;
+	if (!remove_only) {
+		std::string resolve_err;
+		if (!hx_inst_resolve_plugin (ARDOUR::PluginManager::instance (), inst_in, inst_info, resolve_err)) {
+			return jsonrpc_error (id, -32602, resolve_err);
+		}
+		if (!inst_info->is_instrument ()) {
+			return jsonrpc_error (id, -32602, "Plugin is not an instrument: " + inst_info->name);
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, id, track_id, inst_info, remove_only] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found");
+		}
+		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route);
+		if (!mt) {
+			return jsonrpc_error (id, -32602, "Track is not a MIDI track");
+		}
+
+		ScopedInstrumentPromptDisable      suppress_prompts;
+		std::shared_ptr<ARDOUR::Processor> old_inst  = mt->the_instrument ();
+		std::string                        prev_json = hx_inst_processor_json (mt, old_inst);
+
+		if (remove_only) {
+			if (old_inst) {
+				ARDOUR::Route::ProcessorStreams err;
+				if (mt->remove_processor (old_inst, &err) != 0) {
+					return jsonrpc_error (id, -32000, "Failed to remove existing instrument");
+				}
+			}
+		} else {
+			ARDOUR::PluginPtr plugin = inst_info->load (*sess);
+			if (!plugin) {
+				return jsonrpc_error (id, -32000, "Failed to load instrument plugin: " + inst_info->name);
+			}
+			std::shared_ptr<ARDOUR::Processor> new_proc (new ARDOUR::PluginInsert (*sess, *mt, plugin));
+			ARDOUR::Route::ProcessorStreams    err;
+			int                                rc = 0;
+			if (old_inst) {
+				rc = mt->replace_processor (old_inst, new_proc, &err);
+			} else {
+				rc = mt->add_processor (new_proc, mt->before_processor_for_index (0), &err, true);
+			}
+			if (rc != 0) {
+				return jsonrpc_error (id, -32000, "Failed to set instrument on MIDI track");
+			}
+		}
+
+		std::shared_ptr<ARDOUR::Processor> cur_inst = mt->the_instrument ();
+
+		std::ostringstream structured;
+		structured << "{\"trackId\":\"" << json_escape (mt->id ().to_s ()) << "\""
+		           << ",\"trackName\":\"" << json_escape (mt->name ()) << "\""
+		           << ",\"previousInstrument\":" << prev_json
+		           << ",\"instrument\":" << hx_inst_processor_json (mt, cur_inst)
+		           << ",\"plugins\":" << plugin_list_json (mt)
+		           << ",\"undoable\":false"
+		           << "}";
+
+		std::string msg = cur_inst
+		    ? ("Instrument set to '" + cur_inst->name () + "' on '" + mt->name () + "'")
+		    : ("Instrument removed from '" + mt->name () + "'");
+		return hx_result (id, msg, structured.str ());
+	});
+}
+
+static std::string
+hx_sf2_load (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"track_id", "trackId", "processor_id", "processorId", "path"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+
+	const std::string track_id = root.get<std::string> ("params.arguments.track_id",
+	                                                    root.get<std::string> ("params.arguments.trackId", ""));
+	const std::string proc_id  = root.get<std::string> ("params.arguments.processor_id",
+	                                                    root.get<std::string> ("params.arguments.processorId", ""));
+	const std::string path_in  = root.get<std::string> ("params.arguments.path", "");
+
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing required argument: track_id");
+	}
+	if (path_in.empty ()) {
+		return jsonrpc_error (id, -32602, "Soundfont path is required and must point to an .sf2 or .sf3 file.");
+	}
+
+	const std::string path_low = hx_inst_lower (path_in);
+	const bool        ok_ext   = (path_low.size () >= 4 && (path_low.substr (path_low.size () - 4) == ".sf2" ||
+                                                          path_low.substr (path_low.size () - 4) == ".sf3"));
+	if (!ok_ext) {
+		return jsonrpc_error (id, -32602, "Soundfont file must have an .sf2 or .sf3 extension.");
+	}
+	if (!Glib::file_test (path_in, Glib::FILE_TEST_IS_REGULAR)) {
+		return jsonrpc_error (id, -32602, "Soundfont file does not exist: " + path_in + ".");
+	}
+
+	ARDOUR::Session*                      sess = &session;
+	std::shared_ptr<ARDOUR::PluginInsert> target_pi;
+	ARDOUR::PluginPtr                     target_plugin;
+	uint32_t                              prop_key = 0;
+	bool                                  found_prop = false;
+	std::string                           setup_err;
+
+	/* Step 1: resolve route, processor, and writable PATH property, and send patch:Set on the UI thread. */
+	std::string set_resp = hx_run_on_ui (loop, id, 10000, [&] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			setup_err = "Track not found";
+			return "";
+		}
+
+		std::shared_ptr<ARDOUR::Processor> proc;
+		if (!proc_id.empty ()) {
+			for (uint32_t i = 0;; ++i) {
+				std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+				if (!p) {
+					break;
+				}
+				if (p->id ().to_s () == proc_id) {
+					proc = p;
+					break;
+				}
+			}
+			if (!proc) {
+				/* Fallback: allow numeric plugin index as processor_id */
+				bool all_digits = true;
+				for (char c : proc_id) {
+					if (!std::isdigit ((unsigned char)c)) {
+						all_digits = false;
+						break;
+					}
+				}
+				if (all_digits) {
+					try {
+						proc = route->nth_plugin ((uint32_t)std::stoul (proc_id));
+					} catch (...) {
+					}
+				}
+			}
+		} else {
+			proc = route->the_instrument ();
+		}
+
+		if (!proc) {
+			setup_err = "Processor not found on track";
+			return "";
+		}
+
+		target_pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!target_pi || !target_pi->plugin ()) {
+			setup_err = "Processor is not a plugin";
+			return "";
+		}
+		target_plugin = target_pi->plugin ();
+
+		const ARDOUR::Plugin::PropertyDescriptors& props = target_plugin->get_supported_properties (false);
+		for (const auto& kv : props) {
+			if (kv.second.datatype == ARDOUR::Variant::PATH) {
+				prop_key   = kv.first;
+				found_prop = true;
+				const std::string lbl = hx_inst_lower (kv.second.label);
+				if (lbl.find ("sf2") != std::string::npos || lbl.find ("soundfont") != std::string::npos) {
+					break;
+				}
+			}
+		}
+
+		if (!found_prop) {
+			setup_err = "Plugin does not expose a writable soundfont file property.";
+			return "";
+		}
+
+		target_plugin->set_property (prop_key, ARDOUR::Variant (ARDOUR::Variant::PATH, path_in));
+		return "OK";
+	});
+
+	if (set_resp != "OK") {
+		if (!setup_err.empty ()) {
+			return jsonrpc_error (id, -32602, setup_err);
+		}
+		return set_resp;
+	}
+
+	/* Step 2: wait briefly for the audio thread + LV2 worker to load the SF2 and update midnam/property. */
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (2500);
+	bool       midnam_updated = false;
+	while (std::chrono::steady_clock::now () < deadline) {
+		std::this_thread::sleep_for (std::chrono::milliseconds (25));
+		if (target_plugin->has_midnam () && target_plugin->read_midnam ()) {
+			midnam_updated = true;
+			break;
+		}
+		ARDOUR::Variant cur = target_plugin->get_property_value (prop_key);
+		if (cur.type () == ARDOUR::Variant::PATH && cur.get_path () == path_in) {
+			/* Give midnam a short moment to arrive if the plugin supports it. */
+			if (!target_plugin->has_midnam ()) {
+				break;
+			}
+		}
+	}
+
+	/* Step 3: collect banks/presets from MidiPatchManager if exposed. */
+	std::ostringstream banks_json;
+	banks_json << "[";
+	int  preset_count = 0;
+	bool first_bank   = true;
+
+	if (target_plugin->has_midnam ()) {
+		target_plugin->read_midnam ();
+		const std::string model = target_plugin->midnam_model ();
+		if (!model.empty ()) {
+			MIDI::Name::MidiPatchManager& mpm = MIDI::Name::MidiPatchManager::instance ();
+			auto                          md  = mpm.master_device_by_model (model);
+			if (md) {
+				auto modes = md->custom_device_mode_names ();
+				if (!modes.empty ()) {
+					auto cns = mpm.find_channel_name_set (model, modes.front (), 0);
+					if (cns) {
+						for (const auto& bank : cns->patch_banks ()) {
+							if (!bank) {
+								continue;
+							}
+							if (!first_bank) {
+								banks_json << ",";
+							}
+							first_bank = false;
+							banks_json << "{\"bank\":" << bank->number ()
+							           << ",\"name\":\"" << json_escape (bank->name ()) << "\""
+							           << ",\"presets\":[";
+							bool first_p = true;
+							for (const auto& patch : bank->patch_name_list ()) {
+								if (!patch) {
+									continue;
+								}
+								if (!first_p) {
+									banks_json << ",";
+								}
+								first_p = false;
+								banks_json << "{\"program\":" << (int)patch->program_number ()
+								           << ",\"bank\":" << (int)patch->bank_number ()
+								           << ",\"name\":\"" << json_escape (patch->name ()) << "\"}";
+								++preset_count;
+							}
+							banks_json << "]}";
+						}
+					}
+				}
+			}
+		}
+	}
+	banks_json << "]";
+
+	ARDOUR::Variant cur_val     = target_plugin->get_property_value (prop_key);
+	std::string     loaded_path = (cur_val.type () == ARDOUR::Variant::PATH && !cur_val.get_path ().empty ())
+	    ? cur_val.get_path ()
+	    : path_in;
+
+	std::ostringstream structured;
+	structured << "{\"trackId\":\"" << json_escape (track_id) << "\""
+	           << ",\"processorId\":\"" << json_escape (target_pi->id ().to_s ()) << "\""
+	           << ",\"pluginName\":\"" << json_escape (target_plugin->name ()) << "\""
+	           << ",\"path\":\"" << json_escape (loaded_path) << "\""
+	           << ",\"midnamUpdated\":" << (midnam_updated ? "true" : "false")
+	           << ",\"presetCount\":" << preset_count
+	           << ",\"banks\":" << banks_json.str ()
+	           << ",\"undoable\":false"
+	           << "}";
+
+	return hx_result (id,
+	                  string_compose ("Loaded soundfont '%1' into '%2' (%3 preset(s))", Glib::path_get_basename (loaded_path), target_plugin->name (), preset_count),
+	                  structured.str ());
+}
+
+static bool
+dispatch_hx_inst_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "track/add_midi" || tool_name == "track_add_midi") {
+		response = hx_guarded (id, [&] () { return hx_track_add_midi (session, loop, root, id); });
+	} else if (tool_name == "instrument/set" || tool_name == "instrument_set") {
+		response = hx_guarded (id, [&] () { return hx_instrument_set (session, loop, root, id); });
+	} else if (tool_name == "sf2/load" || tool_name == "sf2_load") {
+		response = hx_guarded (id, [&] () { return hx_sf2_load (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix instrument tracks and SF2 loading ---- */
+
 
 } // namespace
 
@@ -15090,6 +15653,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_inst_tool_response; /* Hypnomix: instrument tracks and SF2 loading */
+		if (dispatch_hx_inst_tool_call (_session, _event_loop, tool_name, root, id, hx_inst_tool_response)) {
+			return hx_inst_tool_response;
 		}
 
 		std::string midi_region_tool_response;

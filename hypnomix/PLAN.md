@@ -58,6 +58,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **Instrument tracks and SF2 loading over MCP** (branch `neon/r16-eng-instrument-track`, LIVE_GAPS #20): `track_add_midi`
+  (creates a MIDI track with an optional instrument plug-in as its first processor), `instrument_set` (adds, swaps, or
+  removes the instrument on a MIDI track), and `sf2_load` (loads an `.sf2`/`.sf3` file into an SF2 player such as ACE
+  Fluid Synth via LV2 `patch:Set` and reports its banks/presets). Test: `hypnomix/tests/instrument_track_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
