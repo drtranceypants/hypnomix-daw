@@ -630,4 +630,6 @@ In Copilot CLI:
 - `vca_set_mute` (`vca/set_mute`): set a VCA fader's mute state (`vca_id`, `on`).
 - `vca_set_solo` (`vca/set_solo`): set a VCA fader's solo state (`vca_id`, `on`).
 
-VCA gain controls are not listed in `automation_list` (a VCA is a `Stripable` rather than a `Route`, and its gain control has no automation list by default); `vca_list` reports `assignedTrackIds` so callers can inspect which tracks each VCA controls.
+`vca_assign` and `vca_unassign` are not undo steps either. Unassigning a track (or removing its VCA) keeps the VCA's gain on the track's own fader, so a track under a VCA at -6 dB stays at -6 dB afterwards, as in the mixer.
+
+VCA gain controls are not listed in `automation_list`: that tool addresses controls by track id, and a VCA is not a track. `vca_list` reports `assignedTrackIds` so callers can see which tracks each VCA controls.

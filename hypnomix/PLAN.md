@@ -243,7 +243,7 @@ the same updater and the same virus-scanned release process. The full download c
   `vca_unassign`, `vca_set_gain_db`, `vca_set_mute`, `vca_set_solo` (`libs/surfaces/mcp_http/mcp_http_server.cc`,
   `tools_json.inc`, `README.md`; `hypnomix/tests/vca_test.py`). Uses `VCAManager` and `Slavable::assign` /
   `unassign`; `vca_create` and `vca_remove` are not undo steps in the engine (`undoable: false`); VCA gain is
-  left out of `automation_list` (VCAs are not `Route`s and have no default `AutomationList`); `vca_list` reports
+  left out of `automation_list` (it addresses controls by track id and a VCA is not a track); `vca_list` reports
   `assignedTrackIds`.
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's

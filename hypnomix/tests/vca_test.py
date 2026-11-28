@@ -242,6 +242,27 @@ def main():
         s_off = m.call("vca_set_solo", {"vca_id": vca_id, "on": False})
         check("vca_set_solo(false)", s_off.get("solo") is False, s_off)
 
+        # The set_mute/set_solo replies echo the request; read the real state back (VCA and tracks)
+        def settled(key, want):
+            seen = None
+            for _ in range(40):
+                v = m.call("vca_list")["vcas"][0][key]
+                t = {n: m.call("track_get_info", {"id": tid}).get(key)
+                     for n, tid in (("Lead", lead), ("Keys", keys), ("Bass", bass))}
+                seen = (v, t)
+                if v is want and t["Lead"] is want and t["Keys"] is want and t["Bass"] is False:
+                    return True, seen
+                time.sleep(0.05)
+            return False, seen
+
+        for key, tool in (("mute", "vca_set_mute"), ("solo", "vca_set_solo")):
+            m.call(tool, {"vca_id": vca_id, "on": True})
+            good, seen = settled(key, True)
+            check(f"{key} on reaches the VCA, Lead and Keys but not Bass", good, seen)
+            m.call(tool, {"vca_id": vca_id, "on": False})
+            good, seen = settled(key, False)
+            check(f"{key} off clears the VCA, Lead and Keys", good, seen)
+
         # Save, stop, reopen: assignments and gain persist
         m.call("session_save")
         stop(eng)
