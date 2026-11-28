@@ -7030,6 +7030,8 @@ hx_region_fx_set_parameter (ARDOUR::Session& session, const pt::ptree& root, con
 
 
 
+static bool hx2_unknown_args (const pt::ptree& root, std::initializer_list<const char*> allowed, std::string& bad);
+
 /* ------------------------------------------------------------------------
  * Hypnomix: stems_export (dry, pre_fader, post_fader, via_master batch job)
  * ------------------------------------------------------------------------ */
@@ -8893,6 +8895,11 @@ hx_ab_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const
 		return a->id () < b->id ();
 	});
 
+	for (size_t i = 0; i < pls.size (); ++i) {
+		ss << (i ? "," : "") << "{\"id\":\"" << json_escape (pls[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (pls[i]->name ())
+		   << "\",\"regions\":" << pls[i]->n_regions () << ",\"active\":" << (pls[i] == act ? "true" : "false") << "}";
+	}
+
 /* ------------------------------------------------------------------------
  * Hypnomix (r12-cue-capture): recording into Session cue slots, cue
  * recording to timeline markers, and capturing a cue slot's clip to the
@@ -9212,10 +9219,7 @@ dispatch_hx_cue_capture_tool_call (ARDOUR::Session& session, PBD::EventLoop* loo
 }
 
 /* ---- end of Hypnomix cue recording & capture ---- */
-	for (size_t i = 0; i < pls.size (); ++i) {
-		ss << (i ? "," : "") << "{\"id\":\"" << json_escape (pls[i]->id ().to_s ()) << "\",\"name\":\"" << json_escape (pls[i]->name ())
-		   << "\",\"regions\":" << pls[i]->n_regions () << ",\"active\":" << (pls[i] == act ? "true" : "false") << "}";
-	}
+
 	ss << "]}";
 	return ss.str ();
 }
