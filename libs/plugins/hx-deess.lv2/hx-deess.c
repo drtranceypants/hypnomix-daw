@@ -20,9 +20,11 @@
  *    |L| and |R| drives a peak follower (1 ms attack, 20-200 ms release).
  * 2. Gain computer: above Threshold (-60..0 dB), gain reduction grows at 4:1 (0.75 dB per dB over) and is capped
  *    at Range (0..24 dB). When no reduction is active, g == 1.0 exactly.
- * 3. Split-band: a causal 2nd-order Butterworth TPT SVF high-pass at 0.75x Frequency extracts the sibilant band;
- *    out = x + (g - 1) * band. With g == 1 the output is bit-for-bit identical to the input, and reduction only
- *    lowers the high band with no crossover phase bump. Wide applies g to the full signal; Listen outputs the
+ * 3. Split-band: two cascaded 2nd-order Cytomic TPT SVF high-shelves per channel, each at half the dB (sqrt(g)),
+ *    with gs = tan(pi * fc / fs) * sqrt(A) at 0.65x Frequency. The shelves keep the 1-2 kHz body intact even at
+ *    extreme Range and reach full depth by 6-9 kHz. A shelf replaces out = x + (g - 1) * HP, because a 2nd-order
+ *    HP in that formula boosts up to about +1.8 dB near its corner, while the shelf never boosts. With g == 1 the
+ *    output is bit-for-bit identical to the input. Wide applies g to the full signal; Listen outputs the
  *    detector band alone.
  * 4. Smoothing: Frequency (log domain) and Threshold smooth with a 20 ms one-pole; Enable, Wide and Listen
  *    crossfade over 10 ms and land exactly on 0 or 1. Latency is 0 samples.
