@@ -62,6 +62,8 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # The tempo map over MCP (LIVE_GAPS #15): tempo_get_map, tempo_set_points (ramps), tempo_set_meter, undo, reopen
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
+# MIDI clock send and sync source selection over MCP on Dummy Loopback MIDI
+run midi_clock "$PY" hypnomix/tests/midi_clock_test.py --engine hypnomix/engine/engine-dev --port 5172 --scratch "$SCR/midi-clock"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

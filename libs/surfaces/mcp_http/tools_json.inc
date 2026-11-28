@@ -7567,6 +7567,122 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "transport_set_sync_source",
+      "title": "Set Transport Sync Source",
+      "description": "Select the transport sync source (internal, midi_clock, mtc, ltc, link) and enable or disable external sync. Optionally connects a MIDI input port for MIDI clock follow.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "midi_clock",
+              "mtc",
+              "ltc",
+              "link"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "syncSource",
+          "externalSync",
+          "transport"
+        ],
+        "properties": {
+          "syncSource": {
+            "type": "string"
+          },
+          "externalSync": {
+            "type": "boolean"
+          },
+          "inputPort": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "transport": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_clock_send",
+      "title": "MIDI Clock Send",
+      "description": "Enable or disable 24 PPQN MIDI clock output (Start/Stop/Continue/SPP/Clock) and optionally connect the MIDI Clock out port to a target MIDI output port. This edits an app preference (RC config), not session state, so it adds no undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "midiClockOutPort",
+          "connections",
+          "undoable"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "midiClockOutPort": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

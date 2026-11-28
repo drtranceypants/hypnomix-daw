@@ -94,6 +94,8 @@
 #include "ardour/midi_port.h"      /* Hypnomix: MIDI inputs and the monitor */
 #include "ardour/midi_input_tap.h"
 #include "ardour/port_manager.h"
+#include "ardour/transport_master.h"
+#include "ardour/transport_master_manager.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
@@ -479,14 +481,61 @@ transport_state_string (ARDOUR::Session& session)
 	return "stopped";
 }
 
+static const char*
+hx_sync_source_name (ARDOUR::SyncSource s)
+{
+	switch (s) {
+		case ARDOUR::MIDIClock:
+			return "midi_clock";
+		case ARDOUR::MTC:
+			return "mtc";
+		case ARDOUR::LTC:
+			return "ltc";
+		case ARDOUR::WallClock:
+			return "wall_clock";
+		case ARDOUR::Engine:
+		default:
+			return "internal";
+	}
+}
+
 static std::string
 transport_state_json (ARDOUR::Session& session)
 {
+	const bool ext = session.config.get_external_sync ();
+	std::string sync_source = "internal";
+	bool locked = false;
+	double bpm = 120.0;
+	try {
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+		bpm = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
+	} catch (...) {
+	}
+
+	if (ext && ARDOUR::TransportMasterManager::exists ()) {
+		auto cur = ARDOUR::TransportMasterManager::instance ().current ();
+		if (cur) {
+			sync_source = hx_sync_source_name (cur->type ());
+			locked = cur->locked ();
+			if (auto mc = std::dynamic_pointer_cast<ARDOUR::MIDIClock_TransportMaster> (cur)) {
+				if (mc->bpm () > 0.0f) {
+					bpm = mc->bpm ();
+				}
+			}
+		}
+	}
+
 	std::ostringstream ss;
 	ss << "{\"rolling\":" << (session.transport_rolling () ? "true" : "false")
 	   << ",\"speed\":" << session.transport_speed ()
 	   << ",\"sample\":" << session.transport_sample ()
-	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
+	   << ",\"state\":\"" << transport_state_string (session) << "\""
+	   << ",\"syncSource\":\"" << sync_source << "\""
+	   << ",\"externalSync\":" << (ext ? "true" : "false")
+	   << ",\"locked\":" << (locked ? "true" : "false")
+	   << ",\"bpm\":" << bpm
+	   << ",\"midiClockSend\":" << (ARDOUR::Config->get_send_midi_clock () ? "true" : "false")
+	   << "}";
 	return ss.str ();
 }
 
@@ -8217,6 +8266,53 @@ hxm_monitor_stop (const pt::ptree& root, const std::string& id)
 	return hx_result (id, string_compose ("%1 monitor(s) stopped", n), string_compose ("{\"stopped\":%1}", n));
 }
 
+static std::string
+hx_midi_clock_send (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	(void)loop;
+	auto en_node = root.get_child_optional ("params.arguments.enabled");
+	if (!en_node) {
+		return jsonrpc_error (id, -32602, "Missing required boolean argument 'enabled'.");
+	}
+	const std::string en_raw = en_node->data ();
+	if (en_raw != "true" && en_raw != "false") {
+		return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+	}
+	const bool enabled = (en_raw == "true");
+
+	std::string resolved_port;
+	if (auto p_opt = get_optional_std<std::string> (root, "params.arguments.port")) {
+		if (!p_opt->empty ()) {
+			std::string err;
+			resolved_port = hxm_resolve_port (*p_opt, /*for_input=*/false, err);
+			if (resolved_port.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+		}
+	}
+
+	auto out_port = session.midi_clock_output_port ();
+	if (!resolved_port.empty ()) {
+		if (!out_port) {
+			return jsonrpc_error (id, -32001, "MIDI Clock output port is not available.");
+		}
+		out_port->disconnect_all ();
+		if (out_port->connect (resolved_port) != 0) {
+			return jsonrpc_error (id, -32001, std::string ("Could not connect MIDI Clock out to '") + resolved_port + "'.");
+		}
+	}
+
+	ARDOUR::Config->set_send_midi_clock (enabled);
+
+	std::vector<std::string> conns = hxm_connections (out_port);
+	std::ostringstream ss;
+	ss << "{\"enabled\":" << (ARDOUR::Config->get_send_midi_clock () ? "true" : "false")
+	   << ",\"midiClockOutPort\":\"" << json_escape (out_port ? out_port->name () : std::string ()) << "\""
+	   << ",\"connections\":" << hxm_str_list (conns)
+	   << ",\"undoable\":false}";
+	return hx_result (id, enabled ? "MIDI clock send enabled" : "MIDI clock send disabled", ss.str ());
+}
+
 static bool
 dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -8232,6 +8328,8 @@ dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 		response = hx_guarded (id, [&] () { return hxm_monitor_get (session, loop, root, id); });
 	} else if (tool_name == "midi_monitor_stop") {
 		response = hx_guarded (id, [&] () { return hxm_monitor_stop (root, id); });
+	} else if (tool_name == "midi_clock_send") {
+		response = hx_guarded (id, [&] () { return hx_midi_clock_send (session, loop, root, id); });
 	} else {
 		return false;
 	}
@@ -11440,6 +11538,93 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stopped\"}],\"structuredContent\":") + structured + "}");
 }
 
+static std::string
+handle_transport_set_sync_source_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+{
+	auto src_opt = get_optional_std<std::string> (root, "params.arguments.source");
+	if (!src_opt || src_opt->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing required argument 'source' (expected internal, midi_clock, mtc, ltc, or link).");
+	}
+	const std::string src_str = *src_opt;
+
+	bool has_enabled = false;
+	bool enabled = (src_str != "internal");
+	if (auto en_node = root.get_child_optional ("params.arguments.enabled")) {
+		const std::string en_raw = en_node->data ();
+		if (en_raw != "true" && en_raw != "false") {
+			return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+		}
+		enabled = (en_raw == "true");
+		has_enabled = true;
+	}
+
+	if (src_str == "link") {
+		return jsonrpc_error (id, -32602, "Ableton Link is not built in yet.");
+	}
+
+	ARDOUR::SyncSource sync_src = ARDOUR::Engine;
+	bool is_internal = false;
+	if (src_str == "internal") {
+		is_internal = true;
+		if (!has_enabled) {
+			enabled = false;
+		}
+	} else if (src_str == "midi_clock") {
+		sync_src = ARDOUR::MIDIClock;
+	} else if (src_str == "mtc") {
+		sync_src = ARDOUR::MTC;
+	} else if (src_str == "ltc") {
+		sync_src = ARDOUR::LTC;
+	} else {
+		return jsonrpc_error (id, -32602, std::string ("Unknown sync source '") + src_str + "': expected internal, midi_clock, mtc, ltc, or link.");
+	}
+
+	std::string resolved_port;
+	if (auto p_opt = get_optional_std<std::string> (root, "params.arguments.port")) {
+		if (!p_opt->empty ()) {
+			std::string err;
+			resolved_port = hxm_resolve_port (*p_opt, /*for_input=*/true, err);
+			if (resolved_port.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+		}
+	}
+
+	std::string in_port_name;
+	std::vector<std::string> in_conns;
+	if (!is_internal) {
+		auto& tmm = ARDOUR::TransportMasterManager::instance ();
+		if (tmm.set_current (sync_src) != 0) {
+			return jsonrpc_error (id, -32001, std::string ("Transport master for '") + src_str + "' is not available.");
+		}
+		auto cur = tmm.current ();
+		if (cur && cur->port ()) {
+			in_port_name = cur->port ()->name ();
+			if (!resolved_port.empty ()) {
+				cur->port ()->disconnect_all ();
+				if (cur->port ()->connect (resolved_port) != 0) {
+					return jsonrpc_error (id, -32001, std::string ("Could not connect sync input port to '") + resolved_port + "'.");
+				}
+			}
+			in_conns = hxm_connections (cur->port ());
+		}
+		session.config.set_external_sync (enabled);
+	} else {
+		session.config.set_external_sync (false);
+	}
+
+	std::ostringstream ss;
+	ss << "{\"syncSource\":\"" << (session.config.get_external_sync () ? src_str : std::string ("internal")) << "\""
+	   << ",\"externalSync\":" << (session.config.get_external_sync () ? "true" : "false")
+	   << ",\"inputPort\":\"" << json_escape (in_port_name) << "\""
+	   << ",\"connections\":" << hxm_str_list (in_conns)
+	   << ",\"transport\":" << transport_state_json (session)
+	   << "}";
+	return jsonrpc_result (
+	    id,
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport sync source updated\"}],\"structuredContent\":") + ss.str () + "}");
+}
+
 static bool
 dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -11494,6 +11679,10 @@ dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_
 	}
 	if (tool_name == "transport/stop") {
 		response = handle_transport_stop_tool (session, id);
+		return true;
+	}
+	if (tool_name == "transport/set_sync_source") {
+		response = handle_transport_set_sync_source_tool (session, root, id);
 		return true;
 	}
 
