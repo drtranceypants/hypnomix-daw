@@ -96,6 +96,11 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `meters/stream_info` (Hypnomix: the meter stream's WebSocket)
 - `track/bounce` (Hypnomix)
 
+## Retroactive MIDI Capture (HypnoMix)
+- `midi_capture_status`: read-only status of a MIDI track's capture ring (`events`, `noteOns`, `spanSeconds`, `capturable`, `monitoring`).
+- `midi_capture`: turns the most recent MIDI phrase (split on >= 2 s gaps with no note held) into one new MIDI region (one undo step) and clears the ring. `trim_silence: false` keeps the lead-in from the start of the bar the first note was played in. Places at original timeline positions when rolling, or at the playhead snapped to the nearest bar when stopped; MPE member-channel events are preserved verbatim.
+- `midi_capture_clear`: empties a MIDI track's capture ring.
+
 ## Sends and Routing
 - `track/add_send`
 - `track/set_send_level`

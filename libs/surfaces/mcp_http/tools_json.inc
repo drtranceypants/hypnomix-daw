@@ -8514,6 +8514,84 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "midi_capture_status",
+      "description": "Read-only status of a MIDI track's retroactive capture buffer: events held, note count, time span, and whether anything is capturable.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Decimal MIDI track id from tracks_list."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_capture",
+      "description": "Capture the most recent MIDI phrase played on a MIDI track into a new MIDI region (one undo step) and clear the capture buffer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Decimal MIDI track id from tracks_list."
+          },
+          "at": {
+            "type": "string",
+            "enum": [
+              "playhead",
+              "original_time"
+            ],
+            "description": "Where to place the captured region: 'original_time' (default when rolling) or 'playhead' snapped to the nearest bar (default when stopped)."
+          },
+          "trim_silence": {
+            "type": "boolean",
+            "description": "true (default): the region starts on the first captured event. false: keep the lead-in from the start of the bar the first note was played in (phrases played while the transport was rolling)."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "midi_capture_clear",
+      "description": "Empty a MIDI track's retroactive capture buffer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Decimal MIDI track id from tracks_list."
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
     }
   ]
 }

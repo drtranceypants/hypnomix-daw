@@ -31,6 +31,7 @@
 #include "ardour/debug.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/midi_input_tap.h"
+#include "ardour/midi_capture_ring.h"
 #include "ardour/midi_port.h"
 #include "ardour/scale.h"
 #include "ardour/session.h"
@@ -52,6 +53,7 @@ MidiPort::MidiPort (const std::string& name, PortFlags flags)
 	, _input_active (true)
 	, _data_fetched_for_cycle (false)
 	, _input_tap (nullptr)
+	, _capture_ring (nullptr)
 {
 	_buffer = new MidiBuffer (AudioEngine::instance()->raw_buffer_size (DataType::MIDI));
 }
@@ -239,6 +241,21 @@ MidiPort::get_midi_buffer (pframes_t nframes)
 					tap->write (base + ev.time (), ev.buffer (), ev.size ());
 				}
 				tap->end_write ();
+			}
+		}
+
+		/* HypnoMix: retroactive MIDI capture ring (no locks, no allocation). */
+		if (MidiCaptureRing* cap = _capture_ring.load (std::memory_order_acquire)) {
+			if (_buffer->size () > 0 && cap->should_capture ()) {
+				const samplepos_t base    = AudioEngine::instance ()->sample_time_at_cycle_start () + _global_port_buffer_offset;
+				const bool        rolling = cap->session_rolling ();
+				const samplepos_t tpos    = cap->session_transport_sample ();
+				cap->begin_write ();
+				for (MidiBuffer::iterator m = _buffer->begin (); m != _buffer->end (); ++m) {
+					const Evoral::Event<MidiBuffer::TimeType> ev (*m, false);
+					cap->write (base + ev.time (), tpos + ev.time (), rolling, ev.buffer (), ev.size ());
+				}
+				cap->end_write ();
 			}
 		}
 

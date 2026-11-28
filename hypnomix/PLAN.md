@@ -258,6 +258,10 @@ the same updater and the same virus-scanned release process. The full download c
   `unassign`; `vca_create` and `vca_remove` are not undo steps in the engine (`undoable: false`); VCA gain is
   left out of `automation_list` (it addresses controls by track id and a VCA is not a track); `vca_list` reports
   `assignedTrackIds`.
+- Retroactive Capture MIDI (built): per-MIDI-track lock-free ring (`libs/ardour/ardour/midi_capture_ring.h`,
+  65536 events, 5 min window) filled on the audio thread from `MidiPort::get_midi_buffer` while armed or
+  monitoring input; MCP tools `midi_capture_status`, `midi_capture`, `midi_capture_clear`
+  (`hypnomix/tests/capture_midi_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
