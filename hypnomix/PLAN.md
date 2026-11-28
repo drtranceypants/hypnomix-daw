@@ -214,6 +214,9 @@ the same updater and the same virus-scanned release process. The full download c
   undo history is not restored by the headless engine on reopen; an `mpe`-only port flag stops auto-connect.
 - MPE ordering fixes (plan step B4; upstreamable, see `hypnomix/MPE.md`; (a), (b), (d), (e) on `mpe-order`,
   (c) on `mpe`):
+- Generic MIDI surface vs MPE (verified, no C++ fix needed): `hypnomix/tests/mpe_surface_test.py` confirms that with
+  the Generic MIDI surface active and connected to the same loopback input port, pitch bend, channel pressure and CC 74
+  on global channel 1 and member channels 2-16 still reach the track 1:1 (monitor ring and recording match the baseline).
   - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of
     its channel's pressure and bend, so live input arrived as CC 74, note-on, pressure, bend (measured on live
     CoreMIDI and the Dummy loopback). Pressure and bend now rank after a note-off and before the note-on;
