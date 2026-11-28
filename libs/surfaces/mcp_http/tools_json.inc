@@ -7576,7 +7576,7 @@ R"mcp(
     },
     {
       "name": "transport_set_record_mode",
-      "description": "Set the session's recording mode: layered (one take per loop pass), non_layered, or sound_on_sound.",
+      "description": "Set the session's recording mode (saved in the session): layered, non_layered, or sound_on_sound. Loop passes on audio tracks become separate takes; MIDI tracks have no takes yet.",
       "inputSchema": {
         "type": "object",
         "properties": {
