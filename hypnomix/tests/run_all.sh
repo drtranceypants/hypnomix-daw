@@ -64,6 +64,8 @@ run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/
 run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev --port 4973 --scratch "$SCR/tempo"
 # MIDI clock send and sync source selection over MCP on Dummy Loopback MIDI
 run midi_clock "$PY" hypnomix/tests/midi_clock_test.py --engine hypnomix/engine/engine-dev --port 5172 --scratch "$SCR/midi-clock"
+# Two-instance Ableton Link sync over MCP on ports 5173/5174
+run link "$PY" hypnomix/tests/link_test.py --engine hypnomix/engine/engine-dev --port-a 5173 --port-b 5174 --scratch "$SCR/link"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

@@ -7683,6 +7683,111 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "link_get_state",
+      "title": "Ableton Link State",
+      "description": "Return Ableton Link state (enabled, startStopSync, numPeers, tempo, beat, phase, quantum, isPlaying).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "startStopSync",
+          "numPeers",
+          "tempo",
+          "beat",
+          "phase",
+          "quantum",
+          "isPlaying"
+        ],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "startStopSync": { "type": "boolean" },
+          "numPeers": { "type": "integer" },
+          "tempo": { "type": "number" },
+          "beat": { "type": "number" },
+          "phase": { "type": "number" },
+          "quantum": { "type": "number" },
+          "isPlaying": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_enabled",
+      "title": "Enable or Disable Ableton Link",
+      "description": "Enable or disable Ableton Link peer discovery and tempo/phase synchronization.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" }
+        },
+        "required": [ "enabled" ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_tempo",
+      "title": "Set Ableton Link Tempo",
+      "description": "Commit a new tempo (20-999 BPM) to the Ableton Link session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bpm": { "type": "number", "minimum": 20, "maximum": 999 }
+        },
+        "required": [ "bpm" ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_start_stop_sync",
+      "title": "Ableton Link Start/Stop Sync",
+      "description": "Enable or disable Ableton Link Start/Stop Sync (default off).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" }
+        },
+        "required": [ "enabled" ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

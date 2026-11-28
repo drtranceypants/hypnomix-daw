@@ -96,6 +96,7 @@
 #include "ardour/port_manager.h"
 #include "ardour/transport_master.h"
 #include "ardour/transport_master_manager.h"
+#include "hx_link.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
@@ -8266,6 +8267,74 @@ hxm_monitor_stop (const pt::ptree& root, const std::string& id)
 	return hx_result (id, string_compose ("%1 monitor(s) stopped", n), string_compose ("{\"stopped\":%1}", n));
 }
 
+static std::mutex                          hx_link_mutex;
+static std::unique_ptr<Hypnomix::LinkBridge> hx_link_instance;
+static ARDOUR::Session*                    hx_link_session = nullptr;
+
+static Hypnomix::LinkBridge&
+hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (!hx_link_instance) {
+		double init_bpm = 120.0;
+		try {
+			Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+			init_bpm = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
+		} catch (...) {
+		}
+		hx_link_instance = std::make_unique<Hypnomix::LinkBridge> (init_bpm);
+	}
+	if (hx_link_session != &session && loop != nullptr) {
+		hx_link_session = &session;
+		ARDOUR::Session* sp = &session;
+		hx_link_instance->set_start_stop_callback ([sp, loop] (bool is_playing) {
+			if (!sp || !loop) {
+				return;
+			}
+			loop->call_slot (MISSING_INVALIDATOR, [sp, is_playing] () {
+				if (is_playing) {
+					sp->request_roll ();
+				} else {
+					sp->request_stop ();
+				}
+			});
+		});
+	}
+	return *hx_link_instance;
+}
+
+static double
+hx_session_quantum (ARDOUR::Session& session)
+{
+	try {
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+		const double q = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).meter ().divisions_per_bar ();
+		if (q > 0.0) {
+			return q;
+		}
+	} catch (...) {
+	}
+	return 4.0;
+}
+
+static std::string
+hx_link_state_json (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
+{
+	auto& bridge = hx_link_for_session (session, loop);
+	const auto snap = bridge.snapshot (hx_session_quantum (session));
+	std::ostringstream ss;
+	ss << "{\"enabled\":" << (snap.enabled ? "true" : "false")
+	   << ",\"startStopSync\":" << (snap.start_stop_sync ? "true" : "false")
+	   << ",\"numPeers\":" << snap.num_peers
+	   << ",\"tempo\":" << snap.tempo
+	   << ",\"beat\":" << snap.beat
+	   << ",\"phase\":" << snap.phase
+	   << ",\"quantum\":" << snap.quantum
+	   << ",\"isPlaying\":" << (snap.is_playing ? "true" : "false")
+	   << "}";
+	return ss.str ();
+}
+
 static std::string
 hx_midi_clock_send (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
@@ -8330,6 +8399,42 @@ dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 		response = hx_guarded (id, [&] () { return hxm_monitor_stop (root, id); });
 	} else if (tool_name == "midi_clock_send") {
 		response = hx_guarded (id, [&] () { return hx_midi_clock_send (session, loop, root, id); });
+	} else if (tool_name == "link_get_state") {
+		response = hx_guarded (id, [&] () {
+			return hx_result (id, "Ableton Link state", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_enabled") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto en_node = root.get_child_optional ("params.arguments.enabled");
+			if (!en_node || (en_node->data () != "true" && en_node->data () != "false")) {
+				return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+			}
+			const bool en = (en_node->data () == "true");
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_enabled (en);
+			return hx_result (id, en ? "Ableton Link enabled" : "Ableton Link disabled", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_tempo") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto bpm_opt = get_optional_std<double> (root, "params.arguments.bpm");
+			if (!bpm_opt || !std::isfinite (*bpm_opt) || *bpm_opt < 20.0 || *bpm_opt > 999.0) {
+				return jsonrpc_error (id, -32602, "Argument 'bpm' must be a number between 20 and 999.");
+			}
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_tempo (*bpm_opt);
+			return hx_result (id, "Ableton Link tempo updated", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_start_stop_sync") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto en_node = root.get_child_optional ("params.arguments.enabled");
+			if (!en_node || (en_node->data () != "true" && en_node->data () != "false")) {
+				return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+			}
+			const bool en = (en_node->data () == "true");
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_start_stop_sync_enabled (en);
+			return hx_result (id, en ? "Ableton Link Start/Stop Sync enabled" : "Ableton Link Start/Stop Sync disabled", hx_link_state_json (session, loop));
+		});
 	} else {
 		return false;
 	}
@@ -11559,7 +11664,20 @@ handle_transport_set_sync_source_tool (ARDOUR::Session& session, const pt::ptree
 	}
 
 	if (src_str == "link") {
-		return jsonrpc_error (id, -32602, "Ableton Link is not built in yet.");
+		auto& bridge = hx_link_for_session (session);
+		bridge.set_enabled (enabled);
+		if (enabled) {
+			session.config.set_external_sync (false);
+		}
+		std::ostringstream ss;
+		ss << "{\"syncSource\":\"" << (enabled ? "link" : "internal") << "\""
+		   << ",\"externalSync\":" << (enabled ? "true" : "false")
+		   << ",\"link\":" << hx_link_state_json (session)
+		   << ",\"transport\":" << transport_state_json (session)
+		   << "}";
+		return jsonrpc_result (
+		    id,
+		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Ableton Link sync updated\"}],\"structuredContent\":") + ss.str () + "}");
 	}
 
 	ARDOUR::SyncSource sync_src = ARDOUR::Engine;
@@ -11674,10 +11792,16 @@ dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_
 		return true;
 	}
 	if (tool_name == "transport/play") {
+		if (hx_link_instance && hx_link_instance->is_enabled () && hx_link_instance->is_start_stop_sync_enabled ()) {
+			hx_link_instance->set_is_playing (true);
+		}
 		response = handle_transport_play_tool (session, id);
 		return true;
 	}
 	if (tool_name == "transport/stop") {
+		if (hx_link_instance && hx_link_instance->is_enabled () && hx_link_instance->is_start_stop_sync_enabled ()) {
+			hx_link_instance->set_is_playing (false);
+		}
 		response = handle_transport_stop_tool (session, id);
 		return true;
 	}

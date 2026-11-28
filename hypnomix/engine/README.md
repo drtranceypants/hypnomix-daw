@@ -94,3 +94,26 @@ Notes:
 - The engine does not watch its parent: if the supervisor dies without signalling it, the engine
   keeps running. A SIGTERM that arrives while the session is still loading (before READY) kills it
   with the default action (status 143, no STOPPED line).
+
+## MIDI Clock and Ableton Link Sync
+
+The MCP HTTP surface exposes MIDI clock and Ableton Link sync tools:
+
+- **`midi_clock_send {enabled, port?}`**: toggles 24 PPQN MIDI clock output (Start `0xFA`, Continue `0xFB`,
+  Stop `0xFC`, Song Position Pointer `0xF2`, Clock `0xF8`) and optionally connects `MIDI Clock out` to a
+  target MIDI output port. This edits an app preference (`send_midi_clock` in RC config), not session state,
+  and adds no undo step.
+- **`transport_set_sync_source {source, enabled?, port?}`**: selects `"internal"`, `"midi_clock"`, `"mtc"`,
+  `"ltc"`, or `"link"`, enables/disables external sync, and optionally connects a MIDI input port for MIDI
+  clock follow. `transport_get_state` reports `syncSource`, `externalSync`, `locked`, `bpm`, and
+  `midiClockSend`.
+- **Ableton Link** (vendored `Ableton/link` `Link-4.1.1` GPLv2+ and standalone `chriskohlhoff/asio`
+  `asio-1-30-2` BSL-1.0 under `libs/third-party/`, documented in `LICENSES/THIRD-PARTY.md`):
+  - `link_get_state`: returns `enabled`, `startStopSync`, `numPeers`, `tempo`, `beat`, `phase`, `quantum`,
+    and `isPlaying`.
+  - `link_set_enabled {enabled}`: enables or disables Link peer discovery and sync.
+  - `link_set_tempo {bpm}`: commits a new tempo (20–999 BPM) to the Link session.
+  - `link_set_start_stop_sync {enabled}`: enables or disables Link Start/Stop Sync (default off).
+
+Tests: `hypnomix/tests/midi_clock_test.py` (port 5172, Dummy Loopback MIDI) and `hypnomix/tests/link_test.py`
+(two engine instances on ports 5173/5174), both wired into `hypnomix/tests/run_all.sh`.
