@@ -7654,7 +7654,7 @@ R"mcp(
     },
     {
       "name": "track_set_listen",
-      "description": "Enable or disable pre/after-fader listen on a track or bus through the monitor section. Requires the monitor section to be enabled.",
+      "description": "Enable or disable pre/after-fader listen on a track or bus through the monitor section. Requires the monitor section and solo mode after_fader or pre_fader (session_set_solo_mode).",
       "inputSchema": {
         "type": "object",
         "properties": {

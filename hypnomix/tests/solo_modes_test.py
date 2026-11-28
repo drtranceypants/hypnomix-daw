@@ -9,7 +9,8 @@ A new session "Demo" with three audio tracks (Lead, Keys, Bass). Checks:
   safe       solo_safe on Bass ignores track_set_solo
   clear      session_clear_solos clears all solos
   no_mon     track_set_listen and after_fader/pre_fader refuse cleanly without a monitor section
-  monitor    session_set_monitor_section(true) enables monitor section; solo mode switches; listen toggles
+  monitor    session_set_monitor_section(true) enables monitor section; listen refuses in in_place mode;
+             solo mode switches; listen on the silent Lead cuts the mix from the monitor bus (meters_get)
   persist    save, stop, reopen: soloIsolate, soloSafe, and monitor section persist
 Exit status: number of failed checks.
 """
@@ -228,6 +229,9 @@ def main():
         check("session_get_info reflects monitorSection=true",
               m.call("session_get_info").get("monitorSection") is True)
 
+        err_sip = m.error("track_set_listen", {"track_id": lead, "on": True})
+        check("track_set_listen refuses in in_place mode", "solo mode" in err_sip.lower(), err_sip)
+
         r_afl = m.call("session_set_solo_mode", {"mode": "after_fader"})
         check("solo mode switches to after_fader", r_afl.get("mode") == "after_fader", r_afl)
         r_pfl = m.call("session_set_solo_mode", {"mode": "pre_fader"})
@@ -239,6 +243,30 @@ def main():
         check("track_set_listen(true) succeeds with monitor section", r_lon.get("listen") is True, r_lon)
         check("track_get_info reflects listen=true",
               until(lambda: m.call("track_get_info", {"id": lead}).get("listen") is True))
+
+        # Listening to the silent Lead must cut the master mix from the monitor bus (Keys and Bass play)
+        mon_id = next((t["id"] for t in m.call("tracks_list")["tracks"] if t["name"] == "Monitor"), None)
+        check("monitor route listed", mon_id is not None)
+        if mon_id is not None:
+            m.call("meters_get", {"route_ids": [mon_id], "ensure_rms": True})
+            m.call("transport_locate", {"sample": 0})
+            m.call("track_set_listen", {"track_id": lead, "on": False})
+            m.call("transport_play")
+            mon_open = -200.0
+            for _ in range(12):
+                time.sleep(0.1)
+                mon_open = max(mon_open, meter_peak(m.call("meters_get", {"route_ids": [mon_id]}), mon_id))
+            m.call("track_set_listen", {"track_id": lead, "on": True})
+            mon_cue = mon_open
+            for _ in range(40):
+                time.sleep(0.1)
+                mon_cue = meter_peak(m.call("meters_get", {"route_ids": [mon_id]}), mon_id)
+                if mon_cue < mon_open - 30.0:
+                    break
+            m.call("transport_stop")
+            check("monitor carries the mix before listen", mon_open > -20.0, f"monitor={mon_open}")
+            check("listen on silent Lead cuts the mix from the monitor bus (>=30 dB)",
+                  mon_cue < mon_open - 30.0, f"open={mon_open}, cue={mon_cue}")
 
         m.call("session_clear_solos")
         check("session_clear_solos clears listen",

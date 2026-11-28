@@ -9999,20 +9999,21 @@ hx_track_set_listen (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::p
 		if (route->is_master () || route->is_monitor ()) {
 			return jsonrpc_error (id, -32602, "Listen is not supported for this route");
 		}
-		std::shared_ptr<ARDOUR::InternalSend> ms = route->monitor_send ();
-		if (!ms) {
+		if (!route->monitor_send () || !route->solo_control ()) {
 			return jsonrpc_error (id, -32602, "This route has no monitor send");
 		}
-		if (on) {
-			ms->activate ();
-		} else {
-			ms->deactivate ();
+		if (!ARDOUR::Config->get_solo_control_is_listen_control ()) {
+			return jsonrpc_error (id, -32602, "Listen needs solo mode after_fader or pre_fader; call session_set_solo_mode first.");
 		}
+		/* In listen mode the solo control is the listen control (as on the mixer strip): going through it
+		 * activates the monitor send and makes the session count the listener, so the monitor bus drops
+		 * the master mix and carries only the listened routes. Activating the send directly would not. */
+		sess->set_control (route->solo_control (), on ? 1.0 : 0.0, PBD::Controllable::NoGroup);
 		const char* pos = (ARDOUR::Config->get_listen_position () == ARDOUR::PreFaderListen) ? "pre_fader" : "after_fader";
 		std::ostringstream ss;
 		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
 		   << ",\"name\":\"" << json_escape (route->name ()) << "\""
-		   << ",\"listen\":" << (ms->active () ? "true" : "false")
+		   << ",\"listen\":" << (on ? "true" : "false")
 		   << ",\"listenPosition\":\"" << pos << "\""
 		   << "}";
 		return hx_result (id, on ? "Listen enabled" : "Listen disabled", ss.str ());
