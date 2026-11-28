@@ -66,6 +66,8 @@ run tempo "$PY" hypnomix/tests/tempo_test.py --engine hypnomix/engine/engine-dev
 run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engine/engine-dev --port 5071 --scratch "$SCR/plugin-scan"
 # Plug-in host isolation (r24-eng-plugin-host-isolation): scan failure guard, crash blocklist, session reopen bypass
 run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypnomix/engine/engine-dev --port 5160 --scratch "$SCR/plugin-isolation"
+# macOS kit hardened runtime + disable-library-validation entitlement (r24-eng-mac-plugin-entitlement)
+run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
