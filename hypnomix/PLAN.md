@@ -239,6 +239,11 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- Plug-in presets (branch `neon/r10-plugin-presets`): added `plugin_list_presets`, `plugin_load_preset`, and
+  `plugin_save_preset` in a new `Hypnomix presets` block (`libs/surfaces/mcp_http/mcp_http_server.cc`,
+  `tools_json.inc`, `README.md`), using `ARDOUR::Plugin`'s preset API (`get_presets`, `preset_by_uri`,
+  `preset_by_label`, `save_preset`) and `PluginInsert::load_preset`. Preset loads are not recorded as undo steps
+  by the engine. Test: `hypnomix/tests/plugin_presets_test.py` (port 5001, wired into `run_all.sh`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

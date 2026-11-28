@@ -110,6 +110,9 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `plugin/get_description`
 - `plugin/set_enabled`
 - `plugin/set_parameter`
+- `plugin/list_presets` (Hypnomix: factory and user presets, plus which one is loaded)
+- `plugin/load_preset` (Hypnomix: loads by URI/ID or name; not recorded as an undo step)
+- `plugin/save_preset` (Hypnomix: saves a user preset; refuses an existing name unless `overwrite: true`)
 
 ## Markers and Ranges
 - `markers/list`

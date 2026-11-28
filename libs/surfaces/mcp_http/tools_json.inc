@@ -7567,6 +7567,253 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_list_presets",
+      "title": "List Plug-in Presets",
+      "description": "List a plug-in's factory and user presets (name, uri/id, user or factory, and which preset is currently loaded if known).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "processor_id": {
+            "type": "string",
+            "description": "Plug-in processor ID or 0-based plug-in index on the track"
+          }
+        },
+        "required": [
+          "track_id",
+          "processor_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "processorId",
+          "pluginName",
+          "count",
+          "presets"
+        ],
+        "properties": {
+          "trackId": {
+            "type": "string"
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "loaded": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "presets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "uri": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "user": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "factory",
+                    "user"
+                  ]
+                },
+                "loaded": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_load_preset",
+      "title": "Load Plug-in Preset",
+      "description": "Load a factory or user preset by URI/ID or name on a plug-in processor. Preset loads are not recorded as undo steps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "processor_id": {
+            "type": "string",
+            "description": "Plug-in processor ID or 0-based plug-in index on the track"
+          },
+          "preset": {
+            "type": "string",
+            "description": "Preset URI/ID or name"
+          }
+        },
+        "required": [
+          "track_id",
+          "processor_id",
+          "preset"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "loaded",
+          "trackId",
+          "processorId",
+          "name",
+          "uri",
+          "undoable"
+        ],
+        "properties": {
+          "loaded": {
+            "type": "boolean"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "user": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "plugin_save_preset",
+      "title": "Save Plug-in Preset",
+      "description": "Save the current plug-in state as a user preset. Refuses an existing preset name unless overwrite is true (factory presets cannot be overwritten).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track or bus ID"
+          },
+          "processor_id": {
+            "type": "string",
+            "description": "Plug-in processor ID or 0-based plug-in index on the track"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name for the user preset"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Set true to replace an existing user preset with the same name (default false)"
+          }
+        },
+        "required": [
+          "track_id",
+          "processor_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "saved",
+          "overwritten",
+          "trackId",
+          "processorId",
+          "name",
+          "uri"
+        ],
+        "properties": {
+          "saved": {
+            "type": "boolean"
+          },
+          "overwritten": {
+            "type": "boolean"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "processorId": {
+            "type": "string"
+          },
+          "pluginName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "user": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
     }
   ]
 }
