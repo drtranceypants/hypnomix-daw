@@ -58,7 +58,7 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
-- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
+- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`, one-shot and classic one-sample LV2 instrument loaded via `patch:Set` / MCP `plugin_set_property`) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
 - **Tone, glue and warmth devices** (branch `devices3`, 2026-11-27; LIVE_GAPS #8, #7 and the saturator half of

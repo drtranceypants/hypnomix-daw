@@ -7567,6 +7567,43 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "plugin_set_property",
+      "title": "Set Plugin Property",
+      "description": "HypnoMix: set an LV2 patch:writable property on a plug-in (for example, urn:hypnomix:sampler:sample on HypnoMix Sampler to load an audio file on the worker thread).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": {
+            "type": "string",
+            "description": "Track or bus MCP id"
+          },
+          "pluginIndex": {
+            "type": "integer",
+            "description": "Zero-based plug-in index on the track"
+          },
+          "propertyUri": {
+            "type": "string",
+            "description": "LV2 property URI (e.g. urn:hypnomix:sampler:sample)"
+          },
+          "value": {
+            "type": "string",
+            "description": "Property value (file path when valueType is path)"
+          },
+          "valueType": {
+            "type": "string",
+            "enum": ["path", "string"],
+            "description": "LV2 atom type (default: path)"
+          }
+        },
+        "required": ["trackId", "pluginIndex", "propertyUri", "value"]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

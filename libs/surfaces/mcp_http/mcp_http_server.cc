@@ -57,6 +57,8 @@
 #include "pbd/pthread_utils.h"
 #include "pbd/stateful_diff_command.h"
 #include "pbd/xml++.h"
+#include "ardour/uri_map.h"
+#include "ardour/variant.h"
 
 #include "ardour/amp.h"
 #include "ardour/audio_track.h"
@@ -14942,6 +14944,66 @@ dispatch_midi_region_tool_call (ARDOUR::Session& session, const std::string& too
 	return false;
 }
 
+/* --------------------------------------------------------------------------
+ * HypnoMix Sampler: plugin_set_property (LV2 patch:writable properties)
+ * -------------------------------------------------------------------------- */
+
+static std::string
+hx_sampler_plugin_set_property (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string track_id     = root.get<std::string> ("params.arguments.trackId", "");
+	const int         plugin_index = root.get<int> ("params.arguments.pluginIndex", -1);
+	const std::string prop_uri     = root.get<std::string> ("params.arguments.propertyUri", "");
+	const std::string value_str    = root.get<std::string> ("params.arguments.value", "");
+	const std::string value_type   = root.get<std::string> ("params.arguments.valueType", "path");
+
+	if (track_id.empty () || plugin_index < 0 || prop_uri.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing trackId, pluginIndex, or propertyUri");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, track_id, plugin_index, prop_uri, value_str, value_type] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Unknown trackId");
+		}
+		std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin ((uint32_t)plugin_index);
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!pi || !pi->plugin (0)) {
+			return jsonrpc_error (id, -32602, "No plug-in at pluginIndex");
+		}
+
+		const uint32_t key = ARDOUR::URIMap::instance ().uri_to_id (prop_uri.c_str ());
+		const ARDOUR::Variant::Type vtype = (value_type == "string") ? ARDOUR::Variant::STRING : ARDOUR::Variant::PATH;
+		const ARDOUR::Variant val (vtype, value_str);
+
+		const uint32_t count = pi->get_count ();
+		for (uint32_t i = 0; i < count; ++i) {
+			if (std::shared_ptr<ARDOUR::Plugin> p = pi->plugin (i)) {
+				p->set_property (key, val);
+			}
+		}
+
+		std::ostringstream st;
+		st << "{\"trackId\":" << hxg_jstr (track_id)
+		   << ",\"pluginIndex\":" << plugin_index
+		   << ",\"propertyUri\":" << hxg_jstr (prop_uri)
+		   << ",\"value\":" << hxg_jstr (value_str)
+		   << ",\"valueType\":" << hxg_jstr (value_type) << "}";
+		return hx_result (id, "Property set", st.str ());
+	});
+}
+
+static bool
+dispatch_hx_sampler_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/set_property") {
+		response = hx_guarded (id, [&] () { return hx_sampler_plugin_set_property (session, loop, root, id); });
+		return true;
+	}
+	return false;
+}
+
 std::string
 MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 {
@@ -15090,6 +15152,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_sampler_tool_response; /* HypnoMix: sampler / LV2 property */
+		if (dispatch_hx_sampler_tool_call (_session, _event_loop, tool_name, root, id, hx_sampler_tool_response)) {
+			return hx_sampler_tool_response;
 		}
 
 		std::string midi_region_tool_response;

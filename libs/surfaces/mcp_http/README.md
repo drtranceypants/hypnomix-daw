@@ -439,6 +439,11 @@ No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_ad
   `Auto Release` (0/1), `Mix` (%, 100 = fully compressed). The sidechain controls are unchanged.
 - **Hypnomix Saturator** (`lv2:urn:hypnomix:saturator`): `Drive` (dB), `Curve` (0 Soft Sine, 1 Analog Clip,
   2 Hard Clip), `Output` (dB), `Mix` (%), `Enable`; the output `Signal Latency` reads 48 (samples).
+- **HypnoMix Sampler** (`lv2:urn:hypnomix:sampler`): one-sample instrument (one-shot and classic modes, 8 fixed
+  voices). Control ports: `Root Note` (0–127), `Start` (0–1), `End` (0–1), `Loop` (0/1), `Attack` (ms),
+  `Release` (ms), `Gain` (dB), `One-Shot` (0/1). Load a sample via `plugin_set_property`:
+  `plugin_set_property {trackId, pluginIndex, propertyUri: "urn:hypnomix:sampler:sample", value: "/path/to/file.wav", valueType: "path"}`
+  (dispatched by `dispatch_hx_sampler_tool_call`; decodes on the LV2 worker thread, never on the audio thread).
 
 The new EQ and compressor controls come after the original ones, so the original controls keep their parameter
 indices and sessions saved before load with the new controls at defaults that sound exactly as before.
