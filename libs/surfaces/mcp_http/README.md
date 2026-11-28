@@ -427,6 +427,19 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.
 
+## Hypnomix MIDI CC
+
+Own block in `mcp_http_server.cc` (`dispatch_hx_midi_cc_tool_call`). Test: `hypnomix/tests/midi_cc_test.py`.
+
+Natural units: `cc`, `pressure` (channel pressure), and `poly_pressure` use `0..127`; `bend` (pitch bend) uses
+`-8192..8191` (center `0`, stored internally as `0..16383` with center `8192`). Beats are region-relative.
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_cc_list {region_id, channels?, controllers?, include_bend?, include_pressure?, start_beats?, end_beats?}` | lists non-empty controller curves in the region's `MidiModel` (`channel`, `kind`: `cc`/`bend`/`pressure`/`poly_pressure`, `controller` for `cc`, `interpolation`: `discrete`/`linear`, `points: [{beat, value}]`) | read only |
+| `midi_cc_write {region_id, channel, kind, controller?, points, mode?, start_beats?, end_beats?, discrete?}` | writes points (`replace-range` default keeps points outside `start_beats..end_beats`; `replace-all` replaces the whole list). Optional `discrete` sets interpolation (`true` = Discrete, `false` = Linear); omit to preserve existing interpolation (e.g. MPE Discrete lists). Leaves other channels untouched | yes: one undo step (`MidiAutomationListBinder` + `MementoCommand<AutomationList>`) |
+| `midi_cc_clear {region_id, channel, kind, controller?, start_beats?, end_beats?}` | clears all points or points within `start_beats..end_beats` on that controller list | yes: one undo step |
+
 ## Hypnomix devices: EQ cuts, glue controls, saturator
 
 No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,

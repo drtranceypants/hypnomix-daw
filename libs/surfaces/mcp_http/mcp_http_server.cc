@@ -88,6 +88,7 @@
 #include "ardour/internal_send.h"
 #include "ardour/location.h"
 #include "ardour/midi_model.h"
+#include "ardour/midi_automation_list_binder.h" /* Hypnomix: MIDI CC tools */
 #include "ardour/midi_region.h"
 #include "ardour/midi_source.h"
 #include "ardour/midi_track.h"
@@ -295,7 +296,8 @@ canonical_tool_name (std::string tool_name)
 		"scene", /* Hypnomix: scene_launch */
 		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
 		"automation", /* Hypnomix: automation_list, automation_get, ... */
-		"tempo"       /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"midi_cc"     /* Hypnomix: midi_cc_list, midi_cc_write, midi_cc_clear */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -9857,6 +9859,592 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix MIDI CC: midi_cc_list, midi_cc_write, midi_cc_clear. One block with its own
+ * dispatcher (dispatch_hx_midi_cc_tool_call). Each write/clear is one undo step using
+ * ARDOUR::MidiAutomationListBinder + MementoCommand<ARDOUR::AutomationList>, the same way
+ * the MIDI region editor's automation line builds its undo command. ==== */
+
+static bool
+hx_midi_cc_kind_to_type (const std::string& kind, ARDOUR::AutomationType& out)
+{
+	if (kind == "cc") {
+		out = ARDOUR::MidiCCAutomation;
+		return true;
+	}
+	if (kind == "bend") {
+		out = ARDOUR::MidiPitchBenderAutomation;
+		return true;
+	}
+	if (kind == "pressure") {
+		out = ARDOUR::MidiChannelPressureAutomation;
+		return true;
+	}
+	if (kind == "poly_pressure") {
+		out = ARDOUR::MidiNotePressureAutomation;
+		return true;
+	}
+	return false;
+}
+
+static std::string
+hx_midi_cc_type_to_kind (ARDOUR::AutomationType type)
+{
+	switch (type) {
+		case ARDOUR::MidiCCAutomation:
+			return "cc";
+		case ARDOUR::MidiPitchBenderAutomation:
+			return "bend";
+		case ARDOUR::MidiChannelPressureAutomation:
+			return "pressure";
+		case ARDOUR::MidiNotePressureAutomation:
+			return "poly_pressure";
+		default:
+			return std::string ();
+	}
+}
+
+/* Natural units: CC/pressure/poly_pressure 0..127; pitch bend -8192..8191 (internal 0..16383, center 8192). */
+static double
+hx_midi_cc_natural (ARDOUR::AutomationType type, double internal)
+{
+	if (type == ARDOUR::MidiPitchBenderAutomation) {
+		return internal - 8192.0;
+	}
+	return internal;
+}
+
+static bool
+hx_midi_cc_internal (ARDOUR::AutomationType type, double natural, double& out, std::string& err)
+{
+	if (!std::isfinite (natural)) {
+		err = "value must be a finite number";
+		return false;
+	}
+	if (type == ARDOUR::MidiPitchBenderAutomation) {
+		if (natural < -8192.0 || natural > 8191.0) {
+			err = "bend value must be between -8192 and 8191";
+			return false;
+		}
+		out = natural + 8192.0;
+		return true;
+	}
+	if (natural < 0.0 || natural > 127.0) {
+		err = "value must be between 0 and 127";
+		return false;
+	}
+	out = natural;
+	return true;
+}
+
+static std::shared_ptr<ARDOUR::MidiRegion>
+hx_midi_cc_region (const pt::ptree& root, std::string& err)
+{
+	const std::string rid = hx_arg_string (root, { "region_id", "regionId" }).value_or ("");
+	if (rid.empty ()) {
+		err = "Missing region_id";
+		return std::shared_ptr<ARDOUR::MidiRegion> ();
+	}
+	const std::shared_ptr<ARDOUR::Region> region = region_by_mcp_id (rid);
+	if (!region) {
+		err = "region_id not found";
+		return std::shared_ptr<ARDOUR::MidiRegion> ();
+	}
+	const std::shared_ptr<ARDOUR::MidiRegion> mr = std::dynamic_pointer_cast<ARDOUR::MidiRegion> (region);
+	if (!mr) {
+		err = "region_id is not a MIDI region";
+	}
+	return mr;
+}
+
+static bool
+hx_midi_cc_range_args (const pt::ptree& root, std::optional<double>& start, std::optional<double>& end, std::string& err)
+{
+	if (!hx_arg_number (root, { "start_beats", "startBeats" }, start) || !hx_arg_number (root, { "end_beats", "endBeats" }, end)) {
+		err = "start_beats and end_beats must be numbers";
+		return false;
+	}
+	if ((start && *start < 0.0) || (end && *end < 0.0)) {
+		err = "start_beats and end_beats must be 0 or more";
+		return false;
+	}
+	if (start && end && *end < *start) {
+		err = "end_beats must not be before start_beats";
+		return false;
+	}
+	return true;
+}
+
+static bool
+hx_midi_cc_int_filter (const pt::ptree& root, const std::string& key, int lo, int hi, std::set<int>& out, bool& has, std::string& err)
+{
+	has = false;
+	out.clear ();
+	boost::optional<const pt::ptree&> arr = root.get_child_optional ("params.arguments." + key);
+	if (!arr) {
+		return true;
+	}
+	has = true;
+	for (auto const& kv : *arr) {
+		double v = 0;
+		try {
+			const std::string s = kv.second.get_value<std::string> ();
+			size_t            pos = 0;
+			v                     = std::stod (s, &pos);
+			if (pos != s.size () || !std::isfinite (v) || v != std::floor (v) || v < lo || v > hi) {
+				err = string_compose ("%1 entries must be integers from %2 to %3", key, lo, hi);
+				return false;
+			}
+		} catch (...) {
+			err = string_compose ("%1 entries must be integers from %2 to %3", key, lo, hi);
+			return false;
+		}
+		out.insert ((int)v);
+	}
+	return true;
+}
+
+static bool
+hx_midi_cc_parse_points (const pt::ptree& root, std::vector<std::pair<double, double>>& out, std::string& err)
+{
+	boost::optional<const pt::ptree&> pn = root.get_child_optional ("params.arguments.points");
+	if (!pn) {
+		err = "Missing points array ([{\"beat\": b, \"value\": v}, ...])";
+		return false;
+	}
+	auto num = [] (const pt::ptree& n, double& v) -> bool {
+		const std::string s = n.get_value<std::string> ();
+		if (s.empty () || s == "null" || s == "true" || s == "false") {
+			return false;
+		}
+		size_t pos = 0;
+		try {
+			const double d = std::stod (s, &pos);
+			if (pos != s.size () || !std::isfinite (d)) {
+				return false;
+			}
+			v = d;
+			return true;
+		} catch (...) {
+			return false;
+		}
+	};
+	for (auto const& kv : *pn) {
+		const pt::ptree& p = kv.second;
+		double           b = 0, v = 0;
+		bool             ok1 = false, ok2 = false;
+		if (p.find ("beat") != p.not_found () || p.find ("value") != p.not_found ()) {
+			if (p.find ("beat") == p.not_found () || p.find ("value") == p.not_found ()) {
+				err = "each point needs beat and value";
+				return false;
+			}
+			ok1 = num (p.find ("beat")->second, b);
+			ok2 = num (p.find ("value")->second, v);
+		} else {
+			std::vector<const pt::ptree*> e;
+			for (auto const& c : p) {
+				e.push_back (&c.second);
+			}
+			if (e.size () != 2) {
+				err = "each point is {\"beat\": b, \"value\": v} or [b, v]";
+				return false;
+			}
+			ok1 = num (*e[0], b);
+			ok2 = num (*e[1], v);
+		}
+		if (!ok1 || !ok2) {
+			err = "point beat and value must be numbers";
+			return false;
+		}
+		if (b < 0.0) {
+			err = "point beats must be 0 or more";
+			return false;
+		}
+		out.push_back (std::make_pair (b, v));
+	}
+	if (out.size () > 20000) {
+		err = "at most 20000 points per call";
+		return false;
+	}
+	std::stable_sort (out.begin (), out.end (), [] (auto const& x, auto const& y) { return x.first < y.first; });
+	return true;
+}
+
+static bool
+hx_midi_cc_target_args (const pt::ptree& root, int& channel, std::string& kind, ARDOUR::AutomationType& type, int& controller, std::string& err)
+{
+	std::optional<double> ch;
+	if (!hx_arg_number (root, { "channel" }, ch) || !ch || *ch != std::floor (*ch) || *ch < 1 || *ch > 16) {
+		err = "channel must be an integer from 1 to 16";
+		return false;
+	}
+	channel = (int)*ch;
+
+	kind = hx_arg_string (root, { "kind" }).value_or ("");
+	if (!hx_midi_cc_kind_to_type (kind, type)) {
+		err = "kind must be cc, bend, pressure, or poly_pressure";
+		return false;
+	}
+
+	std::optional<double> cc;
+	if (!hx_arg_number (root, { "controller" }, cc)) {
+		err = "controller must be an integer from 0 to 127";
+		return false;
+	}
+	if (type == ARDOUR::MidiCCAutomation) {
+		if (!cc || *cc != std::floor (*cc) || *cc < 0 || *cc > 127) {
+			err = "controller (0..127) is required when kind is cc";
+			return false;
+		}
+		controller = (int)*cc;
+	} else {
+		if (cc) {
+			err = "controller is only used when kind is cc";
+			return false;
+		}
+		controller = 0;
+	}
+	return true;
+}
+
+static std::string
+hx_midi_cc_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	(void)session;
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "channels", "controllers", "include_bend", "includeBend", "include_pressure", "includePressure", "start_beats", "startBeats", "end_beats", "endBeats" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::set<int> channels, controllers;
+	bool          has_channels = false, has_controllers = false;
+	if (!hx_midi_cc_int_filter (root, "channels", 1, 16, channels, has_channels, err) ||
+	    !hx_midi_cc_int_filter (root, "controllers", 0, 127, controllers, has_controllers, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> start_beats, end_beats;
+	if (!hx_midi_cc_range_args (root, start_beats, end_beats, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	const bool include_bend     = hx_arg_bool (root, { "include_bend", "includeBend" }, true);
+	const bool include_pressure = hx_arg_bool (root, { "include_pressure", "includePressure" }, true);
+
+	return hx_run_on_ui (loop, id, 5000, [=] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiRegion> mr = hx_midi_cc_region (root, err);
+		if (!mr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MidiModel> model = mr->model ();
+		if (!model) {
+			return jsonrpc_error (id, -32000, "MIDI region model not available");
+		}
+
+		std::ostringstream ss;
+		ss << "{\"regionId\":\"" << json_escape (mr->id ().to_s ()) << "\",\"lists\":[";
+		size_t list_count = 0;
+
+		const Evoral::ControlSet::Controls& controls = model->controls ();
+		for (auto const& kv : controls) {
+			const Evoral::Parameter& param = kv.first;
+			const ARDOUR::AutomationType type = (ARDOUR::AutomationType)param.type ();
+			const std::string kind = hx_midi_cc_type_to_kind (type);
+			if (kind.empty ()) {
+				continue;
+			}
+			if (type == ARDOUR::MidiPitchBenderAutomation && !include_bend) {
+				continue;
+			}
+			if ((type == ARDOUR::MidiChannelPressureAutomation || type == ARDOUR::MidiNotePressureAutomation) && !include_pressure) {
+				continue;
+			}
+			const int ch = (int)param.channel () + 1;
+			if (has_channels && channels.find (ch) == channels.end ()) {
+				continue;
+			}
+			if (type == ARDOUR::MidiCCAutomation && has_controllers && controllers.find ((int)param.id ()) == controllers.end ()) {
+				continue;
+			}
+			std::shared_ptr<ARDOUR::AutomationList> al = std::dynamic_pointer_cast<ARDOUR::AutomationList> (kv.second->list ());
+			if (!al || al->empty ()) {
+				continue;
+			}
+
+			std::vector<std::pair<double, double>> pts;
+			for (auto it = al->begin (); it != al->end (); ++it) {
+				const Temporal::Beats rb = mr->source_beats_to_region_time ((*it)->when.beats ()).beats ();
+				const double          b  = hx_beats_double (rb);
+				if (start_beats && b < *start_beats - 1e-9) {
+					continue;
+				}
+				if (end_beats && b > *end_beats + 1e-9) {
+					continue;
+				}
+				pts.push_back (std::make_pair (b, hx_midi_cc_natural (type, (*it)->value)));
+			}
+			if (pts.empty ()) {
+				continue;
+			}
+
+			ss << (list_count ? "," : "") << "{\"channel\":" << ch << ",\"kind\":\"" << kind << "\"";
+			if (type == ARDOUR::MidiCCAutomation) {
+				ss << ",\"controller\":" << param.id ();
+			}
+			const std::string interp = (al->interpolation () == Evoral::ControlList::Discrete) ? "discrete" : "linear";
+			ss << ",\"interpolation\":\"" << interp << "\",\"points\":[";
+			for (size_t i = 0; i < pts.size (); ++i) {
+				ss << (i ? "," : "") << "{\"beat\":" << hx_auto_num (pts[i].first, 6) << ",\"value\":" << hx_auto_num (pts[i].second, 4) << "}";
+			}
+			ss << "]}";
+			++list_count;
+		}
+		ss << "],\"count\":" << list_count << "}";
+		return hx_result (id, string_compose ("%1 MIDI controller lists in region %2", list_count, mr->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_midi_cc_write (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "channel", "kind", "controller", "points", "mode", "start_beats", "startBeats", "end_beats", "endBeats", "discrete" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	int                    channel = 1, controller = 0;
+	std::string            kind;
+	ARDOUR::AutomationType type = ARDOUR::NullAutomation;
+	if (!hx_midi_cc_target_args (root, channel, kind, type, controller, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::string mode = hx_arg_string (root, { "mode" }).value_or ("replace-range");
+	std::replace (mode.begin (), mode.end (), '_', '-');
+	if (mode != "replace-range" && mode != "replace-all") {
+		return jsonrpc_error (id, -32602, "mode must be replace-range or replace-all");
+	}
+	std::optional<double> start_beats, end_beats;
+	if (!hx_midi_cc_range_args (root, start_beats, end_beats, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (mode == "replace-all" && (start_beats || end_beats)) {
+		return jsonrpc_error (id, -32602, "start_beats and end_beats go with mode replace-range");
+	}
+	std::vector<std::pair<double, double>> pts;
+	if (!hx_midi_cc_parse_points (root, pts, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (pts.empty () && mode == "replace-range" && !(start_beats && end_beats)) {
+		return jsonrpc_error (id, -32602, "No points: give points, or start_beats and end_beats (or use midi_cc_clear)");
+	}
+	if (mode == "replace-range") {
+		for (auto const& p : pts) {
+			if ((start_beats && p.first < *start_beats - 1e-9) || (end_beats && p.first > *end_beats + 1e-9)) {
+				return jsonrpc_error (id, -32602, string_compose ("point at beat %1 is outside start_beats .. end_beats", hx_auto_num (p.first, 4)));
+			}
+		}
+	}
+	std::vector<std::pair<double, double>> internal_pts;
+	internal_pts.reserve (pts.size ());
+	for (size_t i = 0; i < pts.size (); ++i) {
+		double iv = 0;
+		if (!hx_midi_cc_internal (type, pts[i].second, iv, err)) {
+			return jsonrpc_error (id, -32602, string_compose ("point %1 (beat %2): %3", i + 1, hx_auto_num (pts[i].first, 4), err));
+		}
+		internal_pts.push_back (std::make_pair (pts[i].first, iv));
+	}
+	const bool has_discrete = root.get_child_optional ("params.arguments.discrete").is_initialized ();
+	const bool discrete     = has_discrete ? hx_arg_bool (root, { "discrete" }, false) : false;
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiRegion> mr = hx_midi_cc_region (root, err);
+		if (!mr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MidiModel>  model = mr->model ();
+		std::shared_ptr<ARDOUR::MidiSource> msrc  = mr->midi_source ();
+		if (!model || !msrc) {
+			return jsonrpc_error (id, -32000, "MIDI region model not available");
+		}
+
+		const Evoral::Parameter                  param (type, (uint8_t)(channel - 1), type == ARDOUR::MidiCCAutomation ? (uint32_t)controller : 0);
+		std::shared_ptr<ARDOUR::AutomationControl> ctl = model->automation_control (param, true);
+		if (!ctl || !ctl->alist ()) {
+			return jsonrpc_error (id, -32000, "Could not open MIDI controller list");
+		}
+		std::shared_ptr<ARDOUR::AutomationList> al = ctl->alist ();
+
+		std::vector<std::pair<Temporal::Beats, double>> nw;
+		nw.reserve (internal_pts.size ());
+		for (auto const& p : internal_pts) {
+			nw.push_back (std::make_pair (mr->region_beats_to_source_beats (Temporal::Beats::from_double (p.first)), p.second));
+		}
+
+		std::vector<std::pair<Temporal::Beats, double>> fin;
+		size_t                                          removed = 0;
+		if (mode == "replace-all") {
+			removed = al->size ();
+			fin     = nw;
+		} else {
+			const double lo = start_beats ? *start_beats : internal_pts.front ().first;
+			const double hi = end_beats ? *end_beats : internal_pts.back ().first;
+			std::vector<std::pair<Temporal::Beats, double>> before_range, after_range;
+			for (auto it = al->begin (); it != al->end (); ++it) {
+				const double b = hx_beats_double (mr->source_beats_to_region_time ((*it)->when.beats ()).beats ());
+				if (b < lo - 1e-9) {
+					before_range.push_back (std::make_pair ((*it)->when.beats (), (*it)->value));
+				} else if (b > hi + 1e-9) {
+					after_range.push_back (std::make_pair ((*it)->when.beats (), (*it)->value));
+				} else {
+					++removed;
+				}
+			}
+			fin.reserve (before_range.size () + nw.size () + after_range.size ());
+			fin.insert (fin.end (), before_range.begin (), before_range.end ());
+			fin.insert (fin.end (), nw.begin (), nw.end ());
+			fin.insert (fin.end (), after_range.begin (), after_range.end ());
+		}
+
+		XMLNode& before_state = al->get_state ();
+		al->freeze ();
+		al->clear ();
+		for (auto const& e : fin) {
+			al->fast_simple_add (Temporal::timepos_t (e.first), e.second);
+		}
+		al->thaw ();
+		if (has_discrete) {
+			al->set_interpolation (discrete ? Evoral::ControlList::Discrete : Evoral::ControlList::Linear);
+		}
+		XMLNode& after_state = al->get_state ();
+
+		sess->begin_reversible_command ("edit midi controller");
+		sess->add_command (new MementoCommand<ARDOUR::AutomationList> (
+		    new ARDOUR::MidiAutomationListBinder (*msrc.get (), param),
+		    &before_state,
+		    &after_state));
+		sess->commit_reversible_command ();
+		model->set_edited (true);
+		sess->set_dirty ();
+
+		const std::string interp = (al->interpolation () == Evoral::ControlList::Discrete) ? "discrete" : "linear";
+		std::ostringstream ss;
+		ss << "{\"regionId\":\"" << json_escape (mr->id ().to_s ()) << "\",\"channel\":" << channel << ",\"kind\":\"" << kind << "\"";
+		if (type == ARDOUR::MidiCCAutomation) {
+			ss << ",\"controller\":" << controller;
+		}
+		ss << ",\"interpolation\":\"" << interp << "\",\"mode\":\"" << mode << "\",\"pointCount\":" << al->size ()
+		   << ",\"written\":" << nw.size () << ",\"removed\":" << removed << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Wrote %1 points to MIDI %2 ch %3 (%4 total)", nw.size (), kind, channel, al->size ()), ss.str ());
+	});
+}
+
+static std::string
+hx_midi_cc_clear (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad, err;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "channel", "kind", "controller", "start_beats", "startBeats", "end_beats", "endBeats" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	int                    channel = 1, controller = 0;
+	std::string            kind;
+	ARDOUR::AutomationType type = ARDOUR::NullAutomation;
+	if (!hx_midi_cc_target_args (root, channel, kind, type, controller, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	std::optional<double> start_beats, end_beats;
+	if (!hx_midi_cc_range_args (root, start_beats, end_beats, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [=] () -> std::string {
+		std::string                         err;
+		std::shared_ptr<ARDOUR::MidiRegion> mr = hx_midi_cc_region (root, err);
+		if (!mr) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MidiModel>  model = mr->model ();
+		std::shared_ptr<ARDOUR::MidiSource> msrc  = mr->midi_source ();
+		if (!model || !msrc) {
+			return jsonrpc_error (id, -32000, "MIDI region model not available");
+		}
+
+		const Evoral::Parameter                  param (type, (uint8_t)(channel - 1), type == ARDOUR::MidiCCAutomation ? (uint32_t)controller : 0);
+		std::shared_ptr<ARDOUR::AutomationControl> ctl = model->automation_control (param, false);
+		if (!ctl || !ctl->alist () || ctl->alist ()->empty ()) {
+			std::ostringstream ss;
+			ss << "{\"regionId\":\"" << json_escape (mr->id ().to_s ()) << "\",\"channel\":" << channel << ",\"kind\":\"" << kind << "\"";
+			if (type == ARDOUR::MidiCCAutomation) {
+				ss << ",\"controller\":" << controller;
+			}
+			ss << ",\"pointCount\":0,\"removed\":0,\"undoable\":false}";
+			return hx_result (id, string_compose ("No points to clear on MIDI %1 ch %2", kind, channel), ss.str ());
+		}
+
+		std::shared_ptr<ARDOUR::AutomationList> al = ctl->alist ();
+		std::vector<std::pair<Temporal::Beats, double>> keep;
+		size_t                                          removed = 0;
+		if (!start_beats && !end_beats) {
+			removed = al->size ();
+		} else {
+			for (auto it = al->begin (); it != al->end (); ++it) {
+				const double b = hx_beats_double (mr->source_beats_to_region_time ((*it)->when.beats ()).beats ());
+				const bool   in_range = (!start_beats || b >= *start_beats - 1e-9) && (!end_beats || b <= *end_beats + 1e-9);
+				if (in_range) {
+					++removed;
+				} else {
+					keep.push_back (std::make_pair ((*it)->when.beats (), (*it)->value));
+				}
+			}
+		}
+
+		bool undoable = false;
+		if (removed > 0) {
+			XMLNode& before_state = al->get_state ();
+			al->freeze ();
+			al->clear ();
+			for (auto const& e : keep) {
+				al->fast_simple_add (Temporal::timepos_t (e.first), e.second);
+			}
+			al->thaw ();
+			XMLNode& after_state = al->get_state ();
+
+			sess->begin_reversible_command ("clear midi controller");
+			sess->add_command (new MementoCommand<ARDOUR::AutomationList> (
+			    new ARDOUR::MidiAutomationListBinder (*msrc.get (), param),
+			    &before_state,
+			    &after_state));
+			sess->commit_reversible_command ();
+			model->set_edited (true);
+			sess->set_dirty ();
+			undoable = true;
+		}
+
+		std::ostringstream ss;
+		ss << "{\"regionId\":\"" << json_escape (mr->id ().to_s ()) << "\",\"channel\":" << channel << ",\"kind\":\"" << kind << "\"";
+		if (type == ARDOUR::MidiCCAutomation) {
+			ss << ",\"controller\":" << controller;
+		}
+		ss << ",\"pointCount\":" << al->size () << ",\"removed\":" << removed << ",\"undoable\":" << (undoable ? "true" : "false") << "}";
+		return hx_result (id, string_compose ("Cleared %1 points from MIDI %2 ch %3 (%4 remaining)", removed, kind, channel, al->size ()), ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_midi_cc_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_cc/list") {
+		response = hx_guarded (id, [&] () { return hx_midi_cc_list (session, loop, root, id); });
+	} else if (tool_name == "midi_cc/write") {
+		response = hx_guarded (id, [&] () { return hx_midi_cc_write (session, loop, root, id); });
+	} else if (tool_name == "midi_cc/clear") {
+		response = hx_guarded (id, [&] () { return hx_midi_cc_clear (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix MIDI CC ---- */
+
 
 } // namespace
 
@@ -15090,6 +15678,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_midi_cc_tool_response; /* Hypnomix: MIDI CC, bend, pressure */
+		if (dispatch_hx_midi_cc_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_cc_tool_response)) {
+			return hx_midi_cc_tool_response;
 		}
 
 		std::string midi_region_tool_response;

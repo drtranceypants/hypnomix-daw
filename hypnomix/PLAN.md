@@ -58,6 +58,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   feeder facts so the app can keep automation off a mixed bus); `tempo_get_map`, `tempo_set_points` (ramps, one undo
   step), `tempo_set_meter`. Tests `hypnomix/tests/automation_test.py`, `tempo_test.py`; `libs/surfaces/mcp_http/README.md`.
 
+- **MIDI CC, pitch bend and pressure over MCP** (branch `neon/r11-midi-cc`): `midi_cc_list`, `midi_cc_write`
+  (`replace-range` / `replace-all`, optional `discrete`, natural units 0..127 and bend -8192..8191, one undo step via
+  `MidiAutomationListBinder`, leaves other channels / MPE member channels untouched), `midi_cc_clear` (one undo step).
+  Test `hypnomix/tests/midi_cc_test.py`; `libs/surfaces/mcp_http/README.md`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 
