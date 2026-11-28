@@ -8,15 +8,10 @@ With engine smoke on port 5124:
   python3 hypnomix/tests/test_hx_sampler.py --engine hypnomix/engine/engine-dev --port 5124 --scratch /tmp/hx-sampler
 """
 import argparse
-import json
-import os
-import re
 import struct
-import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -139,87 +134,61 @@ def test_offline():
     print("PASS offline hx-sampler tests")
 
 
-def mcp_call(url, method, params=None, req_id=1):
-    body = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode())
-
-
-def mcp_tool(url, name, args=None, req_id=1):
-    res = mcp_call(url, "tools/call", {"name": name, "arguments": args or {}}, req_id=req_id)
-    assert "error" not in res, f"MCP error in {name}: {res}"
-    return res["result"]
-
-
 def test_engine(engine_bin, port, scratch):
-    scratch = Path(scratch)
+    """plugin_list_available lists the sampler, plugin_add_by_plugin_id adds it to a MIDI track in a new Demo
+    session, plugin_set_property loads a sample (refusing an unknown property), and the saved session keeps it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "mpe"))
+    from mpe_engine import Engine, EngineError
+
+    scratch = Path(scratch).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     sess_dir = scratch / "Demo"
     wav_path = scratch / "kick.wav"
     write_wav_f32(wav_path, np.full((512, 2), 0.25, dtype=np.float32), 48000)
 
-    env = os.environ.copy()
-    env["HOME"] = str(scratch / "home")
-    env["HYPNOMIX_HOME"] = str(scratch / "hx-home")
-    env["HYPNOMIX_APP_HOME"] = str(scratch / "hx-app-home")
-    env["HYPNOMIX_DISKCARE"] = "off"
-    for k in ("HOME", "HYPNOMIX_HOME", "HYPNOMIX_APP_HOME"):
-        Path(env[k]).mkdir(parents=True, exist_ok=True)
-
-    log_path = scratch / "engine.log"
-    with open(log_path, "w") as logf:
-        proc = subprocess.Popen(
-            [str(engine_bin), "--new", "--backend", "None (Dummy)", "--port", str(port),
-             "--no-websockets", str(sess_dir), "Demo"],
-            stdout=logf, stderr=subprocess.STDOUT, env=env,
-        )
+    eng = Engine(str(engine_bin), port, str(scratch / "home"), str(scratch / "engine.log"))
+    eng.start(["--new", "--rate", "48000", str(sess_dir), "Demo"])
     try:
-        url = f"http://127.0.0.1:{port}/mcp"
-        ready = False
-        for _ in range(120):
-            if log_path.exists() and "HYPNOMIX-ENGINE READY" in log_path.read_text():
-                ready = True
+        lst = eng.call("plugin_list_available", {"search": "HypnoMix Sampler"})
+        items = lst.get("plugins", lst) if isinstance(lst, dict) else lst
+        match = [pl for pl in items if pl.get("name") == "HypnoMix Sampler"]
+        assert match, f"HypnoMix Sampler not in plugin_list_available: {str(lst)[:400]}"
+        plugin_id = match[0].get("pluginId") or f"{match[0].get('type')}:{match[0].get('uniqueId')}"
+
+        eng.call("tracks_add", {"type": "midi", "name": "Keys", "count": 1})
+        tl = eng.call("tracks_list", {"includeHidden": True})
+        track_id = [t["id"] for t in tl.get("tracks", tl) if t.get("name") == "Keys"][0]
+        eng.call("plugin_add_by_plugin_id", {"id": track_id, "pluginId": plugin_id})
+        idx = None
+        for i in range(16):
+            try:
+                d = eng.call("plugin_get_description", {"id": track_id, "pluginIndex": i})
+            except EngineError:
                 break
-            if proc.poll() is not None:
+            if (d.get("plugin") or {}).get("name") == "HypnoMix Sampler":
+                idx = i
                 break
-            time.sleep(0.5)
-        assert ready, f"Engine did not become ready. Log:\n{log_path.read_text()}"
+        assert idx is not None, "HypnoMix Sampler was not added to the MIDI track"
 
-        # 1. plugin_list_available lists HypnoMix Sampler
-        avail = mcp_tool(url, "plugin_list_available", {"search": "HypnoMix Sampler"}, req_id=2)
-        sc = avail.get("structuredContent") or {}
-        plugins = sc.get("plugins") or []
-        match = [pl for pl in plugins if "urn:hypnomix:sampler" in str(pl.get("uniqueId", "")) or
-                 pl.get("name") == "HypnoMix Sampler"]
-        assert match, f"HypnoMix Sampler not found in plugin_list_available: {avail}"
-        plugin_id = match[0]["pluginId"]
-
-        # 2. Add MIDI track and add HypnoMix Sampler via plugin_add_by_plugin_id
-        tr = mcp_tool(url, "track_add_midi", {"name": "SamplerTrack"}, req_id=3)
-        track_id = (tr.get("structuredContent") or {}).get("id") or (tr.get("structuredContent") or {}).get("trackId")
-        assert track_id, f"Could not get MIDI track id: {tr}"
-
-        added = mcp_tool(url, "plugin_add_by_plugin_id", {"trackId": track_id, "pluginId": plugin_id}, req_id=4)
-        plugin_idx = (added.get("structuredContent") or {}).get("pluginIndex", 0)
-
-        # 3. Set sample path via plugin_set_property
-        prop_res = mcp_tool(url, "plugin_set_property", {
-            "trackId": track_id,
-            "pluginIndex": plugin_idx,
-            "propertyUri": SAMPLE_PROP,
-            "value": str(wav_path),
-            "valueType": "path",
-        }, req_id=5)
-        assert (prop_res.get("structuredContent") or {}).get("propertyUri") == SAMPLE_PROP
-
-        print("PASS engine smoke hx-sampler test")
-    finally:
-        proc.terminate()
         try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            eng.call("plugin_set_property", {"id": track_id, "pluginIndex": idx,
+                                             "propertyUri": "urn:hypnomix:sampler:nope", "value": str(wav_path)})
+            raise AssertionError("an undeclared property was not refused")
+        except EngineError:
+            pass
+
+        res = eng.call("plugin_set_property", {"id": track_id, "pluginIndex": idx, "propertyUri": SAMPLE_PROP,
+                                               "value": str(wav_path), "valueType": "path"})
+        assert res.get("propertyUri") == SAMPLE_PROP, res
+        time.sleep(2.0)  # the Dummy backend runs: the patch:Set reaches run(), the worker loads the file
+        eng.call("session_save")
+    finally:
+        eng.stop()
+
+    states = list(sess_dir.rglob("state.ttl"))
+    txt = "".join(p.read_text(errors="replace") for p in states)
+    assert SAMPLE_PROP in txt and "kick" in txt, f"the saved session does not keep the sample: {states}"
+    print("PASS engine smoke hx-sampler test")
 
 
 def main():

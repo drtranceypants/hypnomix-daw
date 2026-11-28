@@ -14951,14 +14951,21 @@ dispatch_midi_region_tool_call (ARDOUR::Session& session, const std::string& too
 static std::string
 hx_sampler_plugin_set_property (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
-	const std::string track_id     = root.get<std::string> ("params.arguments.trackId", "");
+	/* "id" like the other plugin_* tools; "trackId" kept as an alias */
+	const std::string track_id     = hx_arg_string (root, { "id", "trackId" }).value_or ("");
 	const int         plugin_index = root.get<int> ("params.arguments.pluginIndex", -1);
 	const std::string prop_uri     = root.get<std::string> ("params.arguments.propertyUri", "");
 	const std::string value_str    = root.get<std::string> ("params.arguments.value", "");
 	const std::string value_type   = root.get<std::string> ("params.arguments.valueType", "path");
 
 	if (track_id.empty () || plugin_index < 0 || prop_uri.empty ()) {
-		return jsonrpc_error (id, -32602, "Missing trackId, pluginIndex, or propertyUri");
+		return jsonrpc_error (id, -32602, "Missing id, pluginIndex, or propertyUri");
+	}
+	if (value_type != "path" && value_type != "string") {
+		return jsonrpc_error (id, -32602, "valueType must be path or string");
+	}
+	if (value_str.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing value");
 	}
 
 	ARDOUR::Session* sess = &session;
@@ -14974,6 +14981,11 @@ hx_sampler_plugin_set_property (ARDOUR::Session& session, PBD::EventLoop* loop, 
 		}
 
 		const uint32_t key = ARDOUR::URIMap::instance ().uri_to_id (prop_uri.c_str ());
+		/* only properties the plug-in declares writable (patch:writable), so a typo is refused, not "set" */
+		const ARDOUR::Plugin::PropertyDescriptors& props = pi->plugin (0)->get_supported_properties ();
+		if (props.find (key) == props.end ()) {
+			return jsonrpc_error (id, -32602, "The plug-in has no writable property " + prop_uri);
+		}
 		const ARDOUR::Variant::Type vtype = (value_type == "string") ? ARDOUR::Variant::STRING : ARDOUR::Variant::PATH;
 		const ARDOUR::Variant val (vtype, value_str);
 

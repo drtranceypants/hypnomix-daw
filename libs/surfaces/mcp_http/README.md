@@ -442,8 +442,10 @@ No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_ad
 - **HypnoMix Sampler** (`lv2:urn:hypnomix:sampler`): one-sample instrument (one-shot and classic modes, 8 fixed
   voices). Control ports: `Root Note` (0–127), `Start` (0–1), `End` (0–1), `Loop` (0/1), `Attack` (ms),
   `Release` (ms), `Gain` (dB), `One-Shot` (0/1). Load a sample via `plugin_set_property`:
-  `plugin_set_property {trackId, pluginIndex, propertyUri: "urn:hypnomix:sampler:sample", value: "/path/to/file.wav", valueType: "path"}`
-  (dispatched by `dispatch_hx_sampler_tool_call`; decodes on the LV2 worker thread, never on the audio thread).
+  `plugin_set_property {id, pluginIndex, propertyUri: "urn:hypnomix:sampler:sample", value: "/path/to/file.wav", valueType: "path"}`
+  (`trackId` is accepted as an alias of `id`; dispatched by `dispatch_hx_sampler_tool_call`; decodes on the LV2
+  worker thread, never on the audio thread). A property the plug-in does not declare `patch:writable`, an empty
+  `value` or a `valueType` other than `path`/`string` is refused with -32602.
 
 The new EQ and compressor controls come after the original ones, so the original controls keep their parameter
 indices and sessions saved before load with the new controls at defaults that sound exactly as before.

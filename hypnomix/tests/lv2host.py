@@ -450,6 +450,8 @@ class InstrumentPlugin:
         cb = _STATE_RETRIEVE_FN(_retrieve)
         feats = (C.c_void_p * 1)(None)
         self._state_iface.restore(self.h, cb, None, 0, feats)
+        # a plug-in may hand the restore to its worker (hx-sampler does): run it like a host would
+        self.flush_work()
 
     def close(self):
         if self.h:
