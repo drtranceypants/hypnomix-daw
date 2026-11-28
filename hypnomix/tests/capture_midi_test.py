@@ -126,6 +126,16 @@ SPEC_TWO_PHRASES = {
 }
 
 
+# One note held for 3 s (6 beats at 120 BPM) with no other events while it sounds: the silence
+# rule must not split it from its own note-off
+SPEC_HELD = {
+    "zone": "lower", "members": 15, "setup_tick": None, "end": 3 * BAR,
+    "notes": [
+        note(2, 62, 100, 0, 6 * PPQ),
+    ],
+}
+
+
 def get_regions(eng, track_id):
     r = eng.call("track_get_regions", {"id": track_id})
     return r.get("regions", [])
@@ -240,6 +250,25 @@ def run_tests(a, scratch):
               cap_ph.get("mode") == "playhead" and abs(cap_ph.get("startSample", 0) - 96000) < 100,
               json.dumps(cap_ph))
 
+        cap_ph_notes = len(get_notes(eng, cap_ph["regionId"]))
+
+        # trim_silence false keeps the lead-in from the bar the first note was played in
+        eng.call("transport_locate_sample", {"sample": 0})
+        eng.call("transport_play")
+        time.sleep(3.5)
+        eng.call("transport_stop")
+        time.sleep(0.3)
+        cap_nt = eng.call("midi_capture", {"track_id": rec, "at": "original_time", "trim_silence": False})
+        lead = cap_nt.get("leadInSamples", -1)
+        nt_starts = sorted(n.get("startRegionBeats") for n in get_notes(eng, cap_nt["regionId"]))
+        check("sc1: trim_silence false starts on the bar (96000) and keeps the lead-in",
+              abs(cap_nt.get("startSample", 0) - 96000) <= 1 and 0 <= lead < 4800 and len(nt_starts) == 3
+              and abs(nt_starts[0] - lead / 24000.0) <= 1.0 / PPQ + 1e-9,
+              "cap=%s starts=%s" % (json.dumps(cap_nt), nt_starts))
+        check("refused: trim_silence not a boolean",
+              is_error(eng.call_raw("midi_capture", {"track_id": rec, "trim_silence": "maybe"})))
+        check("refused: unknown argument", is_error(eng.call_raw("midi_capture", {"track_id": rec, "bogus": 1})))
+
         # Clear test
         eng.call("transport_locate_sample", {"sample": 0})
         eng.call("transport_play")
@@ -250,6 +279,19 @@ def run_tests(a, scratch):
         st_clr = eng.call("midi_capture_status", {"track_id": rec})
         check("sc1: midi_capture_clear empties ring",
               clr.get("cleared") is True and st_clr.get("events") == 0, json.dumps(clr))
+        eng.call("session_save")
+    finally:
+        eng.stop()
+
+    # The captured region and its notes survive a save and reopen
+    eng.start([snap1])
+    try:
+        rec = mpe_engine.tracks(eng)["Rec"]
+        ids_after = [r.get("regionId", r.get("id")) for r in get_regions(eng, rec)]
+        kept = cap_ph["regionId"] in ids_after
+        n_after = len(get_notes(eng, cap_ph["regionId"])) if kept else -1
+        check("sc1: captured region and notes survive save and reopen",
+              kept and n_after == cap_ph_notes == 3, "kept=%s notes=%s/%s" % (kept, n_after, cap_ph_notes))
     finally:
         eng.stop()
 
@@ -283,6 +325,36 @@ def run_tests(a, scratch):
         check("sc2: 2 s phrase split captures only the second phrase (pitches 72, 76)",
               cap2.get("noteOns") == 2 and pitches2 == [72, 76],
               "cap=%s notes=%s" % (json.dumps(cap2), pitches2))
+    finally:
+        eng.stop()
+
+    # Scenario 3: a note held longer than 2 s stays in one phrase with its note-off
+    d3 = os.path.join(scratch, "sc3", "Demo")
+    mid3 = os.path.join(scratch, "held.mid")
+    mpe_smf.write(mid3, SPEC_HELD)
+    snap3 = mpe_engine.prepare(base, d3, mid3, SPEC_HELD["end"], BAR, discrete=True)
+    x3 = open(snap3).read().replace('<Connection other="%s"/>' % LOOP_OUT, "")
+    x3, k3 = re.subn(r'(<Port name="Src/midi_out 1" type="midi" direction="Output">)<Connection other="Rec/midi_in 1"/>',
+                     r'\1<Connection other="%s"/>' % LOOP_OUT, x3)
+    open(snap3, "w").write(x3)
+
+    eng.start([snap3])
+    try:
+        rec = mpe_engine.tracks(eng)["Rec"]
+        eng.call("midi_track_connect_input", {"track_id": rec, "port": LOOP_IN, "exclusive": True})
+        eng.call("track_set_rec_enable", {"id": rec, "value": False})
+        eng.call("midi_capture_clear", {"track_id": rec})
+        eng.call("transport_locate_sample", {"sample": 0})
+        eng.call("transport_play")
+        time.sleep(6.0)
+        eng.call("transport_stop")
+        time.sleep(0.3)
+        cap3 = eng.call("midi_capture", {"track_id": rec})
+        notes3 = get_notes(eng, cap3["regionId"])
+        lens3 = [n.get("lengthBeats") for n in notes3]
+        check("sc3: a note held over 3 s is captured whole (about 6 beats)",
+              k3 == 1 and cap3.get("noteOns") == 1 and len(notes3) == 1 and abs((lens3[0] or 0) - 6.0) <= 2.0 / PPQ,
+              "cap=%s lengths=%s" % (json.dumps(cap3), lens3))
     finally:
         eng.stop()
 

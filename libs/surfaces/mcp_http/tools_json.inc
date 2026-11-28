@@ -7605,7 +7605,7 @@ R"mcp(
           },
           "trim_silence": {
             "type": "boolean",
-            "description": "Trim leading silence before the first event of the captured phrase (default true)."
+            "description": "true (default): the region starts on the first captured event. false: keep the lead-in from the start of the bar the first note was played in (phrases played while the transport was rolling)."
           }
         },
         "required": ["track_id"],

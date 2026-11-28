@@ -9996,13 +9996,37 @@ hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		const uint32_t rate        = mt->capture_ring ()->sample_rate ();
 		const int64_t  gap_samples = (int64_t)rate * 2; /* 2 s gap ends a phrase */
 
-		/* Split into phrases separated by >= 2 s and pick the most recent phrase with at least one note-on */
+		/* Split into phrases separated by >= 2 s of silence and pick the most recent phrase with at least
+		 * one note-on. A gap only ends a phrase when no note is held over it, so a long held note or chord
+		 * stays in one phrase together with its note-offs. */
+		std::vector<bool> boundary (evs.size (), false); /* boundary[i]: a new phrase starts at event i */
+		{
+			std::vector<int> held (16 * 128, 0);
+			int              held_total = 0;
+			for (size_t i = 0; i < evs.size (); ++i) {
+				if (i > 0 && held_total == 0 && (evs[i].engine_time - evs[i - 1].engine_time) >= gap_samples) {
+					boundary[i] = true;
+				}
+				const auto& e = evs[i];
+				if (e.size >= 3) {
+					const uint8_t st  = e.data[0] & 0xf0;
+					const int     key = (e.data[0] & 0x0f) * 128 + (e.data[1] & 0x7f);
+					if (st == 0x90 && e.data[2] > 0) {
+						++held[key];
+						++held_total;
+					} else if ((st == 0x80 || st == 0x90) && held[key] > 0) {
+						--held[key];
+						--held_total;
+					}
+				}
+			}
+		}
 		size_t p_start = 0, p_end = 0;
 		bool   found = false;
 		size_t seg_end = evs.size ();
 		while (seg_end > 0) {
 			size_t seg_start = seg_end - 1;
-			while (seg_start > 0 && (evs[seg_start].engine_time - evs[seg_start - 1].engine_time) < gap_samples) {
+			while (seg_start > 0 && !boundary[seg_start]) {
 				--seg_start;
 			}
 			bool has_note_on = false;
@@ -10029,8 +10053,18 @@ hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 
 		Temporal::TempoMap::SharedPtr tmap = Temporal::TempoMap::use ();
 		samplepos_t                   region_start = 0;
+		/* trim_silence false keeps the lead-in from the start of the bar the first note was played in
+		 * (only known for a phrase played while rolling); true starts the region on the first event. */
+		samplecnt_t lead = 0;
+		if (!trim_silence && phrase_rolling) {
+			const samplepos_t        first_ts = std::max<samplepos_t> (0, evs[p_start].transport_sample);
+			const Temporal::BBT_Time fbbt     = tmap->bbt_at (Temporal::timepos_t (first_ts));
+			const samplepos_t        fbar     = tmap->sample_at (Temporal::BBT_Argument (fbbt.bars, 1, 0));
+			lead                              = std::max<samplecnt_t> (0, first_ts - fbar);
+		}
 		if (mode == "original_time") {
-			region_start = std::max<samplepos_t> (0, evs[p_start].transport_sample);
+			region_start = std::max<samplepos_t> (0, evs[p_start].transport_sample - lead);
+			lead         = std::max<samplepos_t> (0, evs[p_start].transport_sample) - region_start;
 		} else {
 			const samplepos_t     playhead = std::max<samplepos_t> (0, sess->transport_sample ());
 			const Temporal::BBT_Time bbt   = tmap->bbt_at (Temporal::timepos_t (playhead));
@@ -10045,7 +10079,7 @@ hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		const int64_t     first_et    = evs[p_start].engine_time;
 		const int64_t     last_et     = evs[p_end - 1].engine_time;
 		const samplecnt_t tail        = std::max<samplecnt_t> (1, (samplecnt_t)(rate / 20));
-		const samplecnt_t dur_samples = std::max<samplecnt_t> ((last_et - first_et) + tail, (samplecnt_t)(rate / 10));
+		const samplecnt_t dur_samples = std::max<samplecnt_t> (lead + (last_et - first_et) + tail, (samplecnt_t)(rate / 10));
 		const Temporal::timepos_t start_pos (region_start);
 		const Temporal::timepos_t end_pos (region_start + dur_samples);
 		const Temporal::timecnt_t region_length = start_pos.distance (end_pos);
@@ -10072,7 +10106,7 @@ hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 				if (e.size == 0 || e.size > 3) {
 					continue;
 				}
-				const samplepos_t ev_abs = region_start + (trim_silence ? (e.engine_time - first_et) : (e.engine_time - first_et));
+				const samplepos_t ev_abs = region_start + lead + (e.engine_time - first_et);
 				Temporal::Beats   rel_b  = tmap->quarters_at (Temporal::timepos_t (ev_abs)) - start_beats;
 				if (rel_b < Temporal::Beats ()) {
 					rel_b = Temporal::Beats ();
@@ -10128,6 +10162,7 @@ hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		   << "\",\"mode\":\"" << mode
 		   << "\",\"startSample\":" << region->position_sample ()
 		   << ",\"lengthSamples\":" << region->length_samples ()
+		   << ",\"leadInSamples\":" << lead
 		   << ",\"events\":" << written_events
 		   << ",\"noteOns\":" << note_ons
 		   << ",\"undoable\":true}";
