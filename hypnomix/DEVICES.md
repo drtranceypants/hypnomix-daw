@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -118,6 +119,13 @@ exist with the original controls at their old numbers. In the engine by `hypnomi
 saturator reports 48 samples, `hypnomix_devices_mcp.py build` builds the chain (Glue with Range 3 dB and Auto
 Release, Warmth switched off), it all comes back after a reopen, and a session file without the new controls
 (as one saved before) loads with them at their defaults.
+
+**Hypnomix Reverb** (`urn:hypnomix:reverb`, `libs/plugins/hx-reverb.lv2`, plain C, GPLv2+). An 8-line Feedback Delay
+Network with a normalized 8x8 Hadamard feedback matrix, 4-stage input diffusion all-passes per channel, 6-tap stereo
+early reflections, per-line frequency-dependent decay (exact mid-band RT60 with high damping frequency/ratio and low
+damping ratio), subtle LFO delay modulation, 12 dB/oct Butterworth input low/high cuts, 0-250 ms pre-delay on the wet
+path, stereo width, lossless Freeze, Dry/Wet (0 % is dry bit for bit), and Enable. Zero latency. Tested offline by
+`hypnomix/tests/test_reverb_plugin.py` (run_all `reverb_plugin`).
 
 ## Hypnomix Utility and Hypnomix Limiter (LV2, `libs/plugins/hx-*.lv2`)
 

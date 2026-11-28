@@ -74,6 +74,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Hypnomix Reverb** (branch `neon/r16-hx-reverb`, 2026-11-28): new LV2 `urn:hypnomix:reverb`
+  (`libs/plugins/hx-reverb.lv2`, plain C, GPLv2+): 8-line Hadamard FDN with input diffusion all-passes, early
+  reflections, per-line frequency-dependent decay, subtle delay modulation, 12 dB/oct input low/high cuts, 0-250 ms
+  pre-delay, stereo width, lossless Freeze, Dry/Wet, Enable, zero latency. Tested offline by
+  `hypnomix/tests/test_reverb_plugin.py` (`run_all.sh` entry `reverb_plugin`).
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

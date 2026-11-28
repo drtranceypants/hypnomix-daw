@@ -25,6 +25,7 @@ run () {   # name, command...
 
 run engine_smoke env PORT=4921 TMPDIR="$SCR/smoke" bash -c 'mkdir -p "$TMPDIR" && bash hypnomix/tests/engine_smoke.sh'
 run mastering_plugins "$PY" hypnomix/tests/test_mastering_plugins.py
+run reverb_plugin "$PY" hypnomix/tests/test_reverb_plugin.py
 run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
 # ACE EQ's cuts, ACE Compressor's Range / Auto Release / Mix, Hypnomix Saturator: offline (old sessions bit for bit
 # against the plug-ins before the change), then in the engine (catalog, latency, the chain over MCP, an old session)
