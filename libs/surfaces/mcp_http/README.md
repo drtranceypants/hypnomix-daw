@@ -618,3 +618,9 @@ In Copilot CLI:
 
 - For destructive edits (delete, move, normalize, overwrite), test first in duplicate sessions or snapshots.
 - Use `session/save` and/or `session/quick_snapshot` before large automated edits.
+
+## HypnoMix Stems Export
+
+- `stems_export`: exports multiple tracks or buses as WAV stems in one batch job (`export_status` reports per-stem progress and peak/true-peak/LUFS analysis).
+- Supported `tap` values: `dry` (before plug-ins and fader), `pre_fader` (after plug-ins, before fader), `post_fader` (track output ports), and `via_master` (solos each route through the master bus with optional `include_master_chain`, restoring solo states afterward).
+- Supports `folder`, `name_pattern` (`{name}`, `{index}`, `{tap}`), `bit_depth` (`16`/`24`/`32`), `sample_rate` (SRC), `dither`, `tail_seconds`, `range` (`start_samples`/`end_samples`), and `wait_ms`. Refuses to overwrite existing files and refuses while the transport is rolling.

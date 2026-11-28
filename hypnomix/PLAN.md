@@ -40,6 +40,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   tap on every route's PeakMeter (`libs/ardour/hx_meter_tap.cc`); MCP `meters_stream_info`, `track_bounce`,
   `session_get_card` / `session_set_card`; test `hypnomix/tests/meters_test.py`.
 
+- **Batch stems export** (branch `neon/r16-engine-stems-export`, LIVE_GAPS.md #22): MCP `stems_export` with `dry`,
+  `pre_fader` (extended `Route::add_export_point(bool pre_fader)`), `post_fader`, and `via_master` (with solo-state
+  restore and `include_master_chain`) taps, `sample_rate` SRC, `bit_depth` (16/24/32), `dither`, `tail_seconds`,
+  no-overwrite refusals, and per-stem progress/analysis in `export_status`; test `hypnomix/tests/stems_test.py`.
+
 - **Round 2 integration** (branch `round2`, 2026-11-26): `audio`, `takes`, `groups`, `meters` and `cues` merged in
   that order on top of `hypnomix` (not merged into `hypnomix` yet). 25 new MCP tools (136 in all, no duplicate
   names): takes `playlist_list`, `playlist_new`, `playlist_select`, `take_list`, `comp_range`; groups
