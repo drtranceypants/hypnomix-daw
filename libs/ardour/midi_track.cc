@@ -50,6 +50,8 @@
 #include "ardour/disk_writer.h"
 #include "ardour/event_type_map.h"
 #include "ardour/meter.h"
+#include "ardour/audioengine.h"
+#include "ardour/midi_capture_ring.h"
 #include "ardour/midi_playlist.h"
 #include "ardour/midi_port.h"
 #include "ardour/midi_region.h"
@@ -112,9 +114,38 @@ MidiTrack::MidiTrack (Session& sess, string name, TrackMode mode)
 
 MidiTrack::~MidiTrack ()
 {
+	if (std::shared_ptr<MidiPort> prev = _capture_port.lock ()) {
+		if (_capture_ring && prev->capture_ring () == _capture_ring.get ()) {
+			prev->set_capture_ring (nullptr);
+		}
+	}
+	_capture_ring.reset ();
+
 	if (_freeze_record.playlist && !_session.deletion_in_progress()) {
 		_freeze_record.playlist->release();
 	}
+}
+
+void
+MidiTrack::attach_capture_ring ()
+{
+	if (!_capture_ring || !_input) {
+		return;
+	}
+	std::shared_ptr<MidiPort> mp   = std::dynamic_pointer_cast<MidiPort> (_input->ports ()->port (DataType::MIDI, 0));
+	std::shared_ptr<MidiPort> prev = _capture_port.lock ();
+	if (prev == mp && (!mp || mp->capture_ring () == _capture_ring.get ())) {
+		return;
+	}
+	/* No process_lock here: attach runs while Session::add_routes holds it. The ring outlives
+	 * the port pointer swap (an atomic store), so the audio thread never sees a dead ring. */
+	if (prev && prev->capture_ring () == _capture_ring.get ()) {
+		prev->set_capture_ring (nullptr);
+	}
+	if (mp) {
+		mp->set_capture_ring (_capture_ring.get ());
+	}
+	_capture_port = mp;
 }
 
 int
@@ -136,6 +167,23 @@ MidiTrack::init ()
 
 	/* HypnoMix MPE: a new or replaced instrument gets the setup */
 	processors_changed.connect_same_thread (*this, std::bind (&MidiTrack::mpe_processors_changed, this, _1));
+
+	/* HypnoMix: retroactive MIDI capture ring */
+	MidiCaptureRing::Hooks hooks;
+	hooks.ctx            = this;
+	hooks.should_capture = [] (void* c) -> bool {
+		MidiTrack* mt = static_cast<MidiTrack*> (c);
+		return (mt->rec_enable_control () && mt->rec_enable_control ()->get_value () != 0) || (mt->monitoring_state () & MonitoringInput) != 0;
+	};
+	hooks.rolling = [] (void* c) -> bool {
+		return static_cast<MidiTrack*> (c)->_session.transport_rolling ();
+	};
+	hooks.transport_sample = [] (void* c) -> int64_t {
+		return static_cast<MidiTrack*> (c)->_session.transport_sample ();
+	};
+	_capture_ring.reset (new MidiCaptureRing (_session.sample_rate (), hooks));
+	attach_capture_ring ();
+	_input->changed.connect_same_thread (*this, [this] (IOChange) { attach_capture_ring (); });
 
 #ifdef HAVE_BEATBOX
 	_beatbox.reset (new BeatBox (_session));

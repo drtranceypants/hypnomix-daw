@@ -93,6 +93,7 @@
 #include "ardour/midi_track.h"
 #include "ardour/midi_port.h"      /* Hypnomix: MIDI inputs and the monitor */
 #include "ardour/midi_input_tap.h"
+#include "ardour/midi_capture_ring.h"
 #include "ardour/port_manager.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
@@ -9857,6 +9858,300 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 
 /* ---- end of Hypnomix tempo map ---- */
 
+/* ==== Hypnomix capture: midi_capture_status, midi_capture, midi_capture_clear ====
+ * Retroactive MIDI capture from each MIDI track's lock-free input ring (ardour/midi_capture_ring.h).
+ * Kept in one block so merges with other Hypnomix tool blocks stay easy. */
+
+static std::string
+hxc_capture_status (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty () || !is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id must be a decimal id string (from tracks_list)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+		if (!mt || !mt->capture_ring ()) {
+			return jsonrpc_error (id, -32602, "That track is not a MIDI track");
+		}
+		std::vector<ARDOUR::MidiCaptureRing::Event> evs;
+		mt->capture_ring ()->read_events (evs, ae->sample_time ());
+		size_t note_ons = 0;
+		for (auto const& e : evs) {
+			if (e.size >= 3 && (e.data[0] & 0xf0) == 0x90 && e.data[2] > 0) {
+				++note_ons;
+			}
+		}
+		const uint32_t rate = mt->capture_ring ()->sample_rate ();
+		const double   span = evs.size () >= 2 ? double (evs.back ().engine_time - evs.front ().engine_time) / double (rate) : 0.0;
+		const bool     mon  = (mt->rec_enable_control () && mt->rec_enable_control ()->get_value () != 0) || (mt->monitoring_state () & ARDOUR::MonitoringInput) != 0;
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (mt->id ().to_s ())
+		   << "\",\"name\":\"" << json_escape (mt->name ())
+		   << "\",\"events\":" << evs.size ()
+		   << ",\"noteOns\":" << note_ons
+		   << ",\"spanSeconds\":" << hxm_num (span, 3)
+		   << ",\"capturable\":" << (note_ons > 0 ? "true" : "false")
+		   << ",\"monitoring\":" << (mon ? "true" : "false")
+		   << ",\"maxWindowSeconds\":" << (int)ARDOUR::MidiCaptureRing::MaxWindowSeconds
+		   << ",\"capacity\":" << (int)ARDOUR::MidiCaptureRing::RingSize << "}";
+		return hx_result (id, string_compose ("%1 MIDI event(s) held (%2 note-ons)", evs.size (), note_ons), ss.str ());
+	});
+}
+
+static std::string
+hxc_capture_clear (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty () || !is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id must be a decimal id string (from tracks_list)");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, tid, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+		if (!mt || !mt->capture_ring ()) {
+			return jsonrpc_error (id, -32602, "That track is not a MIDI track");
+		}
+		std::vector<ARDOUR::MidiCaptureRing::Event> evs;
+		mt->capture_ring ()->read_events (evs, ae ? ae->sample_time () : -1);
+		mt->capture_ring ()->clear ();
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (mt->id ().to_s ())
+		   << "\",\"name\":\"" << json_escape (mt->name ())
+		   << "\",\"cleared\":true,\"previousEvents\":" << evs.size () << "}";
+		return hx_result (id, string_compose ("Cleared %1 captured MIDI event(s)", evs.size ()), ss.str ());
+	});
+}
+
+static std::string
+hxc_capture (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "at", "trim_silence", "trimSilence" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string tid = hx_arg_string (root, { "track_id", "trackId" }).value_or ("");
+	if (tid.empty () || !is_decimal_pbd_id_string (tid)) {
+		return jsonrpc_error (id, -32602, tid.empty () ? "Missing track_id" : "track_id must be a decimal id string (from tracks_list)");
+	}
+	const std::string at_arg = hx_arg_string (root, { "at" }).value_or ("");
+	if (!at_arg.empty () && at_arg != "playhead" && at_arg != "original_time") {
+		return jsonrpc_error (id, -32602, "at must be 'playhead' or 'original_time'");
+	}
+	std::optional<bool> trim_opt;
+	if (!hxm_tristate (root, { "trim_silence", "trimSilence" }, trim_opt)) {
+		return jsonrpc_error (id, -32602, "trim_silence must be true or false");
+	}
+	const bool trim_silence = trim_opt.value_or (true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, tid, at_arg, trim_silence, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		if (!ae || !ae->running ()) {
+			return jsonrpc_error (id, -32000, "The audio engine is not running");
+		}
+		std::shared_ptr<ARDOUR::Route> r = route_by_mcp_id (*sess, tid);
+		if (!r) {
+			return jsonrpc_error (id, -32602, "track_id is not a track or bus in this session");
+		}
+		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (r);
+		if (!mt || !mt->capture_ring ()) {
+			return jsonrpc_error (id, -32602, "That track is not a MIDI track");
+		}
+		std::shared_ptr<ARDOUR::Playlist> playlist = mt->playlist ();
+		if (!playlist) {
+			return jsonrpc_error (id, -32000, "Track has no active playlist");
+		}
+
+		std::vector<ARDOUR::MidiCaptureRing::Event> evs;
+		mt->capture_ring ()->read_events (evs, ae->sample_time ());
+		if (evs.empty ()) {
+			return jsonrpc_error (id, -32000, "No capturable MIDI events in the buffer");
+		}
+
+		const uint32_t rate        = mt->capture_ring ()->sample_rate ();
+		const int64_t  gap_samples = (int64_t)rate * 2; /* 2 s gap ends a phrase */
+
+		/* Split into phrases separated by >= 2 s and pick the most recent phrase with at least one note-on */
+		size_t p_start = 0, p_end = 0;
+		bool   found = false;
+		size_t seg_end = evs.size ();
+		while (seg_end > 0) {
+			size_t seg_start = seg_end - 1;
+			while (seg_start > 0 && (evs[seg_start].engine_time - evs[seg_start - 1].engine_time) < gap_samples) {
+				--seg_start;
+			}
+			bool has_note_on = false;
+			for (size_t i = seg_start; i < seg_end; ++i) {
+				if (evs[i].size >= 3 && (evs[i].data[0] & 0xf0) == 0x90 && evs[i].data[2] > 0) {
+					has_note_on = true;
+					break;
+				}
+			}
+			if (has_note_on) {
+				p_start = seg_start;
+				p_end   = seg_end;
+				found   = true;
+				break;
+			}
+			seg_end = seg_start;
+		}
+		if (!found || p_start >= p_end) {
+			return jsonrpc_error (id, -32000, "No capturable MIDI notes in the buffer");
+		}
+
+		const bool        phrase_rolling = (evs[p_start].rolling != 0);
+		const std::string mode           = at_arg.empty () ? (phrase_rolling ? "original_time" : "playhead") : at_arg;
+
+		Temporal::TempoMap::SharedPtr tmap = Temporal::TempoMap::use ();
+		samplepos_t                   region_start = 0;
+		if (mode == "original_time") {
+			region_start = std::max<samplepos_t> (0, evs[p_start].transport_sample);
+		} else {
+			const samplepos_t     playhead = std::max<samplepos_t> (0, sess->transport_sample ());
+			const Temporal::BBT_Time bbt   = tmap->bbt_at (Temporal::timepos_t (playhead));
+			const samplepos_t     bar_s    = tmap->sample_at (Temporal::BBT_Argument (bbt.bars, 1, 0));
+			const samplepos_t     next_s   = tmap->sample_at (Temporal::BBT_Argument (bbt.bars + 1, 1, 0));
+			region_start                   = (playhead - bar_s <= next_s - playhead) ? bar_s : next_s;
+			if (region_start < 0) {
+				region_start = 0;
+			}
+		}
+
+		const int64_t     first_et    = evs[p_start].engine_time;
+		const int64_t     last_et     = evs[p_end - 1].engine_time;
+		const samplecnt_t tail        = std::max<samplecnt_t> (1, (samplecnt_t)(rate / 20));
+		const samplecnt_t dur_samples = std::max<samplecnt_t> ((last_et - first_et) + tail, (samplecnt_t)(rate / 10));
+		const Temporal::timepos_t start_pos (region_start);
+		const Temporal::timepos_t end_pos (region_start + dur_samples);
+		const Temporal::timecnt_t region_length = start_pos.distance (end_pos);
+
+		std::shared_ptr<ARDOUR::MidiSource> midi_src;
+		try {
+			midi_src = sess->create_midi_source_by_stealing_name (mt);
+		} catch (...) {
+			midi_src.reset ();
+		}
+		if (!midi_src) {
+			return jsonrpc_error (id, -32000, "Failed to create MIDI source");
+		}
+		mt->mpe_prepare_source (midi_src);
+
+		const Temporal::Beats start_beats = tmap->quarters_at (start_pos);
+		size_t                written_events = 0;
+		size_t                note_ons       = 0;
+		{
+			ARDOUR::MidiSource::WriterLock lck (midi_src->mutex ());
+			midi_src->mark_streaming_midi_write_started (lck, ARDOUR::Sustained);
+			for (size_t i = p_start; i < p_end; ++i) {
+				const auto& e = evs[i];
+				if (e.size == 0 || e.size > 3) {
+					continue;
+				}
+				const samplepos_t ev_abs = region_start + (trim_silence ? (e.engine_time - first_et) : (e.engine_time - first_et));
+				Temporal::Beats   rel_b  = tmap->quarters_at (Temporal::timepos_t (ev_abs)) - start_beats;
+				if (rel_b < Temporal::Beats ()) {
+					rel_b = Temporal::Beats ();
+				}
+				Evoral::Event<Temporal::Beats> bev (Evoral::LIVE_MIDI_EVENT, rel_b, e.size, const_cast<uint8_t*> (e.data), false);
+				midi_src->append_event_beats (lck, bev);
+				++written_events;
+				if (e.size >= 3 && (e.data[0] & 0xf0) == 0x90 && e.data[2] > 0) {
+					++note_ons;
+				}
+			}
+			midi_src->mark_streaming_write_completed (lck, Temporal::timecnt_t (tmap->quarters_at (end_pos) - start_beats));
+			midi_src->load_model (lck, true);
+		}
+
+		ARDOUR::SourceList srcs;
+		srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
+		const Temporal::timecnt_t source_start (Temporal::BeatTime);
+
+		PBD::PropertyList whole_file_props;
+		whole_file_props.add (ARDOUR::Properties::start, source_start);
+		whole_file_props.add (ARDOUR::Properties::length, region_length);
+		whole_file_props.add (ARDOUR::Properties::automatic, true);
+		whole_file_props.add (ARDOUR::Properties::whole_file, true);
+		whole_file_props.add (ARDOUR::Properties::name, PBD::basename_nosuffix (midi_src->name ()));
+		whole_file_props.add (ARDOUR::Properties::opaque, sess->config.get_draw_opaque_midi_regions ());
+
+		std::shared_ptr<ARDOUR::Region> whole_file_region = ARDOUR::RegionFactory::create (srcs, whole_file_props);
+		if (!whole_file_region) {
+			return jsonrpc_error (id, -32000, "Failed to create whole-file MIDI region");
+		}
+		PBD::PropertyList playlist_region_props;
+		playlist_region_props.add (ARDOUR::Properties::name, whole_file_region->name ());
+		std::shared_ptr<ARDOUR::Region> region = ARDOUR::RegionFactory::create (whole_file_region, playlist_region_props);
+		if (!region) {
+			return jsonrpc_error (id, -32000, "Failed to create MIDI playlist region");
+		}
+
+		sess->begin_reversible_command ("capture midi");
+		playlist->clear_changes ();
+		playlist->clear_owned_changes ();
+		region->set_position (start_pos);
+		playlist->add_region (region, start_pos, 1.0, false);
+		playlist->rdiff_and_add_command (sess);
+		sess->commit_reversible_command ();
+
+		mt->capture_ring ()->clear ();
+
+		std::ostringstream ss;
+		ss << "{\"regionId\":\"" << json_escape (region->id ().to_s ())
+		   << "\",\"name\":\"" << json_escape (region->name ())
+		   << "\",\"trackId\":\"" << json_escape (mt->id ().to_s ())
+		   << "\",\"mode\":\"" << mode
+		   << "\",\"startSample\":" << region->position_sample ()
+		   << ",\"lengthSamples\":" << region->length_samples ()
+		   << ",\"events\":" << written_events
+		   << ",\"noteOns\":" << note_ons
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Captured %1 MIDI note(s) into %2", note_ons, region->name ()), ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_capture_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "midi_capture_status") {
+		response = hx_guarded (id, [&] () { return hxc_capture_status (session, loop, root, id); });
+	} else if (tool_name == "midi_capture") {
+		response = hx_guarded (id, [&] () { return hxc_capture (session, loop, root, id); });
+	} else if (tool_name == "midi_capture_clear") {
+		response = hx_guarded (id, [&] () { return hxc_capture_clear (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix capture ---- */
+
 
 } // namespace
 
@@ -15090,6 +15385,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_capture_tool_response; /* Hypnomix: retroactive MIDI capture */
+		if (dispatch_hx_capture_tool_call (_session, _event_loop, tool_name, root, id, hx_capture_tool_response)) {
+			return hx_capture_tool_response;
 		}
 
 		std::string midi_region_tool_response;

@@ -34,6 +34,7 @@ class MidiBuffer;
 class MidiEngine;
 class ScaleProvider;
 class MidiInputTap;
+class MidiCaptureRing;
 
 class LIBARDOUR_API MidiPort : public Port {
   public:
@@ -83,6 +84,10 @@ class LIBARDOUR_API MidiPort : public Port {
 	void set_input_tap (MidiInputTap* t) { _input_tap.store (t, std::memory_order_release); }
 	MidiInputTap* input_tap () const { return _input_tap.load (std::memory_order_acquire); }
 
+	/* HypnoMix: retroactive MIDI capture ring (see ardour/midi_capture_ring.h). */
+	void set_capture_ring (MidiCaptureRing* r) { _capture_ring.store (r, std::memory_order_release); }
+	MidiCaptureRing* capture_ring () const { return _capture_ring.load (std::memory_order_acquire); }
+
 	static bool sysex_midi_io_may_be_broken;
 
 protected:
@@ -100,7 +105,8 @@ private:
 	MidiFilter                  _shadow_midi_filter;
 	std::weak_ptr<MIDI::Parser> _trace_parser;
 	bool                        _data_fetched_for_cycle;
-	std::atomic<MidiInputTap*>  _input_tap; /* Hypnomix */
+	std::atomic<MidiInputTap*>    _input_tap; /* Hypnomix */
+	std::atomic<MidiCaptureRing*> _capture_ring; /* HypnoMix */
 
 	void resolve_notes (void* buffer, samplepos_t when);
 	void pull_input (pframes_t nframes, bool adjust_speed);

@@ -136,6 +136,7 @@ e2e_hollow 10/0, mcp_tools 0 failed.
 | 7. Sidechain and group tracks | done | undo (routing is outside Ardour's undo history) |
 | 8. Meter stream and song card | done | `session_export` per #22 is `session_export_mix` + `track_bounce`; the app relay is hypnomix `daw-meters` |
 | 10. Cues and A/B | done | A/B loudness matching from the meter stream (uses hypnomix's render now); racks/macros, plug-in store |
+| Capture MIDI (retroactive) | built | Per-MIDI-track lock-free capture ring + MCP `midi_capture_status`, `midi_capture`, `midi_capture_clear` (`capture_midi_test.py`) |
 
 Steps 1, 2, 4, 5, 6 and 9 were not part of round 2 (steps 2 and 5 are on `hypnomix` already: warp phase A and the
 devices; see `hypnomix/PLAN.md`, where merging `review/ardour-write` from step 1 is still listed as to do).

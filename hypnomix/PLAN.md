@@ -239,6 +239,10 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- Retroactive Capture MIDI (built): per-MIDI-track lock-free ring (`libs/ardour/ardour/midi_capture_ring.h`,
+  65536 events, 5 min window) filled on the audio thread from `MidiPort::get_midi_buffer` while armed or
+  monitoring input; MCP tools `midi_capture_status`, `midi_capture`, `midi_capture_clear`
+  (`hypnomix/tests/capture_midi_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

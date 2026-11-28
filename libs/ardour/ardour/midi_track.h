@@ -33,7 +33,9 @@ namespace ARDOUR
 {
 
 class InterThreadInfo;
+class MidiCaptureRing;
 class MidiPlaylist;
+class MidiPort;
 class RouteGroup;
 class SMFSource;
 class Session;
@@ -44,6 +46,8 @@ class LIBARDOUR_API MidiTrack : public Track
 public:
 	MidiTrack (Session&, std::string name = "", TrackMode m = Normal);
 	~MidiTrack ();
+
+	MidiCaptureRing* capture_ring () const { return _capture_ring.get (); }
 
 	int init ();
 
@@ -240,6 +244,11 @@ private:
 	bool mpe_acquire_writer (bool wait);
 	bool mpe_write_burst (uint32_t pending, uint32_t packed);
 	void mpe_processors_changed (RouteProcessorChange);
+
+	/* HypnoMix: retroactive MIDI capture ring */
+	std::unique_ptr<MidiCaptureRing> _capture_ring;
+	std::weak_ptr<MidiPort>          _capture_port;
+	void attach_capture_ring ();
 };
 
 } /* namespace ARDOUR*/
