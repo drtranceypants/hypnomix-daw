@@ -1,0 +1,166 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<urn:hypnomix:maintainer>
+    a foaf:Person ;
+    foaf:name "HypnoMix" .
+
+<urn:hypnomix:probe>
+    a lv2:Plugin, doap:Project, lv2:AnalyserPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "What it is" ;
+        lv2:symbol "role" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 19 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "auto" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "lead vocal" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "harmony" ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "double" ; rdf:value 3 ] ;
+        lv2:scalePoint [ rdfs:label "backing vocals" ; rdf:value 4 ] ;
+        lv2:scalePoint [ rdfs:label "kick" ; rdf:value 5 ] ;
+        lv2:scalePoint [ rdfs:label "snare" ; rdf:value 6 ] ;
+        lv2:scalePoint [ rdfs:label "drums" ; rdf:value 7 ] ;
+        lv2:scalePoint [ rdfs:label "percussion" ; rdf:value 8 ] ;
+        lv2:scalePoint [ rdfs:label "bass" ; rdf:value 9 ] ;
+        lv2:scalePoint [ rdfs:label "guitar" ; rdf:value 10 ] ;
+        lv2:scalePoint [ rdfs:label "acoustic guitar" ; rdf:value 11 ] ;
+        lv2:scalePoint [ rdfs:label "piano" ; rdf:value 12 ] ;
+        lv2:scalePoint [ rdfs:label "keys" ; rdf:value 13 ] ;
+        lv2:scalePoint [ rdfs:label "synth" ; rdf:value 14 ] ;
+        lv2:scalePoint [ rdfs:label "strings" ; rdf:value 15 ] ;
+        lv2:scalePoint [ rdfs:label "pad" ; rdf:value 16 ] ;
+        lv2:scalePoint [ rdfs:label "brass" ; rdf:value 17 ] ;
+        lv2:scalePoint [ rdfs:label "fx" ; rdf:value 18 ] ;
+        lv2:scalePoint [ rdfs:label "other" ; rdf:value 19 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Priority" ;
+        lv2:symbol "priority" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 2 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "normal" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "focus: others give way" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "background: gives way" ; rdf:value 2 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Protect" ;
+        lv2:symbol "protect" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Reset" ;
+        lv2:symbol "reset" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 5 ; lv2:name "Block" ; lv2:symbol "block" ; lv2:minimum 0 ; lv2:maximum 16777216 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 6 ; lv2:name "Momentary LUFS" ; lv2:symbol "momentary" ; lv2:minimum -120 ; lv2:maximum 10 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 7 ; lv2:name "Short-term LUFS" ; lv2:symbol "short_term" ; lv2:minimum -120 ; lv2:maximum 10 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 8 ; lv2:name "Integrated LUFS" ; lv2:symbol "integrated" ; lv2:minimum -120 ; lv2:maximum 10 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 9 ; lv2:name "Peak dBFS" ; lv2:symbol "peak" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 10 ; lv2:name "True peak dBTP" ; lv2:symbol "true_peak" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 11 ; lv2:name "Max true peak dBTP" ; lv2:symbol "max_true_peak" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 12 ; lv2:name "RMS dBFS" ; lv2:symbol "rms" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 13 ; lv2:name "Crest dB" ; lv2:symbol "crest" ; lv2:minimum 0 ; lv2:maximum 60 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 14 ; lv2:name "Correlation" ; lv2:symbol "correlation" ; lv2:minimum -1 ; lv2:maximum 1 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 15 ; lv2:name "Low correlation" ; lv2:symbol "low_correlation" ; lv2:minimum -1 ; lv2:maximum 1 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 16 ; lv2:name "Side vs mid dB" ; lv2:symbol "side_vs_mid" ; lv2:minimum -120 ; lv2:maximum 40 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 17 ; lv2:name "Sub dB" ; lv2:symbol "band_sub" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 18 ; lv2:name "Bass dB" ; lv2:symbol "band_bass" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 19 ; lv2:name "Upper bass dB" ; lv2:symbol "band_upper_bass" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 20 ; lv2:name "Low-mid dB" ; lv2:symbol "band_low_mid" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 21 ; lv2:name "Mid dB" ; lv2:symbol "band_mid" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 22 ; lv2:name "Upper-mid dB" ; lv2:symbol "band_upper_mid" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 23 ; lv2:name "Presence dB" ; lv2:symbol "band_presence" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 24 ; lv2:name "Air dB" ; lv2:symbol "band_air" ; lv2:minimum -120 ; lv2:maximum 20 ; unit:unit unit:db ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 25 ; lv2:name "raw kL" ; lv2:symbol "raw_kL" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 26 ; lv2:name "raw kR" ; lv2:symbol "raw_kR" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 27 ; lv2:name "raw pL" ; lv2:symbol "raw_pL" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 28 ; lv2:name "raw pR" ; lv2:symbol "raw_pR" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 29 ; lv2:name "raw rL" ; lv2:symbol "raw_rL" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 30 ; lv2:name "raw rR" ; lv2:symbol "raw_rR" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 31 ; lv2:name "raw mid" ; lv2:symbol "raw_mid" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 32 ; lv2:name "raw side" ; lv2:symbol "raw_side" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 33 ; lv2:name "raw lr" ; lv2:symbol "raw_lr" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 34 ; lv2:name "raw lowL" ; lv2:symbol "raw_lowL" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 35 ; lv2:name "raw lowR" ; lv2:symbol "raw_lowR" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 36 ; lv2:name "raw lowLR" ; lv2:symbol "raw_lowLR" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 37 ; lv2:name "raw b0" ; lv2:symbol "raw_b0" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 38 ; lv2:name "raw b1" ; lv2:symbol "raw_b1" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 39 ; lv2:name "raw b2" ; lv2:symbol "raw_b2" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 40 ; lv2:name "raw b3" ; lv2:symbol "raw_b3" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 41 ; lv2:name "raw b4" ; lv2:symbol "raw_b4" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 42 ; lv2:name "raw b5" ; lv2:symbol "raw_b5" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 43 ; lv2:name "raw b6" ; lv2:symbol "raw_b6" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [ a lv2:OutputPort, lv2:ControlPort ; lv2:index 44 ; lv2:name "raw b7" ; lv2:symbol "raw_b7" ; lv2:minimum -4 ; lv2:maximum 4 ; ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 45 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 46 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 47 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 48 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+Measures a stereo track every 100 ms (BS.1770 K-weighted loudness, sample and estimated true peak, RMS, crest,
+correlation, low-end correlation, side vs mid, 8 mid bands, and 20 raw block values) and reports through LV2
+output control ports. Audio passes through bit-exact with zero latency.
+""" ;
+
+    doap:name "Hypnomix Probe (LV2)" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:maintainer> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .
