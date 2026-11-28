@@ -69,6 +69,7 @@
 #include "ardour/graph.h"
 #include "ardour/internal_return.h"
 #include "ardour/internal_send.h"
+#include "ardour/macro_bank.h"
 #include "ardour/meter.h"
 #include "ardour/delayline.h"
 #include "ardour/midi_buffer.h"
@@ -3689,6 +3690,9 @@ Route::set_processor_state (XMLNode const& node, int version, XMLProperty const*
 				send->output()->changed.connect_same_thread (*send, std::bind (&Route::output_change_handler, this, _1));
 			}
 
+		} else if (prop->value() == "macrobank") {
+			processor.reset (new MacroBankProcessor (_session));
+			processor->set_owner (this);
 		} else if (prop->value() == "sursend") {
 			_surround_send.reset (new SurroundSend (_session, _mute_master));
 			_surround_send->set_owner (this);

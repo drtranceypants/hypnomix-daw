@@ -239,6 +239,7 @@ the same updater and the same virus-scanned release process. The full download c
   - Fixed: dense MIDI takes lost events: the capture ring (about 2500 events at 48 kHz) was written out only
     every write chunk (about 2.7 s), though `run()` asked for the butler at half full; `do_flush` now writes then
     (`dense16`, `dense16_long`).
+- Track macro controls (LIVE_GAPS #18): `MacroBankProcessor`, `MacroControl`, and `MacroBankCommand` in `libs/ardour/ardour/macro_bank.h` and `libs/ardour/macro_bank.cc` provide 8 normalized (`0..1`) macro knobs per track with `linear`/`log`/`exp` curves, inverted ranges, `MacroAutomation` (`macro:<n>`) playback, automatic pruning on plug-in removal, and one-step undo/redo via MCP `macro_list`, `macro_set`, `macro_map`, and `macro_unmap` (`hypnomix/tests/macros_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

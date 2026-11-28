@@ -99,6 +99,7 @@
 #include "ardour/audioregion.h"
 #include "ardour/auditioner.h"
 #include "ardour/automation_control.h"
+#include "ardour/macro_bank.h"
 #include "ardour/boost_debug.h"
 #include "ardour/butler.h"
 #include "ardour/control_protocol_manager.h"
@@ -2710,6 +2711,7 @@ Session::set_state (const XMLNode& node, int version)
 	/* Now that we have Routes and masters loaded, connect them if appropriate */
 
 	Slavable::Assign (_vca_manager); /* EMIT SIGNAL */
+	MacroBankProcessor::resolve_all (*this);
 
 	if (version >= 3000) {
 

@@ -62,6 +62,8 @@
 #include "ardour/audio_track.h"
 #include "ardour/audiofilesource.h"
 #include "ardour/automation_list.h"
+#include "ardour/macro_bank.h"
+#include "ardour/lv2_plugin.h"
 #include "ardour/automation_control.h" /* Hypnomix: automation tools */
 #include "ardour/export_analysis.h"
 #include "ardour/export_channel_configuration.h"
@@ -295,7 +297,8 @@ canonical_tool_name (std::string tool_name)
 		"scene", /* Hypnomix: scene_launch */
 		"ab",         /* Hypnomix: ab_list, ab_use_playlist */
 		"automation", /* Hypnomix: automation_list, automation_get, ... */
-		"tempo"       /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
+		"macro"       /* Hypnomix: macro_list, macro_set, macro_map, macro_unmap */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -8629,6 +8632,22 @@ hx_auto_controls (const std::shared_ptr<ARDOUR::Route>& r)
 			add (p, pi->automation_control (param));
 		}
 	}
+
+	if (std::shared_ptr<ARDOUR::MacroBankProcessor> bank = ARDOUR::MacroBankProcessor::find_on_route (r)) {
+		for (uint32_t i = 0; i < ARDOUR::MacroBankProcessor::NUM_MACROS; ++i) {
+			std::shared_ptr<ARDOUR::MacroControl> mc = bank->macro (i);
+			if (!mc) {
+				continue;
+			}
+			HxAuto m;
+			m.kind           = "macro";
+			m.control        = "macro:" + std::to_string (i);
+			m.name           = mc->macro_name ().empty () ? ("Macro " + std::to_string (i + 1)) : mc->macro_name ();
+			m.processor_id   = bank->id ().to_s ();
+			m.processor_name = bank->display_name ();
+			add (m, mc);
+		}
+	}
 	return v;
 }
 
@@ -8651,10 +8670,10 @@ hx_auto_find (const std::shared_ptr<ARDOUR::Route>& r, const std::string& contro
 	}
 	if (want == "trim" || want == "pan_azimuth" || want == "pan_width" || want == "gain" || want == "mute") {
 		err = "This route has no automatable " + want + " (automation_list shows what it has)";
-	} else if (want.compare (0, 5, "send:") == 0 || want.compare (0, 7, "plugin:") == 0) {
-		err = "No such control on this route: " + control + " (automation_list gives each send and plug-in parameter's control id)";
+	} else if (want.compare (0, 5, "send:") == 0 || want.compare (0, 7, "plugin:") == 0 || want.compare (0, 6, "macro:") == 0) {
+		err = "No such control on this route: " + control + " (automation_list gives each send, plug-in parameter and macro control id)";
 	} else {
-		err = "control must be gain, trim, pan_azimuth, pan_width, mute, send:<id> or plugin:<id>:<parameter> (from automation_list)";
+		err = "control must be gain, trim, pan_azimuth, pan_width, mute, send:<id>, plugin:<id>:<parameter> or macro:<n> (from automation_list)";
 	}
 	return false;
 }
@@ -8714,6 +8733,9 @@ hx_auto_unit (const HxAuto& a)
 	}
 	if (a.kind == "mute") {
 		return "toggle (0 or 1)";
+	}
+	if (a.kind == "macro") {
+		return "normalized (0..1)";
 	}
 	return "plug-in value";
 }
@@ -9856,6 +9878,486 @@ dispatch_hx_tempo_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 }
 
 /* ---- end of Hypnomix tempo map ---- */
+
+/* ==== Hypnomix macros (LIVE_GAPS #18): macro_list, macro_set, macro_map, macro_unmap
+ *
+ * Eight normalized (0..1) macro knobs per track backed by MacroBankProcessor / MacroControl.
+ * Value, map and unmap changes are each one undo step via MacroBankCommand.
+ * Each macro is also automatable through automation_list / automation_write as "macro:<n>". */
+
+static std::shared_ptr<ARDOUR::Route>
+hx_macro_route (ARDOUR::Session& session, const pt::ptree& root, std::string& err)
+{
+	std::optional<std::string> tid = hx_arg_string (root, { "track_id", "trackId" });
+	if (!tid || tid->empty ()) {
+		err = "track_id is required";
+		return std::shared_ptr<ARDOUR::Route> ();
+	}
+	std::shared_ptr<ARDOUR::Route> r;
+	if (is_decimal_pbd_id_string (*tid)) {
+		r = session.route_by_id (PBD::ID (*tid));
+	}
+	if (!r) {
+		r = session.route_by_name (*tid);
+	}
+	if (!r) {
+		err = "Track not found: " + *tid;
+	}
+	return r;
+}
+
+static bool
+hx_macro_opt_int (const pt::ptree& root, std::initializer_list<const char*> keys, int lo, int hi, std::optional<int>& out, std::string& err)
+{
+	out.reset ();
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return true;
+	}
+	for (const char* k : keys) {
+		boost::optional<const pt::ptree&> v = args->get_child_optional (k);
+		if (!v) {
+			continue;
+		}
+		std::string s = v->get_value<std::string> ();
+		if (s.empty ()) {
+			err = std::string (k) + " must be an integer";
+			return false;
+		}
+		char* end = nullptr;
+		long  n   = strtol (s.c_str (), &end, 10);
+		if (!end || *end != '\0' || n < lo || n > hi) {
+			err = string_compose ("%1 must be an integer in %2..%3", k, lo, hi);
+			return false;
+		}
+		out = (int)n;
+		return true;
+	}
+	return true;
+}
+
+static bool
+hx_macro_opt_double (const pt::ptree& root, std::initializer_list<const char*> keys, std::optional<double>& out, std::string& err)
+{
+	out.reset ();
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return true;
+	}
+	for (const char* k : keys) {
+		boost::optional<const pt::ptree&> v = args->get_child_optional (k);
+		if (!v) {
+			continue;
+		}
+		std::string s = v->get_value<std::string> ();
+		if (s.empty ()) {
+			err = std::string (k) + " must be a number";
+			return false;
+		}
+		char*  end = nullptr;
+		double d   = strtod (s.c_str (), &end);
+		if (!end || *end != '\0' || !std::isfinite (d)) {
+			err = std::string (k) + " must be a finite number";
+			return false;
+		}
+		out = d;
+		return true;
+	}
+	return true;
+}
+
+static bool
+hx_macro_opt_bool (const pt::ptree& root, std::initializer_list<const char*> keys, bool def_val, bool& out, std::string& err)
+{
+	out = def_val;
+	boost::optional<const pt::ptree&> args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return true;
+	}
+	for (const char* k : keys) {
+		boost::optional<const pt::ptree&> v = args->get_child_optional (k);
+		if (!v) {
+			continue;
+		}
+		std::string s = v->get_value<std::string> ();
+		if (s == "true" || s == "1") {
+			out = true;
+			return true;
+		}
+		if (s == "false" || s == "0") {
+			out = false;
+			return true;
+		}
+		err = std::string (k) + " must be true or false";
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_macro_one_json (const std::shared_ptr<ARDOUR::Route>& r, const std::shared_ptr<ARDOUR::MacroControl>& mc)
+{
+	std::ostringstream os;
+	os << "{\"index\":" << mc->macro_index ()
+	   << ",\"name\":\"" << json_escape (mc->macro_name ()) << "\""
+	   << ",\"value\":" << hx_auto_num (mc->get_value (), 6)
+	   << ",\"automationControl\":\"macro:" << mc->macro_index () << "\""
+	   << ",\"automationState\":\"" << json_escape (ARDOUR::auto_state_to_string (mc->automation_state ())) << "\""
+	   << ",\"targets\":[";
+	const ARDOUR::MacroControl::TargetList tlist = mc->targets ();
+	for (size_t i = 0; i < tlist.size (); ++i) {
+		const ARDOUR::MacroControl::Target& t = tlist[i];
+		if (i > 0) {
+			os << ",";
+		}
+		int         plugin_index = -1;
+		int         param_index  = -1;
+		std::string plugin_name;
+		std::string param_name;
+		double      cur_val = 0.0;
+		bool        has_val = false;
+		if (std::shared_ptr<ARDOUR::PluginInsert> pi = t.plugin_insert.lock ()) {
+			plugin_name = pi->display_name ();
+			if (r) {
+				for (uint32_t n = 0;; ++n) {
+					std::shared_ptr<ARDOUR::Processor> p = r->nth_plugin (n);
+					if (!p) {
+						break;
+					}
+					if (p->id () == pi->id ()) {
+						plugin_index = (int)n;
+						break;
+					}
+				}
+			}
+			if (std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ()) {
+				for (uint32_t ppi = 0; ppi < pip->parameter_count (); ++ppi) {
+					bool           ok  = false;
+					const uint32_t cid = pip->nth_parameter (ppi, ok);
+					if (ok && cid == t.control_id) {
+						param_index = (int)ppi;
+						break;
+					}
+				}
+				param_name = pip->describe_parameter (Evoral::Parameter (ARDOUR::PluginAutomation, 0, t.control_id));
+			}
+		}
+		if (std::shared_ptr<ARDOUR::AutomationControl> ctrl = t.control.lock ()) {
+			cur_val = ctrl->get_value ();
+			has_val = true;
+		}
+		os << "{\"mappingId\":\"" << json_escape (t.id) << "\""
+		   << ",\"processorId\":\"" << json_escape (t.processor_id.to_s ()) << "\""
+		   << ",\"pluginIndex\":" << plugin_index
+		   << ",\"pluginName\":\"" << json_escape (plugin_name) << "\""
+		   << ",\"controlId\":" << t.control_id
+		   << ",\"parameterIndex\":" << param_index
+		   << ",\"parameterName\":\"" << json_escape (param_name) << "\""
+		   << ",\"min\":" << hx_auto_num (t.min_val, 6)
+		   << ",\"max\":" << hx_auto_num (t.max_val, 6)
+		   << ",\"curve\":\"" << json_escape (ARDOUR::MacroControl::curve_to_string (t.curve)) << "\"";
+		if (has_val) {
+			os << ",\"currentValue\":" << hx_auto_num (cur_val, 6);
+		} else {
+			os << ",\"currentValue\":null";
+		}
+		os << "}";
+	}
+	os << "]}";
+	return os.str ();
+}
+
+static std::string
+hx_macro_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_macro_route (*sess, root, err);
+		if (!r) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MacroBankProcessor> bank = ARDOUR::MacroBankProcessor::find_on_route (r);
+		std::ostringstream                          os;
+		os << "{\"trackId\":\"" << json_escape (r->id ().to_s ()) << "\""
+		   << ",\"trackName\":\"" << json_escape (r->name ()) << "\""
+		   << ",\"hasBank\":" << (bank ? "true" : "false")
+		   << ",\"macros\":[";
+		for (uint32_t i = 0; i < ARDOUR::MacroBankProcessor::NUM_MACROS; ++i) {
+			if (i > 0) {
+				os << ",";
+			}
+			if (bank && bank->macro (i)) {
+				os << hx_macro_one_json (r, bank->macro (i));
+			} else {
+				os << "{\"index\":" << i
+				   << ",\"name\":\"Macro " << (i + 1) << "\""
+				   << ",\"value\":0.000000"
+				   << ",\"automationControl\":\"macro:" << i << "\""
+				   << ",\"automationState\":\"Off\""
+				   << ",\"targets\":[]}";
+			}
+		}
+		os << "]}";
+		return hx_result (id, string_compose ("Macros for track %1", r->name ()), os.str ());
+	});
+}
+
+static std::string
+hx_macro_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "macro_index", "macroIndex", "value", "name" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string           err;
+	std::optional<int>    macro_idx;
+	std::optional<double> value;
+	if (!hx_macro_opt_int (root, { "macro_index", "macroIndex" }, 0, (int)ARDOUR::MacroBankProcessor::NUM_MACROS - 1, macro_idx, err) ||
+	    !hx_macro_opt_double (root, { "value" }, value, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (!macro_idx) {
+		return jsonrpc_error (id, -32602, "macro_index is required (0..7)");
+	}
+	if (value && (*value < 0.0 || *value > 1.0)) {
+		return jsonrpc_error (id, -32602, "value must be in 0..1");
+	}
+	std::optional<std::string> name = hx_arg_string (root, { "name" });
+	if (!value && !name) {
+		return jsonrpc_error (id, -32602, "Provide at least one of value or name");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, macro_idx, value, name] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_macro_route (*sess, root, err);
+		if (!r) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MacroBankProcessor> bank = ARDOUR::MacroBankProcessor::ensure_on_route (*sess, r);
+		if (!bank) {
+			return jsonrpc_error (id, -32603, "Failed to attach macro bank to track");
+		}
+		std::shared_ptr<ARDOUR::MacroControl> mc = bank->macro ((uint32_t)*macro_idx);
+		if (!mc) {
+			return jsonrpc_error (id, -32602, "Invalid macro_index");
+		}
+
+		std::unique_ptr<XMLNode> before (bank->snapshot_state ());
+		if (name) {
+			mc->set_macro_name (*name);
+		}
+		if (value) {
+			mc->set_value (*value, PBD::Controllable::NoGroup);
+		}
+		std::unique_ptr<XMLNode> after (bank->snapshot_state ());
+
+		sess->begin_reversible_command ("set macro");
+		sess->add_command (new ARDOUR::MacroBankCommand (bank, "set macro", *before, *after));
+		sess->commit_reversible_command ();
+
+		std::string st = hx_macro_one_json (r, mc);
+		st.insert (st.size () - 1, ",\"undoable\":true");
+		return hx_result (id, string_compose ("Updated macro %1 on %2", *macro_idx, r->name ()), st);
+	});
+}
+
+static std::string
+hx_macro_map (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root,
+	                      { "track_id", "trackId", "macro_index", "macroIndex", "plugin_index", "pluginIndex", "parameter_index", "parameterIndex", "control_id", "controlId", "min", "max", "curve", "replace" },
+	                      bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string           err;
+	std::optional<int>    macro_idx, plugin_idx, param_idx, control_id;
+	std::optional<double> min_opt, max_opt;
+	bool                  replace = false;
+	if (!hx_macro_opt_int (root, { "macro_index", "macroIndex" }, 0, (int)ARDOUR::MacroBankProcessor::NUM_MACROS - 1, macro_idx, err) ||
+	    !hx_macro_opt_int (root, { "plugin_index", "pluginIndex" }, 0, 1024, plugin_idx, err) ||
+	    !hx_macro_opt_int (root, { "parameter_index", "parameterIndex" }, 0, 65535, param_idx, err) ||
+	    !hx_macro_opt_int (root, { "control_id", "controlId" }, 0, 65535, control_id, err) ||
+	    !hx_macro_opt_double (root, { "min" }, min_opt, err) ||
+	    !hx_macro_opt_double (root, { "max" }, max_opt, err) ||
+	    !hx_macro_opt_bool (root, { "replace" }, false, replace, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (!macro_idx) {
+		return jsonrpc_error (id, -32602, "macro_index is required (0..7)");
+	}
+	if (!plugin_idx) {
+		return jsonrpc_error (id, -32602, "plugin_index is required");
+	}
+	if (!param_idx && !control_id) {
+		return jsonrpc_error (id, -32602, "Provide parameter_index or control_id");
+	}
+	ARDOUR::MacroControl::CurveType curve = ARDOUR::MacroControl::Linear;
+	if (std::optional<std::string> cs = hx_arg_string (root, { "curve" })) {
+		if (!ARDOUR::MacroControl::string_to_curve (*cs, curve)) {
+			return jsonrpc_error (id, -32602, "curve must be linear, log or exp");
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, macro_idx, plugin_idx, param_idx, control_id, min_opt, max_opt, curve, replace] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_macro_route (*sess, root, err);
+		if (!r) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Processor> proc = r->nth_plugin ((uint32_t)*plugin_idx);
+		if (!proc) {
+			return jsonrpc_error (id, -32602, string_compose ("No plug-in at index %1 on track %2", *plugin_idx, r->name ()));
+		}
+		std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (proc);
+		if (!pi || !pi->plugin ()) {
+			return jsonrpc_error (id, -32602, "Processor is not a plug-in");
+		}
+		std::shared_ptr<ARDOUR::Plugin> pip = pi->plugin ();
+
+		uint32_t cid = 0;
+		if (control_id) {
+			cid = (uint32_t)*control_id;
+		} else {
+			bool ok = false;
+			cid     = pip->nth_parameter ((uint32_t)*param_idx, ok);
+			if (!ok) {
+				return jsonrpc_error (id, -32602, string_compose ("No parameter at index %1", *param_idx));
+			}
+		}
+		if (!pip->parameter_is_input (cid) || !pip->parameter_is_control (cid)) {
+			return jsonrpc_error (id, -32602, "Target parameter is not a writable input control");
+		}
+		const Evoral::Parameter                    param (ARDOUR::PluginAutomation, 0, cid);
+		std::shared_ptr<ARDOUR::AutomationControl> ctrl = pi->automation_control (param);
+		if (!ctrl) {
+			return jsonrpc_error (id, -32602, "Target parameter has no automation control");
+		}
+
+		std::shared_ptr<ARDOUR::MacroBankProcessor> bank = ARDOUR::MacroBankProcessor::ensure_on_route (*sess, r);
+		if (!bank) {
+			return jsonrpc_error (id, -32603, "Failed to attach macro bank to track");
+		}
+		std::shared_ptr<ARDOUR::MacroControl> mc = bank->macro ((uint32_t)*macro_idx);
+		if (!mc) {
+			return jsonrpc_error (id, -32602, "Invalid macro_index");
+		}
+
+		ARDOUR::MacroControl::Target t;
+		t.processor_id  = pi->id ();
+		t.control_id    = cid;
+		t.min_val       = min_opt ? *min_opt : (double)ctrl->lower ();
+		t.max_val       = max_opt ? *max_opt : (double)ctrl->upper ();
+		t.curve         = curve;
+		t.plugin_insert = pi;
+		t.control       = ctrl;
+#ifdef LV2_SUPPORT
+		if (std::shared_ptr<ARDOUR::LV2Plugin> lv2 = std::dynamic_pointer_cast<ARDOUR::LV2Plugin> (pip)) {
+			t.lv2_symbol = lv2->port_symbol (cid);
+		}
+#endif
+		const ARDOUR::AutoState prev_state = ctrl->automation_state ();
+
+		std::unique_ptr<XMLNode> before (bank->snapshot_state ());
+		const std::string        mapping_id = mc->add_target (t, replace);
+		std::unique_ptr<XMLNode> after (bank->snapshot_state ());
+
+		sess->begin_reversible_command ("map macro");
+		sess->add_command (new ARDOUR::MacroBankCommand (bank, "map macro", *before, *after));
+		sess->commit_reversible_command ();
+
+		std::ostringstream os;
+		os << "{\"mappingId\":\"" << json_escape (mapping_id) << "\""
+		   << ",\"macroIndex\":" << *macro_idx
+		   << ",\"processorId\":\"" << json_escape (pi->id ().to_s ()) << "\""
+		   << ",\"controlId\":" << cid
+		   << ",\"min\":" << hx_auto_num (t.min_val, 6)
+		   << ",\"max\":" << hx_auto_num (t.max_val, 6)
+		   << ",\"curve\":\"" << json_escape (ARDOUR::MacroControl::curve_to_string (t.curve)) << "\""
+		   << ",\"currentValue\":" << hx_auto_num (ctrl->get_value (), 6)
+		   << ",\"replacedAutomationState\":\"" << json_escape (ARDOUR::auto_state_to_string (prev_state)) << "\""
+		   << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Mapped macro %1 to %2", *macro_idx, pip->describe_parameter (param)), os.str ());
+	});
+}
+
+static std::string
+hx_macro_unmap (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "macro_index", "macroIndex", "mapping_id", "mappingId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string        err;
+	std::optional<int> macro_idx;
+	if (!hx_macro_opt_int (root, { "macro_index", "macroIndex" }, 0, (int)ARDOUR::MacroBankProcessor::NUM_MACROS - 1, macro_idx, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	if (!macro_idx) {
+		return jsonrpc_error (id, -32602, "macro_index is required (0..7)");
+	}
+	std::optional<std::string> mapping_id = hx_arg_string (root, { "mapping_id", "mappingId" });
+	if (!mapping_id || mapping_id->empty ()) {
+		return jsonrpc_error (id, -32602, "mapping_id is required");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, root, id, macro_idx, mapping_id] () -> std::string {
+		std::string                    err;
+		std::shared_ptr<ARDOUR::Route> r = hx_macro_route (*sess, root, err);
+		if (!r) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::MacroBankProcessor> bank = ARDOUR::MacroBankProcessor::find_on_route (r);
+		if (!bank) {
+			return jsonrpc_error (id, -32602, "Track has no macro bank");
+		}
+		std::shared_ptr<ARDOUR::MacroControl> mc = bank->macro ((uint32_t)*macro_idx);
+		if (!mc) {
+			return jsonrpc_error (id, -32602, "Invalid macro_index");
+		}
+
+		std::unique_ptr<XMLNode> before (bank->snapshot_state ());
+		if (!mc->remove_target (*mapping_id)) {
+			return jsonrpc_error (id, -32602, "Mapping not found: " + *mapping_id);
+		}
+		std::unique_ptr<XMLNode> after (bank->snapshot_state ());
+
+		sess->begin_reversible_command ("unmap macro");
+		sess->add_command (new ARDOUR::MacroBankCommand (bank, "unmap macro", *before, *after));
+		sess->commit_reversible_command ();
+
+		std::ostringstream os;
+		os << "{\"removed\":true,\"mappingId\":\"" << json_escape (*mapping_id) << "\",\"macroIndex\":" << *macro_idx << ",\"undoable\":true}";
+		return hx_result (id, string_compose ("Removed macro mapping %1", *mapping_id), os.str ());
+	});
+}
+
+static bool
+dispatch_hx_macro_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "macro/list") {
+		response = hx_guarded (id, [&] () { return hx_macro_list (session, loop, root, id); });
+	} else if (tool_name == "macro/set") {
+		response = hx_guarded (id, [&] () { return hx_macro_set (session, loop, root, id); });
+	} else if (tool_name == "macro/map") {
+		response = hx_guarded (id, [&] () { return hx_macro_map (session, loop, root, id); });
+	} else if (tool_name == "macro/unmap") {
+		response = hx_guarded (id, [&] () { return hx_macro_unmap (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix macros ---- */
 
 
 } // namespace
@@ -15090,6 +15592,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_tempo_tool_response; /* Hypnomix: tempo map */
 		if (dispatch_hx_tempo_tool_call (_session, _event_loop, tool_name, root, id, hx_tempo_tool_response)) {
 			return hx_tempo_tool_response;
+		}
+
+		std::string hx_macro_tool_response; /* Hypnomix: macros */
+		if (dispatch_hx_macro_tool_call (_session, _event_loop, tool_name, root, id, hx_macro_tool_response)) {
+			return hx_macro_tool_response;
 		}
 
 		std::string midi_region_tool_response;

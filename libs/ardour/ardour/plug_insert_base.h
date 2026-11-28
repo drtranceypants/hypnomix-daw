@@ -82,6 +82,7 @@ public:
 		               std::shared_ptr<AutomationList> list = std::shared_ptr<AutomationList> ());
 
 		virtual double get_value (void) const;
+		void           set_parameter_rt (double val);
 		void           catch_up_with_external_value (double val);
 		XMLNode&       get_state () const;
 		std::string    get_user_string () const;

@@ -200,6 +200,7 @@ enum AutomationType {
 	PanSurroundElevationEnable,
 	PanSurroundZones,
 	PanSurroundRamp,
+	MacroAutomation,
 
 	/* used only by Controllable Descriptor to access send parameters */
 
