@@ -53,8 +53,9 @@ Fine:
 - With the Generic MIDI control surface active and fed from the same MIDI input port (`MIDI Control In`), pitch bend,
   channel pressure and CC 74 on every channel (global 1 and members 2-16) still reach the track unchanged (measured by
   `hypnomix/tests/mpe_surface_test.py`, 496/496 events matching 1:1 in both the monitor ring and the recording, identical
-  to the surface-off baseline). A Generic MIDI surface binding on one of those messages (such as CC 74 on channel 2)
-  also receives the message on its own input port and moves its bound control when pickup/threshold allows.
+  to the surface-off baseline). A Generic MIDI surface binding on one of those messages (such as CC 74 on channel 2) also receives it on its own
+  input port, so the bound control can move as well; in the test its bound gain stayed put (values stayed inside
+  the pickup threshold), so that part is expected behaviour, not measured movement.
 
 Damaging (each is an expected failure in the harness):
 
