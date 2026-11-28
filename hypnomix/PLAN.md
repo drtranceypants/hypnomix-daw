@@ -73,6 +73,10 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   waiter after releasing the lock, so the waiter could destroy the condition variable first; the engine crashed
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
+- **De-esser** (branch `neon/r19-hx-deesser`): new LV2 **HypnoMix De-esser** `urn:hypnomix:deess`
+  (`libs/plugins/hx-deess.lv2`: zero-latency split-band de-esser with Frequency, Threshold, Range, Release, Wide,
+  Listen, Enable and Gain Reduction meter). Tested offline and in the engine by `hypnomix/tests/test_deess_plugin.py`
+  (wired into `run_all.sh`).
 
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.

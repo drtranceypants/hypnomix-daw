@@ -29,6 +29,7 @@ run lua_meters "$PY" hypnomix/tests/test_lua_meters.py
 # ACE EQ's cuts, ACE Compressor's Range / Auto Release / Mix, Hypnomix Saturator: offline (old sessions bit for bit
 # against the plug-ins before the change), then in the engine (catalog, latency, the chain over MCP, an old session)
 run eq_comp_saturator "$PY" hypnomix/tests/test_eq_comp_saturator.py
+run deess_plugin "$PY" hypnomix/tests/test_deess_plugin.py
 run devices3_engine "$PY" hypnomix/tests/devices3_engine_test.py --engine hypnomix/engine/engine-dev --port 4967 --scratch "$SCR/devices3"
 # the mastering chain in this tree's own Lua interpreter and plug-ins (Warmth, the glue's Range and Auto Release)
 if test -x build/luasession/luasession; then

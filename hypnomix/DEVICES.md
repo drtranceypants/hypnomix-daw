@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| De-essing (split-band sibilance control) | JS de-esser | **HypnoMix De-esser** LV2 `urn:hypnomix:deess` (`libs/plugins/hx-deess.lv2`), zero-latency split-band | done, tested offline and in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -165,6 +166,27 @@ Match target (Lua action): one round per press while the loudest part plays: Mai
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
+
+## HypnoMix De-esser (LV2, `libs/plugins/hx-deess.lv2`)
+
+**HypnoMix De-esser** `urn:hypnomix:deess`, latency 0. Controls: Frequency (4-10 kHz, default 6.5 kHz), Threshold
+(-60..0 dB, default -30), Range (0-24 dB, default 8), Release (20-200 ms, default 60), Wide (off), Listen (off),
+Enable (on); output Gain Reduction (dB). Stereo-linked.
+
+Flow: detector band-pass (0.8x to 1.6x Frequency, clamped below 0.45x sample rate; 4th-order Butterworth TPT SVF
+high-pass + 2nd-order low-pass) → stereo-linked peak follower (1 ms attack, adjustable release) → 4:1 gain computer
+above Threshold, capped at Range. In split-band mode a 2nd-order Butterworth TPT SVF high-pass at 0.75x Frequency
+extracts the sibilant band and applies `out = x + (g - 1) * band` (bit-exact passthrough when no reduction is active,
+no crossover phase bump). Wide applies `g` to the full signal; Listen solos the detector band. Frequency (log domain)
+and Threshold smooth over 20 ms; Enable, Wide and Listen crossfade over 10 ms. Mapping the app's `deess` device or
+fix chain onto it is a follow-up.
+
+Tested offline (`hypnomix/tests/test_deess_plugin.py`, run_all `deess_plugin`): bit-exact bypass and below-threshold
+passthrough, >= 4 dB sibilance reduction on 7 kHz bursts capped within Range + 0.5 dB while a 1 kHz tone moves
+< 0.2 dB, Wide attenuates the full signal, Listen isolates the detector band (> 30 dB attenuation below 2 kHz),
+Gain Reduction meter within 1 dB of measured band drop, zero latency, bit-identical 1- vs 1024-sample blocks,
+60 s noise stability at 44.1 / 48 / 96 kHz, CPU well under real time; optional `--engine` smoke checks catalog
+discovery and insertion on an audio track.
 
 ## Not covered yet, and where it belongs
 
