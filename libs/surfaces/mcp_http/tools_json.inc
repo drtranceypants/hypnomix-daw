@@ -7575,12 +7575,20 @@ R"mcp(
         "type": "object",
         "properties": {
           "track_id": { "type": "string" },
-          "start": { "type": "integer" },
-          "end": { "type": "integer" },
+          "start": { "type": "integer", "description": "Range start in samples (or use start_bar / start_bbt)." },
+          "end": { "type": "integer", "description": "Range end in samples (or use end_bar / end_bbt)." },
+          "start_bar": { "type": "integer" },
+          "start_beat": { "type": "integer" },
+          "start_tick": { "type": "integer" },
+          "end_bar": { "type": "integer" },
+          "end_beat": { "type": "integer" },
+          "end_tick": { "type": "integer" },
+          "start_bbt": { "type": "string", "description": "bar|beat|tick, for example 2|1|0" },
+          "end_bbt": { "type": "string", "description": "bar|beat|tick, for example 4|1|0" },
           "mode": { "type": "string", "enum": ["render", "combine"] },
           "name": { "type": "string" }
         },
-        "required": ["track_id", "start", "end"]
+        "required": ["track_id"]
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
     },
