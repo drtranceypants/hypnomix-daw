@@ -9879,7 +9879,7 @@ hx_get_generic_midi_protocol (bool auto_activate, std::string& err)
 		return nullptr;
 	}
 	if (!gm_cpi->active () && auto_activate) {
-		if (cpm.activate (*gm_cpi, "") != 0) {
+		if (cpm.activate (*gm_cpi, "MIDI Map") != 0) {
 			err = "Could not activate the Generic MIDI control surface.";
 			return nullptr;
 		}

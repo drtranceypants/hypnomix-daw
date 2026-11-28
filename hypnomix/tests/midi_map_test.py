@@ -160,8 +160,11 @@ def main():
         check("initial_list_empty", lst.get("ok") and lst.get("mappings") == [] and not lst.get("learning"))
 
         # 3. Create a target audio track ("Keys")
-        tr = mcp.call("tracks_create_audio", {"name": "Keys"})
-        track_id = str(tr.get("trackId") or tr.get("id") or "")
+        tr = mcp.call("tracks_add", {"name": "Keys", "kind": "audio"})
+        tl = mcp.call("tracks_list")
+        tracks = tl.get("tracks", [])
+        keys_tr = [t for t in tracks if t.get("name") == "Keys"]
+        track_id = str(keys_tr[0]["id"]) if keys_tr else str(tr.get("trackId") or tr.get("id") or "")
         check("create_target_track", bool(track_id), track_id)
 
         # 4. Learn start + cancel
