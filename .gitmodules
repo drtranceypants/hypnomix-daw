@@ -1,3 +1,6 @@
 [submodule "third_party/sfizz"]
 	path = third_party/sfizz
 	url = https://github.com/sfztools/sfizz
+[submodule "third_party/sfizz-ui"]
+	path = third_party/sfizz-ui
+	url = https://github.com/sfztools/sfizz-ui

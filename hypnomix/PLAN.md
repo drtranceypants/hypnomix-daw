@@ -60,10 +60,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
 
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
-- **sfizz SFZ sampler LV2** (branch `neon/r19-eng-sfizz-player`, LIVE_GAPS #20): headless LV2 build script
-  (`hypnomix/build_sfizz.sh`), licence checker with self-test (`hypnomix/check_sfizz_licences.py`), third-party
-  notices (`hypnomix/THIRD_PARTY.md`), and engine test (`hypnomix/tests/sfizz_plugin_test.py`, wired into
-  `run_all.sh`); awaiting owner approval to fetch the pinned `third_party/sfizz` git submodule.
+- **sfizz SFZ sampler LV2** (branch `neon/r19-eng-sfizz-player`, LIVE_GAPS #20): pinned `third_party/sfizz-ui`
+  (`1.2.3`), headless macOS arm64 LV2 build script (`hypnomix/build_sfizz.sh`), licence checker with self-test
+  (`hypnomix/check_sfizz_licences.py`, passes with 2752 allowed / 0 blocked), third-party notices
+  (`hypnomix/THIRD_PARTY.md`), and engine test (`hypnomix/tests/sfizz_plugin_test.py`, wired into `run_all.sh`);
+  unbuilt pending `cmake` installation.
 
 - **Tone, glue and warmth devices** (branch `devices3`, 2026-11-27; LIVE_GAPS #8, #7 and the saturator half of
   #10): ACE EQ gains High Pass / Low Pass bands (12/24/48 dB/oct), ACE Compressor gains Range, Auto Release and
