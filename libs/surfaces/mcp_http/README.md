@@ -434,7 +434,7 @@ Freeze and unfreeze audio tracks over MCP (`LIVE_GAPS` #23):
 | tool | what it does | undo |
 |---|---|---|
 | `track_freeze_state {track_id}` | read-only: returns `state` (`no`, `frozen`, `unfrozen`), `frozen`, `freezing`, `progress` (while freezing), and when frozen: `playlist` (frozen playlist name), `originalPlaylist`, and `processorsFrozen` (`[{id, name}]`) | read only |
-| `track_freeze {track_id, wait_ms?}` | freezes an audio track by rendering its regions through its plug-ins into a frozen playlist and deactivating those plug-ins; refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Waits up to `wait_ms` (default 30000) and returns `"Freeze still running (poll track_freeze_state)"` if still rendering | no (not an undo step; use `track_unfreeze` to restore) |
+| `track_freeze {track_id, wait_ms?}` | freezes an audio track by rendering it (session start to end) through its plug-ins into a frozen playlist and deactivating those plug-ins; on a track with a send, insert or sidechain it stops at the first one (`stoppedAtSend`); refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Waits up to `wait_ms` (default 30000) and returns `"Freeze still running (poll track_freeze_state)"` if still rendering | no (not an undo step; use `track_unfreeze` to restore) |
 | `track_unfreeze {track_id}` | restores the original playlist and reactivates the frozen plug-ins; refuses tracks that are not frozen or while recording | no (not an undo step) |
 
 ## Hypnomix devices: EQ cuts, glue controls, saturator

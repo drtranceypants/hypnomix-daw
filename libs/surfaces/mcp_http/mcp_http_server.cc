@@ -9996,10 +9996,7 @@ hx_track_freeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		if (hx_freeze_active && !hx_freeze_active->finished.load ()) {
 			return jsonrpc_error (id, -32003, "Another track freeze is already running.");
 		}
-		if (hx_freeze_active && hx_freeze_active->worker.joinable ()) {
-			hx_freeze_active->worker.join ();
-			hx_freeze_active.reset ();
-		}
+		hx_freeze_active.reset (); /* a finished job (its worker is detached) */
 	}
 
 	if (!hx_settle_queued_changes (session, loop, 10000)) {
@@ -10068,9 +10065,12 @@ hx_track_freeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		job->itt.done = true;
 		job->finished.store (true);
 	});
+	/* detached, as a job left running past wait_ms is never joined: a joinable std::thread in the static
+	 * hx_freeze_active would call std::terminate at exit. The lambda holds job and the track until done. */
+	job->worker.detach ();
 
 	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (wait_ms);
-	while (!job->finished.load () && std::chrono::steady_clock::now () < deadline) {
+	while (!job->finished.load () && std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
 		std::this_thread::sleep_for (std::chrono::milliseconds (25));
 	}
 
@@ -10082,9 +10082,6 @@ hx_track_freeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 
 	{
 		std::lock_guard<std::mutex> lk (hx_freeze_mutex);
-		if (job->worker.joinable ()) {
-			job->worker.join ();
-		}
 		if (hx_freeze_active == job) {
 			hx_freeze_active.reset ();
 		}
@@ -10095,8 +10092,10 @@ hx_track_freeze (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 			return jsonrpc_error (id, -32000, "Track freeze did not complete.");
 		}
 		std::string st = hx_freeze_state_json (at);
-		st.insert (st.size () - 1, ",\"undoable\":false");
-		return hx_result (id, "Track frozen (not an undo step; use track_unfreeze to restore)", st);
+		const bool  at_send = at->has_external_redirects ();
+		st.insert (st.size () - 1, std::string (",\"undoable\":false,\"stoppedAtSend\":") + (at_send ? "true" : "false"));
+		return hx_result (id, at_send ? "Track frozen up to its first send, insert or sidechain (not an undo step; use track_unfreeze to restore)"
+		                              : "Track frozen (not an undo step; use track_unfreeze to restore)", st);
 	});
 }
 

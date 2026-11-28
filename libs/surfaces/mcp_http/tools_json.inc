@@ -7576,7 +7576,7 @@ R"mcp(
         "properties": {
           "track_id": {
             "type": "string",
-            "description": "Track ID from session_get_summary or track_list."
+            "description": "Track ID from session_get_summary or tracks_list."
           }
         },
         "required": [
@@ -7641,7 +7641,7 @@ R"mcp(
     },
     {
       "name": "track_freeze",
-      "description": "Freeze an audio track by rendering its audio through its plug-ins into a frozen playlist and deactivating those plug-ins to save CPU. Refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Not an undo step: use track_unfreeze to restore the original playlist and plug-ins.",
+      "description": "Freeze an audio track by rendering its audio through its plug-ins into a frozen playlist and deactivating those plug-ins to save CPU. Renders from the session start to its end; on a track with a send, insert or sidechain only the plug-ins before the first one are frozen (stoppedAtSend). Refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Not an undo step: use track_unfreeze to restore the original playlist and plug-ins.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -7702,6 +7702,10 @@ R"mcp(
           },
           "undoable": {
             "type": "boolean"
+          },
+          "stoppedAtSend": {
+            "type": "boolean",
+            "description": "True when the track has a send, insert or sidechain: the freeze stops at the first one."
           }
         },
         "additionalProperties": true
