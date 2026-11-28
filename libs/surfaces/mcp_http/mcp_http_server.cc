@@ -86,6 +86,7 @@
 #include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
 #include "ardour/dB.h"
+#include "ardour/delayline.h"
 #include "ardour/internal_send.h"
 #include "ardour/location.h"
 #include "ardour/midi_model.h"
@@ -9938,8 +9939,13 @@ hx_lat_track_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		const samplecnt_t route_lat      = r->signal_latency ();
 		const samplecnt_t playback_lat   = r->playback_latency (false);
 		const samplecnt_t playback_total = r->playback_latency (true);
-		const samplecnt_t worst_out      = sess->worst_output_latency ();
-		const samplecnt_t align_offset   = (worst_out > playback_total) ? (worst_out - playback_total) : 0;
+		/* alignment: the latency-compensation delay this route adds (its DelayLine) to line up with the others */
+		samplecnt_t align_offset = 0;
+		r->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+			if (std::shared_ptr<ARDOUR::DelayLine> dl = std::dynamic_pointer_cast<ARDOUR::DelayLine> (wp.lock ())) {
+				align_offset += dl->delay ();
+			}
+		});
 
 		std::ostringstream ss;
 		ss << "{\"track_id\":\"" << json_escape (r->id ().to_s ()) << "\""

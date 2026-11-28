@@ -7,9 +7,10 @@ A new session "Demo" on the Dummy backend with a known buffer size (512). Checks
   session_info   session_get_info includes buffer_size == 512
   engine_lat     engine_get_latency matches sample_rate, buffer_size (samples & ms), system & worst latencies
   track_empty    new track "Lead" reports 0 route latency
-  track_plugin   adding Hypnomix Saturator (48 samples latency) shows 48 samples per processor and in route total
+  track_plugin   adding Hypnomix Saturator (48 samples latency) shows 48 samples per processor, in the route total
+                 and in the playback latency; a lone track has no alignment (compensation) delay
   errors         unknown args and bad/missing track_id are refused
-  readonly       calling engine_get_latency and track_get_latency does not add undo steps
+  readonly       the latency tools leave a saved session clean and add no undo steps
 Exit status: number of failed checks.
 """
 import argparse
@@ -205,6 +206,13 @@ def main():
             and approx(tlat1.get("route_latency_ms", -1), tlat1["route_latency_samples"] * 1000.0 / sr),
             tlat1,
         )
+        # a lone track lines up by reading ahead from disk, so it adds no compensation delay
+        check("track_alignment_zero", tlat1.get("alignment_offset_samples") == 0, tlat1)
+        check(
+            "track_playback_includes_plugin",
+            tlat1.get("playback_latency_samples", 0) - tlat0.get("playback_latency_samples", 0) == 48,
+            (tlat0, tlat1),
+        )
         check(
             "track_alignment_fields",
             isinstance(tlat1.get("alignment_offset_samples"), int)
@@ -226,6 +234,11 @@ def main():
 
         # 6. Read-only: calling latency tools does not mutate session or add undo steps
         mcp.call("session_save")
+        check("readonly_clean_after_save", mcp.call("session_list_snapshots").get("dirty") is False)
+        mcp.call("engine_get_latency")
+        mcp.call("track_get_latency", {"track_id": tid})
+        mcp.call("session_get_info")
+        check("readonly_session_stays_clean", mcp.call("session_list_snapshots").get("dirty") is False)
         u_before = mcp.call("session_undo", {"count": 1})
         # Undo the plugin_add, then redo it to establish a known undo depth
         mcp.call("session_redo", {"count": 1})

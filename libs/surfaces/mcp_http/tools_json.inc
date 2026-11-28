@@ -7608,7 +7608,7 @@ R"mcp(
     {
       "name": "track_get_latency",
       "title": "Track Latency Info",
-      "description": "Read-only. Return a route's own signal latency, per-processor delays (name, active, is_plugin, latency in samples and ms), playback latency, and alignment offset (all in samples and ms).",
+      "description": "Read-only. Return a route's own signal latency, per-processor delays (name, active, is_plugin, latency in samples and ms), playback latency (how far ahead a track reads from disk), and alignment offset (the latency-compensation delay the route adds to line up with the others), all in samples and ms.",
       "inputSchema": {
         "type": "object",
         "properties": {
