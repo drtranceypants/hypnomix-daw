@@ -74,6 +74,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   (SIGBUS in `pthread_cond_signal`) in 2 of the first 5 runs of `devices3_engine_test.py`, 0 of 8 after the fix.
   Full `run_all.sh` on `devices3`: every suite passes (engine_kit skipped).
 
+- **Multiband dynamics device** (branch `neon/r16-hx-multiband`, LIVE_GAPS #10): new LV2 **HypnoMix Multiband**
+  `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`: 3-band Linkwitz-Riley 24 dB/oct crossovers with
+  all-pass compensation, per-band upward/downward dynamics, zero latency). Offline test
+  `hypnomix/tests/test_multiband_plugin.py` wired into `run_all.sh`. Wiring Tame into `hypnomix_master_chain.lua`
+  is a follow-up.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

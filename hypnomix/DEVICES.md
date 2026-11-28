@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Multiband Dynamics (3-band upward/downward) | JS / ReaXcomp | **HypnoMix Multiband** LV2 `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`), 3-band LR4 | done, tested offline |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -59,7 +60,7 @@ limiter character at build time:
 | Low cut 25 Hz | EQ Eight band 1 | ACE High/Low Pass Filter (12 dB/oct) |
 | Tone | EQ Eight (shelves 90 Hz / 10 kHz, bells 300 Hz / 3 kHz) | ACE EQ, the same, bands 3 and 4 off |
 | Glue | Glue Compressor 2:1, 30 ms, release Auto, -12 dB, Range 3 dB | ACE Compressor (stereo) 2:1, 30 ms (10 loud), Auto Release, -12 dB, knee 2, Range 3 dB, Mix 100 % (an older ACE Compressor without them: release 150 ms, no Range; the action notes it) |
-| Tame | Multiband Dynamics (off) | **left out**: Ardour ships no multiband |
+| Tame | Multiband Dynamics (off) | **HypnoMix Multiband** LV2 (`urn:hypnomix:multiband`) is now built so Tame can be added (wiring it into `hypnomix_master_chain.lua` is a follow-up) |
 | Warmth | Saturator, Soft Sine (off) | **Hypnomix Saturator**: Soft Sine, Drive 0 dB, Mix 100 %, added switched off (left out when a build lacks it) |
 | Width | Utility bass mono 120 Hz | Hypnomix Utility (bass mono 120 Hz, width 100 %); else Hypnomix Bass Mono (Lua) |
 | Drive | (Limiter's gain) | ACE Amplifier: what Match target turns |
@@ -139,6 +140,17 @@ peak includes the inter-sample points on both sides; required gain → running m
 release follower → box filter over the lookahead. The box of a held minimum can never exceed the gain the peak
 needs, so the ceiling holds by construction (aimed 0.05 dB under the setting for the gain moving inside the
 interpolator's span). Bypass keeps the latency.
+
+**HypnoMix Multiband** `urn:hypnomix:multiband` (`libs/plugins/hx-multiband.lv2`), latency 0. Stereo 3-band
+upward/downward dynamics processor. Two Linkwitz-Riley 24 dB/oct crossovers (`xover_low` 20-4000 Hz, default 120;
+`xover_high` 100-18000 Hz, default 2500) using RBJ Butterworth LP2 cascades with matching 2nd-order all-pass
+compensation (`LP4 + HP4 = AP2`, and Low passed through `AP2(f2)`) so all bands sum with flat magnitude and pure
+all-pass phase. Per band (Low, Mid, High): Above Threshold (-60..0 dB) + Above Ratio (1..100:1 downward
+compression), Below Threshold (-80..0 dB) + Below Ratio (0.1..10:1; > 1 upward compression, < 1 downward
+expansion), Attack (0.1-200 ms), Release (10-2000 ms), Gain (-36..+36 dB), Solo, Bypass. Global: Amount (0-100 %,
+scales every ratio toward 1), Time Scale (10-1000 %), Output (-36..+36 dB), RMS/Peak detection, Enable; output
+control ports for per-band Gain Reduction (`low_gr`, `mid_gr`, `high_gr`). Tested offline by
+`hypnomix/tests/test_multiband_plugin.py` (run_all `multiband_plugin`).
 
 Why not x42-limiter (dpl, GPLv2+, license-compatible): vendoring it means downloading and carrying its source and
 its C++ resampler, which was not approved for this branch; the ACE-style limiter is ~400 lines of C in the tree's
