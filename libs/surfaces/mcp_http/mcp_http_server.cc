@@ -12643,6 +12643,10 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 			}
 
 			if (route->remove_processor (proc) != 0) {
+				/* refused (e.g. recording, engine stopped): leave it as it was */
+				if (removed_active) {
+					proc->activate ();
+				}
 				return jsonrpc_error (id, -32000, "Failed to remove plugin");
 			}
 
