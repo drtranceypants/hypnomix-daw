@@ -226,11 +226,11 @@ svf_tick (SvfSection* s, double x, int mode)
 	double n1 = 2.0 * v1 - s->ic1eq;
 	double n2 = 2.0 * v2 - s->ic2eq;
 
-	/* Flush denormals and cap extreme resonance state */
+	/* Flush denormals and cap extreme resonance state; a NaN (from a NaN or Inf input) resets to 0 */
 	if (fabs (n1) < 1e-30) n1 = 0.0;
 	if (fabs (n2) < 1e-30) n2 = 0.0;
-	if (n1 > 16.0) n1 = 16.0; else if (n1 < -16.0) n1 = -16.0;
-	if (n2 > 16.0) n2 = 16.0; else if (n2 < -16.0) n2 = -16.0;
+	if (!(n1 <= 16.0 && n1 >= -16.0)) n1 = n1 > 16.0 ? 16.0 : (n1 < -16.0 ? -16.0 : 0.0);
+	if (!(n2 <= 16.0 && n2 >= -16.0)) n2 = n2 > 16.0 ? 16.0 : (n2 < -16.0 ? -16.0 : 0.0);
 
 	s->ic1eq = n1;
 	s->ic2eq = n2;
@@ -417,8 +417,9 @@ run (LV2_Handle instance, uint32_t n_samples)
 		self->initialized = true;
 	}
 
-	if (mode != self->cur_mode || slope24 != self->cur_slope) {
-		/* keep running the old filter and crossfade to the new one: no click on a mode or slope change */
+	if (self->xf_left == 0 && (mode != self->cur_mode || slope24 != self->cur_slope)) {
+		/* keep running the old filter and crossfade to the new one: no click on a mode or slope change.
+		 * A change during a crossfade waits until it ends (cutting it short would click). */
 		self->old_ch[0]   = self->ch[0];
 		self->old_ch[1]   = self->ch[1];
 		self->old_mode    = self->cur_mode;
@@ -461,12 +462,14 @@ run (LV2_Handle instance, uint32_t n_samples)
 			clampd (base_fc * exp2 (lfo_r + env_oct), 10.0, 0.49 * self->rate)
 		};
 
+		const int cmode = self->cur_mode;
+		const int cslope = self->cur_slope;
 		double q1, q2;
-		slope_qs (self->q, slope24, &q1, &q2);
+		slope_qs (self->q, cslope, &q1, &q2);
 
 		for (int c = 0; c < 2; ++c) {
 			svf_set (&self->ch[c].sec[0], fc_ch[c], q1, self->rate);
-			if (slope24) {
+			if (cslope) {
 				svf_set (&self->ch[c].sec[1], fc_ch[c], q2, self->rate);
 			}
 		}
@@ -496,7 +499,8 @@ run (LV2_Handle instance, uint32_t n_samples)
 			const double peak = (double)(fabsf (xl) > fabsf (xr) ? fabsf (xl) : fabsf (xr));
 			const double a_e  = (peak > self->env_level) ? a_att : a_rel;
 			self->env_level  += a_e * (peak - self->env_level);
-			if (self->env_level < 1e-30) self->env_level = 0.0;
+			if (!(self->env_level >= 1e-30)) self->env_level = 0.0; /* denormal or NaN */
+			if (self->env_level > 16.0) self->env_level = 16.0;   /* Inf */
 
 			if (mix <= 0.f) {
 				out[0][idx] = xl;
@@ -511,7 +515,7 @@ run (LV2_Handle instance, uint32_t n_samples)
 					const double sat = fast_tanh (u * drive_gain);
 					u = u + drive_blend * (sat - u);
 				}
-				double y = chan_tick (self->ch[c].sec, u, mode, slope24);
+				double y = chan_tick (self->ch[c].sec, u, cmode, cslope);
 				if (self->xf_left > 0) {
 					const double yo = chan_tick (self->old_ch[c].sec, u, self->old_mode, self->old_slope);
 					y += ((double)self->xf_left / (double)XFADE_LEN) * (yo - y);

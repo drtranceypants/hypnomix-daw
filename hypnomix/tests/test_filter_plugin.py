@@ -6,7 +6,8 @@ Runs the real plug-in binary through lv2host.py (ctypes, the same run() calls th
   - Slope ~-12 / -24 dB one octave out within 0.5 dB
   - BP peak at frequency, Notch depth > 30 dB
   - Resonance peak height rises with Q
-  - LFO period equals 1/rate within one block; synced rate matches 120 BPM 1/4
+  - LFO period equals 1/rate within one block; synced rate matches 120 BPM 1/4 and the host BPM (time:Position)
+  - A mode change inside a crossfade does not click; a NaN / Inf input does not stick
   - Stereo phase 180 makes L/R cutoffs opposite
   - Envelope follower modulates cutoff
   - No zipper (high-frequency energy of a modulated sine under a bound)
@@ -14,7 +15,7 @@ Runs the real plug-in binary through lv2host.py (ctypes, the same run() calls th
   - Output finite with Q 10 and full drive (24 dB) at 44.1 / 48 / 96 kHz
   - CPU under 1 % of a core at 48 kHz stereo
 """
-import math, sys, time, unittest
+import ctypes as C, math, struct, sys, time, unittest
 from pathlib import Path
 
 import numpy as np
@@ -196,6 +197,107 @@ class FilterPluginTest(unittest.TestCase):
             d = np.abs(np.diff(np.concatenate([a, b])[:, 0].astype(np.float64)))
             base = d[sr // 4: sr // 2 - 100].max()
             self.assertLess(d[sr // 2 - 50: sr // 2 + 2000].max(), base * 2.0, f"click after {change}")
+
+    def test_change_during_crossfade_does_not_click(self):
+        # a second mode change inside the 10 ms crossfade waits for it to end instead of cutting it short
+        sr = self.SR
+        t = np.arange(sr, dtype=np.float64) / sr
+        s = (0.3 * np.sin(2.0 * math.pi * 300.0 * t)).astype(np.float32)
+        x = np.stack([s, s], 1)
+        p = self.plug(freq=500.0, q=0.7071)
+        a = p.process(x[:24000], block=64)
+        p.set("mode", 1)
+        b = p.process(x[24000:24128], block=64)
+        p.set("mode", 2)
+        c = p.process(x[24128:], block=64)
+        y = np.concatenate([a, b, c])[:, 0].astype(np.float64)
+        d = np.abs(np.diff(y))
+        self.assertLess(d[23950:26500].max(), d[12000:23900].max() * 2.0, "click on a change inside the crossfade")
+        # the deferred change landed: at 300 Hz into 500 Hz, band pass keeps ~0.80, high pass ~0.34, low pass ~0.94
+        g = np.sqrt(np.mean(c[-4800:, 0].astype(np.float64) ** 2)) / (0.3 / math.sqrt(2.0))
+        self.assertAlmostEqual(g, 0.80, delta=0.05, msg=f"gain {g:.3f}: the second change did not land as band pass")
+
+    def test_nan_or_inf_input_recovers(self):
+        t = np.arange(4800, dtype=np.float64) / self.SR
+        s = (0.3 * np.sin(2.0 * math.pi * 300.0 * t)).astype(np.float32)
+        x = np.stack([s, s], 1)
+        for bad_v in (np.nan, np.inf):
+            for slope in (0, 1):
+                p = self.plug(freq=500.0, q=2.0, slope=slope, env_amount=2.0, drive=6.0)
+                bad = x[:512].copy()
+                bad[100, 0] = bad_v
+                p.process(bad)
+                y = p.process(np.concatenate([x] * 10))
+                self.assertTrue(np.all(np.isfinite(y[-4800:])), f"stuck after {bad_v} input, slope {slope}")
+
+    def test_lfo_sync_follows_host_bpm(self):
+        # time:Position with time:beatsPerMinute on the atom port, as the engine sends it
+        sr, blk = self.SR, 512
+        uris = {}
+        mapf_t = C.CFUNCTYPE(C.c_uint32, C.c_void_p, C.c_char_p)
+
+        def umap(_h, u):
+            return uris.setdefault(u.decode(), len(uris) + 1)
+
+        class Map(C.Structure):
+            _fields_ = [("handle", C.c_void_p), ("map", mapf_t)]
+
+        class Feat(C.Structure):
+            _fields_ = [("URI", C.c_char_p), ("data", C.c_void_p)]
+
+        mapf = mapf_t(umap)
+        m = Map(None, mapf)
+        f = Feat(b"http://lv2plug.in/ns/ext/urid#map", C.cast(C.pointer(m), C.c_void_p))
+        feats = (C.POINTER(Feat) * 2)(C.pointer(f), None)
+        lib = C.CDLL(str(lv2host.binary("hx-filter")))
+        lib.lv2_descriptor.restype = C.POINTER(lv2host._Descriptor)
+        d = lib.lv2_descriptor(0).contents
+        h = d.instantiate(C.pointer(d), sr, b"", C.cast(feats, C.POINTER(C.c_void_p)))
+        self.assertTrue(h)
+        idx, dflt = lv2host.ports("hx-filter"), lv2host.defaults("hx-filter")
+        ctl = {}
+        for sym, i in idx.items():
+            if sym not in ("in_l", "in_r", "out_l", "out_r", "bpm_in"):
+                ctl[sym] = (C.c_float * 1)(dflt.get(sym, 0.0))
+                d.connect_port(h, i, C.cast(ctl[sym], C.c_void_p))
+        for k, v in dict(freq=1000.0, lfo_amount=2.0, lfo_sync=1, lfo_div=4).items():
+            ctl[k][0] = v
+        seq = (C.c_uint8 * 1024)()
+        U = lambda u: umap(None, u.encode())
+        AT, TM = "http://lv2plug.in/ns/ext/atom#", "http://lv2plug.in/ns/ext/time#"
+
+        def write_seq(bpm):
+            ev = b""
+            if bpm:
+                val = struct.pack("<IIf", 4, U(AT + "Float"), bpm) + b"\0" * 4
+                obody = struct.pack("<II", 0, U(TM + "Position")) + struct.pack("<II", U(TM + "beatsPerMinute"), 0) + val
+                ev = struct.pack("<qII", 0, len(obody) - 4, U(AT + "Object")) + obody
+            data = struct.pack("<IIII", 8 + len(ev), U(AT + "Sequence"), 0, 0) + ev
+            C.memmove(seq, data, len(data))
+
+        d.connect_port(h, idx["bpm_in"], C.cast(seq, C.c_void_p))
+        bufs = {sym: np.zeros(blk, np.float32) for sym in ("in_l", "in_r", "out_l", "out_r")}
+        for sym, b in bufs.items():
+            d.connect_port(h, idx[sym], b.ctypes.data_as(C.c_void_p))
+        d.activate(h)
+        n = sr * 4
+        x = (0.2 * np.sin(2.0 * math.pi * 2000.0 * np.arange(n) / sr)).astype(np.float32)
+        for bpm in (90.0, 140.0):
+            y = np.zeros(n)
+            for b, st in enumerate(range(0, n, blk)):
+                write_seq(bpm if b == 0 else None)
+                bufs["in_l"][:] = x[st:st + blk]
+                bufs["in_r"][:] = x[st:st + blk]
+                d.run(h, blk)
+                y[st:st + blk] = bufs["out_l"]
+            w = 64
+            env = np.sqrt(np.mean(y.reshape(-1, w) ** 2, axis=1))
+            env -= env.mean()
+            ac = np.correlate(env, env, "full")[len(env) - 1:]
+            lo, hi = int(0.15 * sr / w), int(1.5 * sr / w)
+            period = (lo + int(np.argmax(ac[lo:hi]))) * w / sr
+            self.assertAlmostEqual(period, 60.0 / bpm, delta=blk / sr, msg=f"synced 1/4 at {bpm} BPM")
+        d.cleanup(h)
 
     def test_mix_zero_is_bit_exact(self):
         x = noise(self.SR)

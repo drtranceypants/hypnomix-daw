@@ -114,7 +114,9 @@ default 120 BPM), LFO Division (4/1..1/32, triplets, dotted), LFO Shape (Sine, T
 LFO Stereo Phase (0-180 deg), Envelope Amount (-4..+4 octaves), Envelope Attack (0.5-500 ms), Envelope Release
 (5-2000 ms), Mix (0-100 %), Enable. Topology: zero-delay-feedback trapezoidal SVF; 24 dB/oct cascades two sections
 with Butterworth-ratio Qs so Q 0.707 sits at -3 dB at the set frequency and -24 dB one octave out. Coefficients
-update every 16-sample sub-block, zipper-free; Mix 0 % is the input bit for bit. Tested offline by
+update every 16-sample sub-block, zipper-free; a Mode or Slope change crossfades over 10 ms (no click), and a
+change during that crossfade waits for it to end; a NaN or Inf input sample does not leave the filter stuck. Mix
+0 % is the input bit for bit. Tested offline by
 `hypnomix/tests/test_filter_plugin.py` (run_all `filter_plugin`).
 
 Tested offline by `hypnomix/tests/test_eq_comp_saturator.py` (run_all `eq_comp_saturator`): the bit-identical
