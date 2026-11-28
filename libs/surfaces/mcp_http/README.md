@@ -636,6 +636,17 @@ Eight normalized (`0..1`) macro knobs per track (`LIVE_GAPS` #18), backed by `Ma
 
 Each macro is also exposed to `automation_list` / `automation_write` / `automation_set_state` as `macro:<n>` (`0..7`), evaluated RT-safely during playback. Removing a mapped plug-in automatically prunes its mappings.
 
+## Hypnomix racks (serial)
+
+Named serial racks group contiguous plug-ins on a track into one container with a single bypass switch and collapse state, stored in each route's `<HypnomixRacks>` extra XML. Separate block in `mcp_http_server.cc` (`dispatch_hx_racks_tool_call`). Test: `hypnomix/tests/racks_serial_test.py`.
+
+| tool | what it does | undo |
+|---|---|---|
+| `rack_create {track_id, name, plugin_indices}` | groups contiguous 0-based plug-in indices on `track_id` into a named serial rack; refuses non-contiguous indices or plug-ins already in another rack | no (`rack_delete`) |
+| `rack_list {track_id?}` | lists racks on one track or across the session (`rackId`, `name`, `trackId`, `enabled`, `collapsed`, `parallel`, `memberPluginIndices`, `members`); reconciles against live plug-ins after `plugin_reorder` or `plugin_remove` (shrinking or dissolving if members leave) | read only |
+| `rack_set {rack_id, name?, enabled?, collapsed?}` | renames the rack, toggles collapsed, or enables/bypasses all member plug-ins together as one undo step (`RackMetaCommand`) | **yes** |
+| `rack_delete {rack_id, keep_plugins?, confirm?}` | unwraps the rack (`keep_plugins:true`, default) or deletes the rack and its plug-ins (`keep_plugins:false` requires `confirm:true`) | no |
+
 ## Notes for Client Compatibility
 
 - Return payloads include both:

@@ -93,6 +93,8 @@ run stems "$PY" hypnomix/tests/stems_test.py --engine hypnomix/engine/engine-dev
 run macros "$PY" hypnomix/tests/macros_test.py --engine hypnomix/engine/engine-dev --port 5041 --scratch "$SCR/macros"
 # MIDI effects: HypnoMix Chord, HypnoMix Scale, and shipped Lua arpeggiators
 run midi_effects "$PY" hypnomix/tests/midi_effects_test.py --engine hypnomix/engine/engine-dev --port 5044 --scratch "$SCR/midi-effects"
+# Named serial racks over MCP (RACKS_MAP step 2): rack_create, rack_list, rack_set (undo/redo), reorder/remove, persist, rack_delete
+run racks_serial "$PY" hypnomix/tests/racks_serial_test.py --engine hypnomix/engine/engine-dev --port 5042 --scratch "$SCR/racks-serial"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

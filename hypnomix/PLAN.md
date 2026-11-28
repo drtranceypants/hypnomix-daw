@@ -85,6 +85,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `libs/plugins/hx-phaser.lv2`: 2–12 all-pass stage phaser + 0.1–10 ms flanger, stereo offset, tempo sync). Zero
   latency, smoothed controls; offline test `hypnomix/tests/test_modulation_plugins.py`.
 
+- **Named serial racks** (branch `neon/r16-racks-serial`, LIVE_GAPS #18 / RACKS_MAP step 2): `<HypnomixRacks>` in
+  route extra XML; MCP `rack_create` (contiguous plug-ins only), `rack_list` (reconciles member order after
+  `plugin_reorder`/`plugin_remove`), `rack_set` (rename, collapse, bypass all members as one undo step via
+  `RackMetaCommand`), `rack_delete` (`keep_plugins` default true). Test `hypnomix/tests/racks_serial_test.py`.
+
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
 

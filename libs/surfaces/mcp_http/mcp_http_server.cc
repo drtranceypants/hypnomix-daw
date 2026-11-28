@@ -319,7 +319,8 @@ canonical_tool_name (std::string tool_name)
 		"automation", /* Hypnomix: automation_list, automation_get, ... */
 		"tempo",      /* Hypnomix: tempo_get_map, tempo_set_points, tempo_set_meter */
 		"vca",         /* Hypnomix: vca_list, vca_create, vca_remove, ... */
-		"macro"       /* Hypnomix: macro_list, macro_set, macro_map, macro_unmap */
+		"macro",       /* Hypnomix: macro_list, macro_set, macro_map, macro_unmap */
+		"rack"        /* Hypnomix: rack_create, rack_list, rack_set, rack_delete */
 	};
 
 	for (size_t i = 0; i < (sizeof (known_groups) / sizeof (known_groups[0])); ++i) {
@@ -14059,6 +14060,695 @@ dispatch_hx_inline_display_tool_call (ARDOUR::Session& session, PBD::EventLoop* 
 
 /* ---- end of Hypnomix inline display ---- */
 
+/* ==== Hypnomix racks (serial, RACKS_MAP step 2): rack_create, rack_list, rack_set, rack_delete.
+ * One block with its own dispatcher (dispatch_hx_racks_tool_call). Stores <HypnomixRacks> in each
+ * route's extra XML. Reconciles member plug-ins against Route::nth_plugin() so plugin_reorder and
+ * plugin_remove keep every rack consistent (shrinking or dissolving when members leave). rack_set
+ * is one undo step via RackMetaCommand. ==== */
+
+static const char* const HX_RACKS_XML = "HypnomixRacks";
+
+struct HxRackRecord {
+	std::string              rack_id;
+	std::string              name;
+	bool                     enabled   = true;
+	bool                     collapsed = false;
+	std::vector<std::string> member_ids; /* processor IDs in route order */
+};
+
+struct HxRackResolvedMember {
+	int                                plugin_index = -1;
+	std::string                        processor_id;
+	std::shared_ptr<ARDOUR::Processor> proc;
+};
+
+struct HxRackResolved {
+	HxRackRecord                      rec;
+	std::string                       track_id;
+	std::vector<HxRackResolvedMember> members;
+};
+
+static std::vector<HxRackRecord>
+hx_racks_read_xml (std::shared_ptr<ARDOUR::Route> const& route)
+{
+	std::vector<HxRackRecord> out;
+	if (!route) {
+		return out;
+	}
+	XMLNode* node = route->extra_xml (HX_RACKS_XML);
+	if (!node) {
+		return out;
+	}
+	for (XMLNode const* child : node->children ()) {
+		if (!child || child->name () != "Rack") {
+			continue;
+		}
+		HxRackRecord r;
+		if (!child->get_property ("id", r.rack_id) || r.rack_id.empty ()) {
+			continue;
+		}
+		child->get_property ("name", r.name);
+		int en = 1;
+		int co = 0;
+		child->get_property ("enabled", en);
+		child->get_property ("collapsed", co);
+		r.enabled   = (en != 0);
+		r.collapsed = (co != 0);
+		for (XMLNode const* m : child->children ()) {
+			if (!m || m->name () != "Member") {
+				continue;
+			}
+			std::string pid;
+			if (m->get_property ("processor-id", pid) && !pid.empty ()) {
+				r.member_ids.push_back (pid);
+			}
+		}
+		out.push_back (r);
+	}
+	return out;
+}
+
+static void
+hx_racks_write_xml (std::shared_ptr<ARDOUR::Route> const& route, std::vector<HxRackRecord> const& racks)
+{
+	if (!route) {
+		return;
+	}
+	XMLNode* root = new XMLNode (HX_RACKS_XML);
+	root->set_property ("version", 1);
+	for (HxRackRecord const& r : racks) {
+		XMLNode* rn = new XMLNode ("Rack");
+		rn->set_property ("id", r.rack_id);
+		rn->set_property ("name", r.name);
+		rn->set_property ("enabled", r.enabled ? 1 : 0);
+		rn->set_property ("collapsed", r.collapsed ? 1 : 0);
+		for (std::string const& pid : r.member_ids) {
+			XMLNode* mn = new XMLNode ("Member");
+			mn->set_property ("processor-id", pid);
+			rn->add_child_nocopy (*mn);
+		}
+		root->add_child_nocopy (*rn);
+	}
+	route->add_extra_xml (*root);
+}
+
+/* Reconcile stored racks on a route against its live plug-in list.
+ * - Drops any member whose processor no longer exists on the route.
+ * - Orders remaining members by their current plugin index.
+ * - If plugin_reorder broke contiguity, keeps the longest contiguous run (earliest on tie).
+ * - Dissolves any rack with 0 remaining members.
+ * Persists back to extra XML if anything changed. */
+static std::vector<HxRackResolved>
+hx_racks_reconcile_route (ARDOUR::Session& sess, std::shared_ptr<ARDOUR::Route> const& route, bool* changed_out = nullptr)
+{
+	std::vector<HxRackResolved> resolved;
+	if (changed_out) {
+		*changed_out = false;
+	}
+	if (!route) {
+		return resolved;
+	}
+
+	std::map<std::string, HxRackResolvedMember> live;
+	for (uint32_t i = 0;; ++i) {
+		std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+		if (!p) {
+			break;
+		}
+		HxRackResolvedMember m;
+		m.plugin_index     = (int)i;
+		m.processor_id     = p->id ().to_s ();
+		m.proc             = p;
+		live[m.processor_id] = m;
+	}
+
+	std::vector<HxRackRecord> stored = hx_racks_read_xml (route);
+	if (stored.empty ()) {
+		return resolved;
+	}
+
+	std::vector<HxRackRecord> updated;
+	bool                      dirty = false;
+
+	for (HxRackRecord const& r : stored) {
+		std::vector<HxRackResolvedMember> present;
+		std::set<std::string>             seen;
+		for (std::string const& pid : r.member_ids) {
+			if (seen.count (pid)) {
+				dirty = true;
+				continue;
+			}
+			auto it = live.find (pid);
+			if (it == live.end ()) {
+				dirty = true;
+				continue;
+			}
+			seen.insert (pid);
+			present.push_back (it->second);
+		}
+
+		if (present.empty ()) {
+			dirty = true;
+			continue;
+		}
+
+		std::sort (present.begin (), present.end (), [] (HxRackResolvedMember const& a, HxRackResolvedMember const& b) {
+			return a.plugin_index < b.plugin_index;
+		});
+
+		/* Keep the longest contiguous run (earliest on tie) so racks stay contiguous after reorder. */
+		size_t best_start = 0;
+		size_t best_len   = 1;
+		size_t cur_start  = 0;
+		for (size_t i = 1; i < present.size (); ++i) {
+			if (present[i].plugin_index == present[i - 1].plugin_index + 1) {
+				size_t len = i - cur_start + 1;
+				if (len > best_len) {
+					best_start = cur_start;
+					best_len   = len;
+				}
+			} else {
+				cur_start = i;
+			}
+		}
+
+		std::vector<HxRackResolvedMember> kept (present.begin () + best_start, present.begin () + best_start + best_len);
+		if (kept.size () != present.size ()) {
+			dirty = true;
+		}
+
+		HxRackRecord nr = r;
+		nr.member_ids.clear ();
+		for (auto const& m : kept) {
+			nr.member_ids.push_back (m.processor_id);
+		}
+		if (nr.member_ids != r.member_ids) {
+			dirty = true;
+		}
+
+		updated.push_back (nr);
+
+		HxRackResolved rr;
+		rr.rec      = nr;
+		rr.track_id = route->id ().to_s ();
+		rr.members  = kept;
+		resolved.push_back (rr);
+	}
+
+	if (dirty) {
+		hx_racks_write_xml (route, updated);
+		sess.set_dirty ();
+		if (changed_out) {
+			*changed_out = true;
+		}
+	}
+	return resolved;
+}
+
+static std::string
+hx_rack_json (HxRackResolved const& rr)
+{
+	std::ostringstream ss;
+	ss << "{\"rackId\":\"" << json_escape (rr.rec.rack_id) << "\""
+	   << ",\"name\":\"" << json_escape (rr.rec.name) << "\""
+	   << ",\"trackId\":\"" << json_escape (rr.track_id) << "\""
+	   << ",\"enabled\":" << (rr.rec.enabled ? "true" : "false")
+	   << ",\"collapsed\":" << (rr.rec.collapsed ? "true" : "false")
+	   << ",\"parallel\":false"
+	   << ",\"memberPluginIndices\":[";
+	for (size_t i = 0; i < rr.members.size (); ++i) {
+		ss << (i ? "," : "") << rr.members[i].plugin_index;
+	}
+	ss << "],\"members\":[";
+	for (size_t i = 0; i < rr.members.size (); ++i) {
+		auto const& m = rr.members[i];
+		ss << (i ? "," : "")
+		   << "{\"pluginIndex\":" << m.plugin_index
+		   << ",\"processorId\":\"" << json_escape (m.processor_id) << "\""
+		   << ",\"name\":\"" << json_escape (m.proc ? m.proc->name () : "") << "\""
+		   << ",\"enabled\":" << (m.proc && m.proc->enabled () ? "true" : "false")
+		   << ",\"active\":" << (m.proc && m.proc->active () ? "true" : "false")
+		   << "}";
+	}
+	ss << "]}";
+	return ss.str ();
+}
+
+static bool
+hx_racks_find_by_id (ARDOUR::Session& sess, std::string const& rack_id, std::shared_ptr<ARDOUR::Route>& out_route, HxRackResolved& out_rack)
+{
+	std::shared_ptr<ARDOUR::RouteList const> routes = sess.get_routes ();
+	if (!routes) {
+		return false;
+	}
+	for (auto const& r : *routes) {
+		if (!r) {
+			continue;
+		}
+		std::vector<HxRackResolved> racks = hx_racks_reconcile_route (sess, r);
+		for (auto const& rr : racks) {
+			if (rr.rec.rack_id == rack_id) {
+				out_route = r;
+				out_rack  = rr;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+class RackMetaCommand : public PBD::Command
+{
+public:
+	struct Snapshot {
+		std::string                            name;
+		bool                                   enabled   = true;
+		bool                                   collapsed = false;
+		std::vector<std::pair<std::string, bool>> member_active;
+	};
+
+	RackMetaCommand (ARDOUR::Session& sess, std::shared_ptr<ARDOUR::Route> route, std::string rack_id, Snapshot before, Snapshot after)
+		: PBD::Command ("rack set")
+		, _session (sess)
+		, _route (route)
+		, _rack_id (std::move (rack_id))
+		, _before (std::move (before))
+		, _after (std::move (after))
+	{}
+
+	~RackMetaCommand ()
+	{
+		drop_references ();
+	}
+
+	void operator() ()
+	{
+		apply (_after);
+	}
+
+	void undo ()
+	{
+		apply (_before);
+	}
+
+	XMLNode& get_state () const
+	{
+		return *new XMLNode ("RackMetaCommand");
+	}
+
+private:
+	void apply (Snapshot const& snap)
+	{
+		std::shared_ptr<ARDOUR::Route> route = _route.lock ();
+		if (!route) {
+			return;
+		}
+		std::vector<HxRackRecord> racks = hx_racks_read_xml (route);
+		for (auto& r : racks) {
+			if (r.rack_id == _rack_id) {
+				r.name      = snap.name;
+				r.enabled   = snap.enabled;
+				r.collapsed = snap.collapsed;
+				break;
+			}
+		}
+		hx_racks_write_xml (route, racks);
+
+		std::map<std::string, std::shared_ptr<ARDOUR::PluginInsert>> live;
+		for (uint32_t i = 0;; ++i) {
+			std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin (i);
+			if (!p) {
+				break;
+			}
+			std::shared_ptr<ARDOUR::PluginInsert> pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+			if (pi) {
+				live[p->id ().to_s ()] = pi;
+			}
+		}
+		for (auto const& kv : snap.member_active) {
+			auto it = live.find (kv.first);
+			if (it != live.end () && it->second) {
+				if (kv.second) {
+					it->second->activate ();
+				} else {
+					it->second->deactivate ();
+				}
+			}
+		}
+		_session.set_dirty ();
+	}
+
+	ARDOUR::Session&             _session;
+	std::weak_ptr<ARDOUR::Route> _route;
+	std::string                  _rack_id;
+	Snapshot                     _before;
+	Snapshot                     _after;
+};
+
+static std::string
+hx_rack_create (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "name", "plugin_indices", "pluginIndices" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const pt::ptree* tid_node = hx_arg_node (root, { "track_id", "trackId" });
+	const std::string track_id = tid_node ? tid_node->get_value<std::string> ("") : "";
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	const pt::ptree* name_node = hx_arg_node (root, { "name" });
+	const std::string name     = name_node ? name_node->get_value<std::string> ("") : "";
+	if (name.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing rack name");
+	}
+	if (name.size () > 200) {
+		return jsonrpc_error (id, -32602, "Rack name is too long (max 200 characters)");
+	}
+	const pt::ptree* idx_node = hx_arg_node (root, { "plugin_indices", "pluginIndices" });
+	if (!idx_node || idx_node->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing plugin_indices: provide one or more contiguous plug-in indices");
+	}
+
+	std::vector<int> indices;
+	for (auto const& kv : *idx_node) {
+		if (!kv.first.empty ()) {
+			return jsonrpc_error (id, -32602, "plugin_indices must be an array of integers");
+		}
+		try {
+			const std::string raw = kv.second.get_value<std::string> ();
+			size_t            pos = 0;
+			int               v   = std::stoi (raw, &pos);
+			if (pos != raw.size () || v < 0) {
+				return jsonrpc_error (id, -32602, "Each plug-in index must be a non-negative integer");
+			}
+			indices.push_back (v);
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "Each plug-in index must be a non-negative integer");
+		}
+	}
+	if (indices.empty ()) {
+		return jsonrpc_error (id, -32602, "plugin_indices must not be empty");
+	}
+
+	std::sort (indices.begin (), indices.end ());
+	for (size_t i = 1; i < indices.size (); ++i) {
+		if (indices[i] == indices[i - 1]) {
+			return jsonrpc_error (id, -32602, "Duplicate plug-in index in plugin_indices");
+		}
+		if (indices[i] != indices[i - 1] + 1) {
+			return jsonrpc_error (id, -32602, "Rack plug-ins must be contiguous on the track; the given indices have a gap.");
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, track_id, name, indices] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found");
+		}
+
+		std::vector<HxRackResolved> existing = hx_racks_reconcile_route (*sess, route);
+		std::set<std::string>       claimed;
+		std::set<std::string>       used_ids;
+		for (auto const& er : existing) {
+			used_ids.insert (er.rec.rack_id);
+			for (auto const& pid : er.rec.member_ids) {
+				claimed.insert (pid);
+			}
+		}
+
+		std::vector<std::string> member_ids;
+		for (int idx : indices) {
+			std::shared_ptr<ARDOUR::Processor> proc = route->nth_plugin ((uint32_t)idx);
+			if (!proc) {
+				return jsonrpc_error (id, -32602, string_compose ("Plug-in at index %1 not found on track", idx));
+			}
+			const std::string pid = proc->id ().to_s ();
+			if (claimed.count (pid)) {
+				return jsonrpc_error (id, -32602, string_compose ("Plug-in at index %1 already belongs to another rack", idx));
+			}
+			member_ids.push_back (pid);
+		}
+
+		std::string rack_id;
+		for (int n = 1;; ++n) {
+			std::string cand = string_compose ("r-%1-%2", route->id ().to_s (), n);
+			if (!used_ids.count (cand)) {
+				rack_id = cand;
+				break;
+			}
+		}
+
+		std::vector<HxRackRecord> stored = hx_racks_read_xml (route);
+		HxRackRecord              rec;
+		rec.rack_id    = rack_id;
+		rec.name       = name;
+		rec.enabled    = true;
+		rec.collapsed  = false;
+		rec.member_ids = member_ids;
+		stored.push_back (rec);
+		hx_racks_write_xml (route, stored);
+		sess->set_dirty ();
+
+		std::vector<HxRackResolved> after = hx_racks_reconcile_route (*sess, route);
+		for (auto const& rr : after) {
+			if (rr.rec.rack_id == rack_id) {
+				std::string st = hx_rack_json (rr);
+				st.insert (st.size () - 1, ",\"undoable\":false");
+				return hx_result (id, string_compose ("Created rack \"%1\" with %2 plug-in(s)", name, rr.members.size ()), st);
+			}
+		}
+		return jsonrpc_error (id, -32603, "Failed to read back created rack");
+	});
+}
+
+static std::string
+hx_rack_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const pt::ptree* tid_node = hx_arg_node (root, { "track_id", "trackId" });
+	const std::string track_id = tid_node ? tid_node->get_value<std::string> ("") : "";
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, track_id] () -> std::string {
+		std::vector<HxRackResolved> all;
+		if (!track_id.empty ()) {
+			std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+			if (!route) {
+				return jsonrpc_error (id, -32602, "Track not found");
+			}
+			all = hx_racks_reconcile_route (*sess, route);
+		} else {
+			std::shared_ptr<ARDOUR::RouteList const> routes = sess->get_routes ();
+			if (routes) {
+				for (auto const& r : *routes) {
+					if (!r) {
+						continue;
+					}
+					std::vector<HxRackResolved> rr = hx_racks_reconcile_route (*sess, r);
+					all.insert (all.end (), rr.begin (), rr.end ());
+				}
+			}
+		}
+
+		std::ostringstream ss;
+		ss << "{\"racks\":[";
+		for (size_t i = 0; i < all.size (); ++i) {
+			ss << (i ? "," : "") << hx_rack_json (all[i]);
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 rack(s)", all.size ()), ss.str ());
+	});
+}
+
+static std::string
+hx_rack_set (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "rack_id", "rackId", "name", "enabled", "collapsed" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const pt::ptree* rid_node = hx_arg_node (root, { "rack_id", "rackId" });
+	const std::string rack_id = rid_node ? rid_node->get_value<std::string> ("") : "";
+	if (rack_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing rack_id");
+	}
+
+	std::optional<std::string> new_name;
+	if (const pt::ptree* n = hx_arg_node (root, { "name" })) {
+		std::string v = n->get_value<std::string> ("");
+		if (v.empty ()) {
+			return jsonrpc_error (id, -32602, "Rack name must not be empty");
+		}
+		if (v.size () > 200) {
+			return jsonrpc_error (id, -32602, "Rack name is too long (max 200 characters)");
+		}
+		new_name = v;
+	}
+	std::optional<bool> new_enabled;
+	if (const pt::ptree* n = hx_arg_node (root, { "enabled" })) {
+		try {
+			new_enabled = n->get_value<bool> ();
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "enabled must be a boolean");
+		}
+	}
+	std::optional<bool> new_collapsed;
+	if (const pt::ptree* n = hx_arg_node (root, { "collapsed" })) {
+		try {
+			new_collapsed = n->get_value<bool> ();
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "collapsed must be a boolean");
+		}
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, rack_id, new_name, new_enabled, new_collapsed] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route;
+		HxRackResolved                 rr;
+		if (!hx_racks_find_by_id (*sess, rack_id, route, rr)) {
+			return jsonrpc_error (id, -32602, "Rack not found");
+		}
+
+		RackMetaCommand::Snapshot before;
+		before.name      = rr.rec.name;
+		before.enabled   = rr.rec.enabled;
+		before.collapsed = rr.rec.collapsed;
+		for (auto const& m : rr.members) {
+			before.member_active.push_back ({ m.processor_id, m.proc ? m.proc->active () : true });
+		}
+
+		RackMetaCommand::Snapshot after = before;
+		if (new_name) {
+			after.name = *new_name;
+		}
+		if (new_enabled) {
+			after.enabled = *new_enabled;
+			for (auto& kv : after.member_active) {
+				kv.second = *new_enabled;
+			}
+		}
+		if (new_collapsed) {
+			after.collapsed = *new_collapsed;
+		}
+
+		const bool changed = (before.name != after.name || before.enabled != after.enabled ||
+		                      before.collapsed != after.collapsed || before.member_active != after.member_active);
+
+		if (changed) {
+			RackMetaCommand* cmd = new RackMetaCommand (*sess, route, rack_id, before, after);
+			(*cmd) ();
+			sess->begin_reversible_command ("rack set");
+			sess->add_command (cmd);
+			sess->commit_reversible_command ();
+		}
+
+		std::shared_ptr<ARDOUR::Route> route2;
+		HxRackResolved                 rr2;
+		if (!hx_racks_find_by_id (*sess, rack_id, route2, rr2)) {
+			return jsonrpc_error (id, -32603, "Rack disappeared after update");
+		}
+		std::string st = hx_rack_json (rr2);
+		st.insert (st.size () - 1, std::string (",\"undoable\":") + (changed ? "true" : "false"));
+		return hx_result (id, changed ? string_compose ("Updated rack \"%1\"; one undo step", rr2.rec.name) : "Rack unchanged", st);
+	});
+}
+
+static std::string
+hx_rack_delete (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "rack_id", "rackId", "keep_plugins", "keepPlugins", "confirm" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const pt::ptree* rid_node = hx_arg_node (root, { "rack_id", "rackId" });
+	const std::string rack_id = rid_node ? rid_node->get_value<std::string> ("") : "";
+	if (rack_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing rack_id");
+	}
+
+	bool keep_plugins = true;
+	if (const pt::ptree* n = hx_arg_node (root, { "keep_plugins", "keepPlugins" })) {
+		try {
+			keep_plugins = n->get_value<bool> ();
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "keep_plugins must be a boolean");
+		}
+	}
+	bool confirm = false;
+	if (const pt::ptree* n = hx_arg_node (root, { "confirm" })) {
+		try {
+			confirm = n->get_value<bool> ();
+		} catch (...) {
+			return jsonrpc_error (id, -32602, "confirm must be a boolean");
+		}
+	}
+
+	if (!keep_plugins && !confirm) {
+		return jsonrpc_error (id, -32602, "Deleting a rack's plug-ins requires confirm: true");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id, rack_id, keep_plugins] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route;
+		HxRackResolved                 rr;
+		if (!hx_racks_find_by_id (*sess, rack_id, route, rr)) {
+			return jsonrpc_error (id, -32602, "Rack not found");
+		}
+
+		std::vector<HxRackRecord> stored = hx_racks_read_xml (route);
+		std::vector<HxRackRecord> kept;
+		for (auto const& r : stored) {
+			if (r.rack_id != rack_id) {
+				kept.push_back (r);
+			}
+		}
+		hx_racks_write_xml (route, kept);
+
+		int removed_plugins = 0;
+		if (!keep_plugins) {
+			for (auto const& m : rr.members) {
+				if (m.proc && route->remove_processor (m.proc) == 0) {
+					++removed_plugins;
+				}
+			}
+		}
+		sess->set_dirty ();
+
+		std::ostringstream ss;
+		ss << "{\"deleted\":true"
+		   << ",\"rackId\":\"" << json_escape (rack_id) << "\""
+		   << ",\"trackId\":\"" << json_escape (rr.track_id) << "\""
+		   << ",\"keptPlugins\":" << (keep_plugins ? "true" : "false")
+		   << ",\"removedPlugins\":" << removed_plugins
+		   << ",\"undoable\":false}";
+		return hx_result (id, keep_plugins ? string_compose ("Unwrapped rack \"%1\" (kept plug-ins)", rr.rec.name) : string_compose ("Deleted rack \"%1\" and %2 plug-in(s)", rr.rec.name, removed_plugins), ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_racks_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "rack/create") {
+		response = hx_guarded (id, [&] () { return hx_rack_create (session, loop, root, id); });
+	} else if (tool_name == "rack/list") {
+		response = hx_guarded (id, [&] () { return hx_rack_list (session, loop, root, id); });
+	} else if (tool_name == "rack/set") {
+		response = hx_guarded (id, [&] () { return hx_rack_set (session, loop, root, id); });
+	} else if (tool_name == "rack/delete") {
+		response = hx_guarded (id, [&] () { return hx_rack_delete (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix racks ---- */
+
 
 } // namespace
 
@@ -19396,6 +20086,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_macro_tool_response; /* Hypnomix: macros */
 		if (dispatch_hx_macro_tool_call (_session, _event_loop, tool_name, root, id, hx_macro_tool_response)) {
 			return hx_macro_tool_response;
+		}
+
+		std::string hx_racks_tool_response; /* Hypnomix: serial racks */
+		if (dispatch_hx_racks_tool_call (_session, _event_loop, tool_name, root, id, hx_racks_tool_response)) {
+			return hx_racks_tool_response;
 		}
 
 		std::string midi_region_tool_response;
