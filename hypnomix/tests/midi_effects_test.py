@@ -125,6 +125,20 @@ do
    check_eq("chord_midnote_on", events_str(mn1), "ON:60:90,ON:64:90")
    local mn2 = run_block(ch, { 5, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0 }, { note_off(2, 0, 60) })
    check_eq("chord_midnote_off", events_str(mn2), "OFF:60:0,OFF:64:0")
+
+   -- Bypass switched on mid-note: the note-off still releases the chord tones that sounded
+   local bp1 = run_block(ch, { 7, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0 }, { note_on(1, 0, 62, 100) })
+   check_eq("chord_bypass_on", events_str(bp1), "ON:62:100,ON:69:100")
+   local bp2 = run_block(ch, { 7, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 1 }, { note_off(2, 0, 62) })
+   check_eq("chord_bypass_off", events_str(bp2), "OFF:62:0,OFF:69:0")
+
+   -- The same input note struck twice before its offs: one sounding copy, released by the second off
+   local d1 = run_block(ch, ctrl, { note_on(1, 0, 48, 100), note_on(2, 0, 48, 100) })
+   check_eq("chord_double_on", events_str(d1), "ON:48:100,ON:52:80,ON:55:60")
+   local d2 = run_block(ch, ctrl, { note_off(3, 0, 48) })
+   check_eq("chord_double_off1", events_str(d2), "")
+   local d3 = run_block(ch, ctrl, { note_off(4, 0, 48) })
+   check_eq("chord_double_off2", events_str(d3), "OFF:48:0,OFF:52:0,OFF:55:0")
 end
 
 -- ==================== HypnoMix Scale tests ====================
@@ -148,6 +162,16 @@ do
    -- C Major Up (Direction=2): 61->62
    local up = run_block(sc, { 0, 1, 2, 0 }, { note_on(1, 0, 61, 100), note_off(5, 0, 61) })
    check_eq("scale_cmaj_up", events_str(up), "ON:62:100,OFF:62:0")
+
+   -- A Minor Pentatonic (Root=9, Scale=10: A C D E G), Nearest, ties snap down
+   local expected_a_minpent = { [61]=60, [63]=62, [65]=64, [66]=67, [68]=67, [70]=69, [71]=72 }
+   for inp, want in pairs(expected_a_minpent) do
+      local out = run_block(sc, { 9, 10, 0, 0 }, { note_on(1, 0, inp, 100), note_off(5, 0, inp) })
+      check_eq("scale_aminpent_" .. inp, events_str(out), string.format("ON:%d:100,OFF:%d:0", want, want))
+   end
+   -- Down (Direction=1): F#4 (66) -> E4 (64)
+   local dn = run_block(sc, { 9, 10, 1, 0 }, { note_on(1, 0, 66, 100), note_off(5, 0, 66) })
+   check_eq("scale_aminpent_down", events_str(dn), "ON:64:100,OFF:64:0")
 
    -- Mid-note scale change: C#4 (61) in C Major -> 60; change to D Major (Root=2, Scale=1); release 61 -> OFF:60
    local ms1 = run_block(sc, { 0, 1, 0, 0 }, { note_on(1, 0, 61, 100) })
@@ -258,14 +282,14 @@ def run_engine_tests(engine_exe: str, port: int, scratch: Path):
             eng.call("plugin_add_by_plugin_id", {"id": track_id, "pluginId": inst["pluginId"]})
         check("instrument_added", inst is not None, inst["name"] if inst else "no instrument in catalog")
 
-        # Add the MIDI effects before the instrument (position: 0)
-        for key in ("HypnoMix Scale", "HypnoMix Chord", "Arpeggiator"):
+        # Add all five MIDI effects before the instrument (position: 0, so the last added ends up first)
+        for key in reversed(expected):
             eng.call("plugin_add_by_plugin_id", {"id": track_id, "pluginId": by_name[key]["pluginId"], "position": 0})
 
         names = plugin_names()
         check(
             "pre_instrument_order",
-            names[:3] == ["Arpeggiator", "HypnoMix Chord", "HypnoMix Scale"] and (not inst or names[3:4] == [inst["name"]]),
+            names[:5] == expected and (not inst or names[5:6] == [inst["name"]]),
             f"order={names}",
         )
     finally:
