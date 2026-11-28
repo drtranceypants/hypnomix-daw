@@ -5,6 +5,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live (M4L) | REAPER port | Hypnomix (this fork) | state |
 |---|---|---|---|
 | HypnomixProbe (`hypnomix/app/probe.py`) | `jsfx/hypnomix_probe.jsfx` | **Hypnomix Probe**, Lua DSP `share/scripts/hypnomix_probe.lua` | done, tested |
+| HypnomixProbe (`hypnomix/app/probe.py`) | `jsfx/hypnomix_probe.jsfx` | **Hypnomix Probe (LV2)** `urn:hypnomix:probe` (`libs/plugins/hx-probe.lv2`) | done, tested offline |
 | HypnomixMain: song card + meter | `jsfx/hypnomix_main.jsfx` | **Hypnomix Main**, Lua DSP `share/scripts/hypnomix_main.lua` | done, tested |
 | HypnomixMain: Build chain | `masterchain.lua` Build | Lua action **Hypnomix: Build mastering chain** (`hypnomix_master_chain.lua`), or `hypnomix/tools/hypnomix_devices_mcp.py build` over MCP | done (headless test); the MCP script's `build` is run against the engine by `devices3_engine_test.py` |
 | HypnomixMain: Match target | `masterchain.lua` Match | Lua action **Hypnomix: Match target (one round)** (`hypnomix_match_target.lua`), or `hypnomix_devices_mcp.py match` (automatic rounds) | Lua action done, tested; the MCP script not run live |
@@ -165,6 +166,36 @@ Match target (Lua action): one round per press while the loudest part plays: Mai
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
+
+## Hypnomix Probe (LV2, `libs/plugins/hx-probe.lv2`)
+
+Plain-C LV2 stereo track analyser (`urn:hypnomix:probe`, GPLv2+, zero latency, bit-exact pass-through), built on the
+shared header-only meter core (`libs/plugins/shared/hx_meter.h`). Both the Lua DSP **Hypnomix Probe** and the LV2
+**Hypnomix Probe (LV2)** exist side by side; the LV2 device lets session writers insert a plain LV2 processor without
+Lua session-file wiring.
+
+- **Name**: `doap:name "Hypnomix Probe (LV2)"` keeps the engine's case-sensitive `"Hypnomix "` prefix so the meter
+  stream (`libs/surfaces/mcp_http/hx_meters.cc`) discovers it automatically without clashing with the Lua device.
+- **Controls** (inputs): `What it is` (0-19, the 20 track roles), `Priority` (0-2: normal, focus, background),
+  `Protect` (toggle), `Enable` (`lv2:enabled`, default 1; off stops measuring while audio still passes bit-exact),
+  `Reset` (toggle; rising edge restarts Integrated LUFS and Max true peak).
+- **Readings** (output control ports, in order): `Block` (100 ms block counter), `Momentary LUFS` (400 ms),
+  `Short-term LUFS` (3 s), `Integrated LUFS` (BS.1770 gated -70 abs / -10 rel, 0.1 LU histogram), `Peak dBFS`,
+  `True peak dBTP` (sample peak + 3 fractional-delay 2nd-order Thiran all-pass phases), `Max true peak dBTP`,
+  `RMS dBFS` (3 s), `Crest dB` (3 s), `Correlation` (3 s), `Low correlation` (<120 Hz, 3 s), `Side vs mid dB` (3 s),
+  the 8 mid-band levels (`Sub dB` … `Air dB`, 3rd-order Butterworth crossovers at 60/120/250/500/2k/4k/8k Hz, 3 s),
+  and the 20 raw block values (`raw kL` … `raw b7`, skipped by the meter stream).
+- **Left out**: `Playing` and `Position s` (LV2 `run()` has no transport; the meter stream already carries the
+  playhead) and UDP OSC (no network I/O in `run()`; MCP `plugin_get_description` and the meter stream read the
+  output control ports directly).
+- **Tested** (`hypnomix/tests/test_probe_plugin.py`, wired into `run_all.sh` as `probe_plugin`): bit-exact
+  pass-through (noise, silence, full scale, Enable off), 1 kHz -20 dBFS loudness within 0.1 LU and sample peak within
+  0.05 dB, 12 kHz true peak within 0.3 dB, all 20 raw values within 1e-3 relative of a numpy reference on pink-ish
+  noise and mono-in-both-channels, hard-left correlation ~0, 40 Hz in-phase / inverted low correlation (+1 / -1),
+  each of the 8 bands peaking for an in-band tone, 100 ms block rate at 44.1/48/96 kHz, identical outputs across
+  1/64/1024-sample blocks, Reset restarting Integrated LUFS, 60 s stability at all three rates, and CPU under 0.5 %
+  of one core at 48 kHz / 512-sample blocks (~0.24 % measured). Optional `--engine` smoke checks catalog discovery,
+  `plugin_get_description`, and `meters_stream_info`.
 
 ## Not covered yet, and where it belongs
 

@@ -60,6 +60,8 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
 
 - **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP) and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
+  **Hypnomix Probe (LV2)** (`urn:hypnomix:probe`, `libs/plugins/hx-probe.lv2`, shared `libs/plugins/shared/hx_meter.h`):
+  built, offline-tested (`test_probe_plugin.py`), reporting the same readings through LV2 output control ports.
 
 - **Tone, glue and warmth devices** (branch `devices3`, 2026-11-27; LIVE_GAPS #8, #7 and the saturator half of
   #10): ACE EQ gains High Pass / Low Pass bands (12/24/48 dB/oct), ACE Compressor gains Range, Auto Release and
