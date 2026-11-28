@@ -64,10 +64,12 @@ def find_gain_controllable_id(ardour_xml, track_name):
 
 
 def inject_generic_midi_protocol(ardour_xml, gain_ctrl_id):
-    """Add an active Generic MIDI Protocol node connected to LOOP_IN with CC 74 ch 2 (0-based ch 1) bound to gain."""
+    """Add an active Generic MIDI Protocol node connected to LOOP_IN with CC 74 ch 2 (0-based ch 1) bound to gain.
+    motorized="1" turns off the surface's pickup (which ignores values far from the control's current position), so
+    the run shows whether the binding acts on CC 74 that also reaches the track."""
     proto = (
         '<Protocol name="Generic MIDI" active="1" config="Generic MIDI" '
-        'feedback-interval="10000" threshold="10" motorized="0">'
+        'feedback-interval="10000" threshold="10" motorized="1">'
         '<Input>'
         '<Port name="MIDI Control In" type="midi" direction="Input">'
         f'<Connection other="{LOOP_IN}"/>'
