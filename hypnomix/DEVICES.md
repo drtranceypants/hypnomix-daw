@@ -175,11 +175,13 @@ Enable (on); output Gain Reduction (dB). Stereo-linked.
 
 Flow: detector band-pass (0.8x to 1.6x Frequency, clamped below 0.45x sample rate; 4th-order Butterworth TPT SVF
 high-pass + 2nd-order low-pass) → stereo-linked peak follower (1 ms attack, adjustable release) → 4:1 gain computer
-above Threshold, capped at Range. In split-band mode a 2nd-order Butterworth TPT SVF high-pass at 0.75x Frequency
-extracts the sibilant band and applies `out = x + (g - 1) * band` (bit-exact passthrough when no reduction is active,
-no crossover phase bump). Wide applies `g` to the full signal; Listen solos the detector band. Frequency (log domain)
-and Threshold smooth over 20 ms; Enable, Wide and Listen crossfade over 10 ms. Mapping the app's `deess` device or
-fix chain onto it is a follow-up.
+above Threshold, capped at Range. In split-band mode two cascaded 2nd-order Cytomic Butterworth TPT SVF dynamic
+high-shelves (each at half the dB, `sqrt(g)`, with `gs = tan(pi * fc / fs) * sqrt(A)` at `0.65x Frequency`) attenuate
+the sibilant band cleanly without sliding the corner down into the vocal body (bit-exact passthrough when no reduction
+is active; a shelf replaces `x + (g - 1) * HP` because a 2nd-order HP in that formula boosts up to ~+1.8 dB near the
+corner, while the shelf never boosts). Wide applies `g` to the full signal; Listen solos the detector band. Frequency
+(log domain) and Threshold smooth over 20 ms; Enable, Wide and Listen crossfade over 10 ms. Mapping the app's `deess`
+device or fix chain onto it is a follow-up.
 
 Tested offline (`hypnomix/tests/test_deess_plugin.py`, run_all `deess_plugin`): bit-exact bypass and below-threshold
 passthrough, >= 4 dB sibilance reduction on 7 kHz bursts capped within Range + 0.5 dB while a 1 kHz tone moves

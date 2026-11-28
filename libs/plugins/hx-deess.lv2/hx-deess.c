@@ -82,6 +82,7 @@ typedef struct {
 	SvfState det_hp2;
 	SvfState det_lp;
 	SvfState split_hp;
+	SvfState split_hp2;
 } Channel;
 
 typedef struct {
@@ -165,9 +166,11 @@ svf_lp (SvfState* s, const SvfCoeff* c, double x)
 static inline double
 svf_hshelf (SvfState* s, double g_tan, double gain, double x)
 {
-	/* Cytomic 2nd-order Butterworth high-shelf: unity at DC, `gain` at Nyquist, bit-exact when gain == 1 */
+	/* Cytomic 2nd-order Butterworth high-shelf: unity at DC, `gain` at Nyquist, bit-exact when gain == 1.
+	 * Uses gs = g_tan * sqrt(A) (A = sqrt(gain)) so the shelf midpoint stays anchored to the corner frequency
+	 * as gain reduction increases, with no boost anywhere. */
 	const double A  = sqrt (gain);
-	const double gs = g_tan * A;
+	const double gs = g_tan * sqrt (A);
 	const double a1 = 1.0 / (1.0 + gs * (gs + BW2_K));
 	const double a2 = gs * a1;
 	const double a3 = gs * a2;
@@ -191,7 +194,7 @@ update_filters (HxDeess* self, double freq)
 	const double f_max = 0.45 * rate;
 	const double f_lo  = clamp_d (0.8 * freq, 20.0, f_max * 0.9);
 	const double f_hi  = clamp_d (1.6 * freq, f_lo * 1.1, f_max);
-	const double f_sp  = clamp_d (0.75 * freq, 20.0, f_max);
+	const double f_sp  = clamp_d (0.65 * freq, 20.0, f_max);
 
 	svf_set (&self->c_det_hp1, f_lo, rate, BW4_K1);
 	svf_set (&self->c_det_hp2, f_lo, rate, BW4_K2);
@@ -330,9 +333,12 @@ run (LV2_Handle instance, uint32_t n_samples)
 			max_gr = eff_gr;
 		}
 
-		/* Split-band dynamic high-shelf (always updated so enabling/switching is seamless) */
-		const double s0 = svf_hshelf (&self->ch[0].split_hp, self->split_tan, g, (double)x0);
-		const double s1 = svf_hshelf (&self->ch[1].split_hp, self->split_tan, g, (double)x1);
+		/* Split-band dynamic high-shelf: two cascaded Cytomic shelves (each at sqrt(g)) at 0.65x Frequency */
+		const double g_stage = (g == 1.0) ? 1.0 : sqrt (g);
+		const double s0a = svf_hshelf (&self->ch[0].split_hp, self->split_tan, g_stage, (double)x0);
+		const double s0  = svf_hshelf (&self->ch[0].split_hp2, self->split_tan, g_stage, s0a);
+		const double s1a = svf_hshelf (&self->ch[1].split_hp, self->split_tan, g_stage, (double)x1);
+		const double s1  = svf_hshelf (&self->ch[1].split_hp2, self->split_tan, g_stage, s1a);
 
 		const double en = self->en_w;
 		if (en <= 0.0) {
