@@ -214,6 +214,47 @@ class TestHxReverb(unittest.TestCase):
             p.close()
             self.assertLess(max_abs, 50.0, f"unstable blow-up at {sr} Hz: max={max_abs}")
 
+    def test_parameter_jumps_do_not_click(self):
+        """A sudden Size, Decay, damping or Freeze move on a ringing tail glides instead of stepping (no click:
+        no broadband burst above 6 kHz on a 200 Hz tail)."""
+        sr = 48000
+        t = np.arange(4 * sr) / sr
+        x = np.stack([0.3 * np.sin(2 * np.pi * 200 * t)] * 2, 1).astype(np.float32)
+        x[2 * sr:] = 0.0
+        hp = butter(6, 6000.0, btype="highpass", fs=sr, output="sos")
+        for sym, a, b in (("size", 1.0, 2.0), ("size", 2.0, 0.25), ("decay", 2.0, 30.0),
+                          ("high_damp_ratio", 0.5, 0.1), ("freeze", 0.0, 1.0)):
+            p = lv2host.Plugin("hx-reverb", sr)
+            p.set("mix", 100.0)
+            p.set("high_cut", 4000.0)
+            p.set("high_damp_freq", 2000.0)
+            p.set(sym, a)
+
+            def jump(i, st, p=p, sym=sym, b=b):
+                if st >= int(2.5 * sr):
+                    p.set(sym, b)
+            y = p.process(x, on_block=jump)
+            p.close()
+            h = sosfilt(hp, y[:, 0].astype(np.float64))
+            peak = float(np.max(np.abs(h[int(2.5 * sr) - 256:int(2.5 * sr) + 4096])))
+            self.assertLess(peak, 5e-4, f"{sym} {a} -> {b} clicked: HF peak {peak:.2e}")
+
+    def test_nan_control_values_do_not_poison(self):
+        """A NaN control value is treated as the control's minimum; the output stays finite and recovers."""
+        sr = 48000
+        rng = np.random.default_rng(3)
+        x = (rng.standard_normal((sr // 2, 2)) * 0.1).astype(np.float32)
+        defaults = lv2host.defaults("hx-reverb")
+        for sym in ("decay", "mix", "size", "predelay", "width", "low_cut", "high_cut", "er_level"):
+            p = lv2host.Plugin("hx-reverb", sr)
+            p.set("mix", 50.0)
+            p.set(sym, float("nan"))
+            y = p.process(x)
+            p.set(sym, defaults[sym])
+            y2 = p.process(x)
+            p.close()
+            self.assertTrue(np.all(np.isfinite(y)) and np.all(np.isfinite(y2)), f"NaN {sym} gave non-finite output")
+
     def test_cpu_bound(self):
         sr = 48000
         dur_s = 10.0

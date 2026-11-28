@@ -122,7 +122,6 @@ typedef struct {
 
 	/* Early reflections */
 	DelayLine er_delay[2];
-	uint32_t  er_taps[2][NUM_ER_TAPS];
 
 	/* Input diffusion all-passes (4 per channel) */
 	DelayLine ap[2][NUM_AP];
@@ -139,9 +138,16 @@ typedef struct {
 	float s_mix;
 	float s_width;
 	float s_er;
-	float s_predelay;
+	double s_predelay;
 	float s_freeze_in;
 	float smooth_coeff;
+	/* Size and per-line loop gains are smoothed too, so Size, Decay, damping and Freeze moves do not click.
+	 * Gains are kept as mid (g), high (gh) and low (gl) loop gains: each stays below 1 while it glides. */
+	double s_size;
+	float  s_g[NUM_LINES];
+	float  s_gh[NUM_LINES];
+	float  s_gl[NUM_LINES];
+	float  size_coeff;
 	bool  first_run;
 } HxReverb;
 
@@ -172,7 +178,21 @@ static const float ER_GAINS[NUM_ER_TAPS] = {
 
 static inline float clampf(float x, float lo, float hi)
 {
-	return x < lo ? lo : (x > hi ? hi : x);
+	/* NaN-safe: a NaN control value maps to lo instead of poisoning the feedback loop */
+	return x > lo ? (x < hi ? x : hi) : lo;
+}
+
+/* One-pole glide toward t; lands exactly on t once a step no longer moves it (no stuck denormals) */
+static inline float glide(float s, float t, float c)
+{
+	float ns = s + c * (t - s);
+	return (ns == s || fabsf(t - ns) < 1e-20f) ? t : ns;
+}
+
+static inline double glide_d(double s, double t, double c)
+{
+	double ns = s + c * (t - s);
+	return (ns == s || fabs(t - ns) < 1e-20) ? t : ns;
 }
 
 static inline float flush_denorm(float x)
@@ -323,6 +343,7 @@ instantiate(const LV2_Descriptor*     descriptor,
 	}
 	self->sr = rate > 0.0 ? rate : 48000.0;
 	self->smooth_coeff = (float)(1.0 - exp(-1.0 / (0.015 * self->sr)));
+	self->size_coeff   = (float)(1.0 - exp(-1.0 / (0.08 * self->sr)));
 
 	uint32_t pre_max = (uint32_t)ceil(MAX_PREDELAY_MS * 0.001 * self->sr) + 16;
 	uint32_t er_max  = (uint32_t)ceil(35.0 * MAX_SIZE * 0.001 * self->sr) + 16;
@@ -438,8 +459,36 @@ run(LV2_Handle instance, uint32_t n_samples)
 	const bool  freeze     = self->p_freeze && (*self->p_freeze >= 0.5f);
 	const float mix_target = enabled ? ((self->p_mix ? clampf(*self->p_mix, 0.0f, 100.0f) : 30.0f) * 0.01f) : 0.0f;
 
-	const float predelay_t = predelay_ms * 0.001f * (float)self->sr;
+	const double predelay_t = (double)predelay_ms * 0.001 * self->sr;
 	const float freeze_in_t = freeze ? 0.0f : 1.0f;
+
+	/* Target per-line loop gains for the target Size: mid (sets the RT60), high and low (damping ratios).
+	 * Freeze: unity, so the orthogonal network holds its energy. */
+	float t_g[NUM_LINES];
+	float t_gh[NUM_LINES];
+	float t_gl[NUM_LINES];
+	for (int i = 0; i < NUM_LINES; ++i) {
+		if (freeze) {
+			t_g[i] = t_gh[i] = t_gl[i] = 1.0f;
+			continue;
+		}
+		double t_sec = FDN_BASE_MS[i] * (double)size * 0.001;
+		double gm = pow(10.0, -3.0 * t_sec / (double)decay);
+		double gh = pow(10.0, -3.0 * t_sec / ((double)decay * (double)hd_ratio));
+		double gl = gm;
+		if (gm > 0.9999) gm = 0.9999;
+		if (gh > gm)     gh = gm;
+		if (gh < 0.001 * gm) gh = 0.001 * gm;
+		if (fabsf(ld_ratio - 1.0f) > 1e-3f) {
+			gl = pow(10.0, -3.0 * t_sec / ((double)decay * (double)ld_ratio));
+			if (gl > 0.9998) gl = 0.9998;
+		} else {
+			gl = gm;
+		}
+		t_g[i]  = (float)gm;
+		t_gh[i] = (float)gh;
+		t_gl[i] = (float)gl;
+	}
 
 	if (self->first_run) {
 		self->s_mix       = mix_target;
@@ -447,6 +496,12 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->s_er        = er_target;
 		self->s_predelay  = predelay_t;
 		self->s_freeze_in = freeze_in_t;
+		self->s_size      = (double)size;
+		for (int i = 0; i < NUM_LINES; ++i) {
+			self->s_g[i]  = t_g[i];
+			self->s_gh[i] = t_gh[i];
+			self->s_gl[i] = t_gl[i];
+		}
 		self->first_run   = false;
 	}
 
@@ -477,54 +532,11 @@ run(LV2_Handle instance, uint32_t n_samples)
 		self->last_high_cut = high_cut;
 	}
 
-	/* Precompute ER tap offsets */
-	for (int c = 0; c < 2; ++c) {
-		self->er_taps[c][0] = 0; /* tap 0 at exact pre-delay */
-		for (int t = 1; t < NUM_ER_TAPS; ++t) {
-			self->er_taps[c][t] = (uint32_t)lround(ER_MS[c][t] * (double)size * 0.001 * self->sr);
-		}
-	}
-
-	/* Precompute per-line FDN delay lengths and frequency-dependent decay gains */
-	float base_del[NUM_LINES];
-	float g_mid[NUM_LINES];
-	float k_hi[NUM_LINES];
-	float k_lo[NUM_LINES];
-
 	const float mod_depth_samp = (float)(MOD_DEPTH_MS * 0.001 * self->sr);
 	const float lp_a = (float)exp(-2.0 * M_PI * (double)hd_freq / self->sr);
 	const float lp_b = 1.0f - lp_a;
 	const float low_a = (float)exp(-2.0 * M_PI * 250.0 / self->sr);
 	const float low_b = 1.0f - low_a;
-	const bool  use_low_damp = (!freeze) && (fabsf(ld_ratio - 1.0f) > 1e-3f);
-
-	for (int i = 0; i < NUM_LINES; ++i) {
-		double t_sec = FDN_BASE_MS[i] * (double)size * 0.001;
-		base_del[i] = (float)(t_sec * self->sr);
-		if (base_del[i] < 16.0f) {
-			base_del[i] = 16.0f;
-		}
-		if (freeze) {
-			g_mid[i] = 1.0f;
-			k_hi[i]  = 0.0f;
-			k_lo[i]  = 0.0f;
-		} else {
-			double gm = pow(10.0, -3.0 * t_sec / (double)decay);
-			double gh = pow(10.0, -3.0 * t_sec / ((double)decay * (double)hd_ratio));
-			if (gm > 0.9999) gm = 0.9999;
-			if (gh > gm)     gh = gm;
-			g_mid[i] = (float)gm;
-			k_hi[i]  = (gm > 1e-9) ? clampf((float)(1.0 - gh / gm), 0.0f, 0.999f) : 0.0f;
-
-			if (use_low_damp) {
-				double gl = pow(10.0, -3.0 * t_sec / ((double)decay * (double)ld_ratio));
-				if (gl > 0.9998) gl = 0.9998;
-				k_lo[i] = (gm > 1e-9) ? (float)(gl / gm - 1.0) : 0.0f;
-			} else {
-				k_lo[i] = 0.0f;
-			}
-		}
-	}
 
 	const float sc = self->smooth_coeff;
 
@@ -532,11 +544,16 @@ run(LV2_Handle instance, uint32_t n_samples)
 		const float dry_l = in_l[n];
 		const float dry_r = in_r[n];
 
-		self->s_mix       += sc * (mix_target  - self->s_mix);
-		self->s_width     += sc * (width_t     - self->s_width);
-		self->s_er        += sc * (er_target   - self->s_er);
-		self->s_predelay  += sc * (predelay_t  - self->s_predelay);
-		self->s_freeze_in += sc * (freeze_in_t - self->s_freeze_in);
+		self->s_mix       = glide(self->s_mix, mix_target, sc);
+		self->s_width     = glide(self->s_width, width_t, sc);
+		self->s_er        = glide(self->s_er, er_target, sc);
+		self->s_predelay  = glide_d(self->s_predelay, predelay_t, (double)sc);
+		self->s_freeze_in = glide(self->s_freeze_in, freeze_in_t, sc);
+		self->s_size      = glide_d(self->s_size, (double)size, (double)self->size_coeff);
+		/* samples per ms at the current (gliding) Size */
+		const float ssr   = (float)(self->s_size * 0.001 * self->sr);
+		/* 1 when Freeze has fully engaged: integer reads, unity gains, lossless */
+		const bool  frozen = self->s_freeze_in == 0.0f;
 
 		/* 1. Input filters (12 dB/oct Butterworth HPF + LPF) */
 		/* A NaN/Inf or huge input sample must never enter the feedback loop (it would ring forever) */
@@ -550,8 +567,8 @@ run(LV2_Handle instance, uint32_t n_samples)
 		/* 2. Pre-delay */
 		delay_write(&self->predelay[0], xl);
 		delay_write(&self->predelay[1], xr);
-		float pl = delay_read_frac(&self->predelay[0], self->s_predelay);
-		float pr = delay_read_frac(&self->predelay[1], self->s_predelay);
+		float pl = delay_read_frac(&self->predelay[0], (float)self->s_predelay);
+		float pr = delay_read_frac(&self->predelay[1], (float)self->s_predelay);
 
 		/* 3. Early reflections */
 		delay_write(&self->er_delay[0], pl);
@@ -560,8 +577,9 @@ run(LV2_Handle instance, uint32_t n_samples)
 		float err = 0.0f;
 		if (self->s_er > 1e-5f) {
 			for (int t = 0; t < NUM_ER_TAPS; ++t) {
-				erl += ER_GAINS[t] * delay_read_int(&self->er_delay[0], self->er_taps[0][t]);
-				err += ER_GAINS[t] * delay_read_int(&self->er_delay[1], self->er_taps[1][t]);
+				/* tap 0 sits at the exact pre-delay; the others follow the gliding Size */
+				erl += ER_GAINS[t] * delay_read_frac(&self->er_delay[0], (float)ER_MS[0][t] * ssr);
+				err += ER_GAINS[t] * delay_read_frac(&self->er_delay[1], (float)ER_MS[1][t] * ssr);
 			}
 			erl *= self->s_er;
 			err *= self->s_er;
@@ -587,17 +605,22 @@ run(LV2_Handle instance, uint32_t n_samples)
 		/* 5. Read 8 FDN lines */
 		float tap[NUM_LINES];
 		for (int i = 0; i < NUM_LINES; ++i) {
-			if (freeze) {
+			float base = (float)FDN_BASE_MS[i] * ssr;
+			if (base < 16.0f) {
+				base = 16.0f;
+			}
+			if (frozen) {
 				/* Integer read during Freeze for lossless energy preservation */
-				uint32_t di = (uint32_t)base_del[i];
-				tap[i] = delay_read_int(&self->fdn[i], di);
+				tap[i] = delay_read_int(&self->fdn[i], (uint32_t)base);
 			} else {
+				/* the modulation fades out (and the read slides onto the integer length) as Freeze engages */
+				const float fz = 1.0f - self->s_freeze_in;
 				float mod = (float)sin(self->lfo_phase[i]) * mod_depth_samp;
 				self->lfo_phase[i] += self->lfo_inc[i];
 				if (self->lfo_phase[i] >= 2.0 * M_PI) {
 					self->lfo_phase[i] -= 2.0 * M_PI;
 				}
-				tap[i] = delay_read_frac(&self->fdn[i], base_del[i] + mod);
+				tap[i] = delay_read_frac(&self->fdn[i], (1.0f - fz) * (base + mod) + fz * floorf(base));
 			}
 		}
 
@@ -608,20 +631,23 @@ run(LV2_Handle instance, uint32_t n_samples)
 		/* 6. Per-line frequency-dependent decay */
 		for (int i = 0; i < NUM_LINES; ++i) {
 			float x = tap[i];
-			if (!freeze) {
-				/* High damping: 1-pole LP blend (unity at DC, (1 - k_hi) at Nyquist) */
-				float lp = lp_b * x + lp_a * self->fdn_lp[i];
-				self->fdn_lp[i] = flush_denorm(lp);
-				x = x - k_hi[i] * (x - lp);
+			self->s_g[i]  = glide(self->s_g[i], t_g[i], sc);
+			self->s_gh[i] = glide(self->s_gh[i], t_gh[i], sc);
+			self->s_gl[i] = glide(self->s_gl[i], t_gl[i], sc);
+			const float g    = self->s_g[i];
+			const float k_hi = g > 1e-9f ? clampf(1.0f - self->s_gh[i] / g, 0.0f, 0.999f) : 0.0f;
+			const float k_lo = g > 1e-9f ? self->s_gl[i] / g - 1.0f : 0.0f;
 
-				/* Optional low damping ratio (1-pole low-shelf at 250 Hz) */
-				if (use_low_damp) {
-					float llp = low_b * x + low_a * self->fdn_low_lp[i];
-					self->fdn_low_lp[i] = flush_denorm(llp);
-					x = x + k_lo[i] * llp;
-				}
-				x *= g_mid[i];
-			}
+			/* High damping: 1-pole LP blend (unity at DC, (1 - k_hi) at Nyquist) */
+			float lp = lp_b * x + lp_a * self->fdn_lp[i];
+			self->fdn_lp[i] = flush_denorm(lp);
+			x = x - k_hi * (x - lp);
+
+			/* Low damping ratio (1-pole low-shelf at 250 Hz; k_lo is 0 at ratio 1 and in Freeze) */
+			float llp = low_b * x + low_a * self->fdn_low_lp[i];
+			self->fdn_low_lp[i] = flush_denorm(llp);
+			x = x + k_lo * llp;
+			x *= g;
 			tap[i] = flush_denorm(x);
 		}
 
