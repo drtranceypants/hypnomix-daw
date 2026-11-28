@@ -65,6 +65,14 @@ Damaging (each is an expected failure in the harness):
   emit a value at the region start. A Linear controller list (every CC but 74 in the harness) with two points
   emits an extrapolated value at the region start too, e.g. a stray CC 6 (data entry) before the setup: A2 should
   write Discrete for every controller, not only bend, pressure and CC 74 (found with `setup_spaced`).
+- **Region start under Discrete lists (fixed).** With Discrete lists, `MidiRegion::render_range` previously emitted
+  nothing for controllers whose last point fell before the region start, so the right half of a split (or a
+  front-trimmed region) started unbent, at no pressure and at the default CC 74 until the next point.
+  `MidiRegion::render_range` now emits the in-force value at `read_start` for Discrete CC, pitch bend and channel
+  pressure lists that have a point strictly before `read_start` and no point at `read_start` (leaving program
+  change, poly pressure, patch changes and Linear lists untouched, and never re-sending data increment / decrement or
+  the channel mode messages CC 120-127, which are actions, not state; tested by
+  `hypnomix/tests/mpe_region_start_test.py`, split and front trim).
 - **Setup order (fixed by B4(a)).** Same-tick controllers came out sorted by controller number (CC 6 and 38 before
   CC 100 and 101), both on playback and in the file the engine writes back on save, so the configuration message
   and RPN 0 arrived in the wrong order. They now keep the order they were written in.
@@ -410,6 +418,8 @@ instrument matrix) live in the HypnoMix package, not in this fork.
 - **Linear lists** still glide (A2 fixes existing clips; new takes are Discrete). With Linear lists `dense16`
   also shows `order` (a bend or pressure at a note's tick recorded after its note-on): it goes with the glide
   (`dense16_discrete` passes), and it is not among that scenario's expected tags.
+- **Locate inside a region** under Discrete lists is still handled by the mid-note chase branch (region start on
+  split / front trim is fixed in `MidiRegion::render_range`).
 
 ## What only the owner can verify, with the two controllers (plan steps C1 to C4)
 

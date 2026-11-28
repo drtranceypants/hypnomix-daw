@@ -67,6 +67,8 @@ run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/m
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
 # Generic MIDI surface vs MPE: verify bend, pressure and CC 74 on channels 2-16 are not swallowed
 run mpe_surface "$PY" hypnomix/tests/mpe_surface_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/mpe-surface"
+# MIDI region start under Discrete lists: split / trimmed region starts with controller values in force
+run mpe_region_start "$PY" hypnomix/tests/mpe_region_start_test.py --engine hypnomix/engine/engine-dev --port 5104 --scratch "$SCR/mpe-region-start"
 # Automation over MCP (LIVE_GAPS #13): list/get/write/clear/set_state, S-curves, the 7 dB/s check, undo, playback, reopen
 run automation "$PY" hypnomix/tests/automation_test.py --engine hypnomix/engine/engine-dev --port 4971 --scratch "$SCR/automation"
 # Automation recording over MCP (write/touch/latch)

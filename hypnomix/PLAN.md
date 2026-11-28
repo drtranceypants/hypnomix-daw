@@ -329,6 +329,9 @@ the same updater and the same virus-scanned release process. The full download c
 - **MIDI effects** (`neon/r16-midi-effects`): built — `share/scripts/hx_chord.lua` (**HypnoMix Chord**),
   `share/scripts/hx_scale.lua` (**HypnoMix Scale**), and shipped Lua arpeggiators surfaced with
   `category: "midi_effect"` in `plugin_list_available`, addable pre-instrument on MIDI tracks.
+  - Fixed: a MIDI region with Discrete control lists (e.g. the right half of a split or a front-trimmed region) now
+    starts with the CC, pitch bend and channel pressure values in force at `read_start` (`MidiRegion::render_range`,
+    `hypnomix/tests/mpe_region_start_test.py`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.
