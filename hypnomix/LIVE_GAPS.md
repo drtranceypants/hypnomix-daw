@@ -146,6 +146,7 @@ e2e_hollow 10/0, mcp_tools 0 failed.
 | 10. Cues and A/B | done | A/B loudness matching from the meter stream (uses hypnomix's render now); racks/macros, plug-in store |
 | Capture MIDI (retroactive) | built | Per-MIDI-track lock-free capture ring + MCP `midi_capture_status`, `midi_capture`, `midi_capture_clear` (`capture_midi_test.py`) |
 | Control truth (mixer & plug-in enable) | built | `plugin/set_enabled` uses `PluginInsert::enable`, automation-guarded setters error in Play/Touch/Latch, `track/get_info` exposes `{automation, has_events}` |
+| — | `plugin_remove` main-thread teardown | built (`hx_run_on_ui` in `mcp_http_server.cc`, `hypnomix/tests/plugin_remove_test.py`) |
 
 Steps 1, 2, 4, 5, 6 and 9 were not part of round 2 (steps 2 and 5 are on `hypnomix` already: warp phase A and the
 devices; see `hypnomix/PLAN.md`, where merging `review/ardour-write` from step 1 is still listed as to do).

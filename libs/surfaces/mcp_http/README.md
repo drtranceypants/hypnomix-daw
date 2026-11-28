@@ -111,7 +111,7 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 ## Plugins
 - `plugin/list_available`
 - `plugin/add`
-- `plugin/remove`
+- `plugin/remove` (runs on the session's UI/event-loop thread: deactivates, removes under the process lock, and drops the processor reference on the main thread)
 - `plugin/reorder`
 - `plugin/set_position`
 - `plugin/get_description` (Hypnomix: each parameter also includes `default`, `unit` (`dB`, `Hz`, `ms`, `%`, `midi_note`, or `none`; LV2 `units:ms` / `units:pc` give `ms` / `%`), `step`, `stepKind` (`continuous`, `integer`, `enum`, `toggle`), and `group`)

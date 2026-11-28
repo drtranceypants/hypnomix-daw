@@ -78,6 +78,8 @@ run control_truth "$PY" hypnomix/tests/control_truth_test.py --engine hypnomix/e
 run instrument_track "$PY" hypnomix/tests/instrument_track_test.py --engine hypnomix/engine/engine-dev --port 5073 --scratch "$SCR/instrument-track"
 # Richer plug-in control descriptions and inline display PNGs over MCP
 run plugin_controls "$PY" hypnomix/tests/plugin_controls_test.py --engine hypnomix/engine/engine-dev --port 5072 --scratch "$SCR/plugin-controls"
+# Plugin removal on the UI/event-loop thread while transport rolls (including guarded Cardinal FX/Synth check)
+run plugin_remove "$PY" hypnomix/tests/plugin_remove_test.py --engine hypnomix/engine/engine-dev --port 5074 --scratch "$SCR/plugin-remove"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
