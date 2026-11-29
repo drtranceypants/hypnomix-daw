@@ -1,5 +1,4 @@
-R"mcp(
-{
+R"mcp({
   "tools": [
     {
       "name": "hello_world",
@@ -168,6 +167,29 @@ R"mcp(
           },
           "state": {
             "type": "string"
+          },
+          "syncSource": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "midi_clock",
+              "mtc",
+              "ltc",
+              "wall_clock",
+              "link"
+            ]
+          },
+          "externalSync": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "bpm": {
+            "type": "number"
+          },
+          "midiClockSend": {
+            "type": "boolean"
           }
         },
         "additionalProperties": true
@@ -11120,8 +11142,15 @@ R"mcp(
     {
       "name": "transport_get_record_mode",
       "description": "Return the session's recording mode (layered, non_layered, or sound_on_sound).",
-      "inputSchema": { "type": "object", "properties": {} },
-      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "transport_set_record_mode",
@@ -11129,11 +11158,24 @@ R"mcp(
       "inputSchema": {
         "type": "object",
         "properties": {
-          "mode": { "type": "string", "enum": ["layered", "non_layered", "sound_on_sound"] }
+          "mode": {
+            "type": "string",
+            "enum": [
+              "layered",
+              "non_layered",
+              "sound_on_sound"
+            ]
+          }
         },
-        "required": ["mode"]
+        "required": [
+          "mode"
+        ]
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "transport_set_punch",
@@ -11141,11 +11183,270 @@ R"mcp(
       "inputSchema": {
         "type": "object",
         "properties": {
-          "punchIn": { "type": "boolean" },
-          "punchOut": { "type": "boolean" }
+          "punchIn": {
+            "type": "boolean"
+          },
+          "punchOut": {
+            "type": "boolean"
+          }
         }
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "transport_set_sync_source",
+      "title": "Set Transport Sync Source",
+      "description": "Select the transport sync source (internal, midi_clock, mtc, ltc, link) and enable or disable external sync. Optionally connects a MIDI input port for MIDI clock follow.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "midi_clock",
+              "mtc",
+              "ltc",
+              "link"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "syncSource",
+          "externalSync",
+          "transport"
+        ],
+        "properties": {
+          "syncSource": {
+            "type": "string"
+          },
+          "externalSync": {
+            "type": "boolean"
+          },
+          "inputPort": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "transport": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_clock_send",
+      "title": "MIDI Clock Send",
+      "description": "Enable or disable 24 PPQN MIDI clock output (Start/Stop/Continue/SPP/Clock) and optionally connect the MIDI Clock out port to a target MIDI output port. This edits an app preference (RC config), not session state, so it adds no undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "midiClockOutPort",
+          "connections",
+          "undoable"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "midiClockOutPort": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_get_state",
+      "title": "Ableton Link State",
+      "description": "Return Ableton Link state (enabled, startStopSync, numPeers, tempo, beat, phase, quantum, isPlaying).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "startStopSync",
+          "numPeers",
+          "tempo",
+          "beat",
+          "phase",
+          "quantum",
+          "isPlaying"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "startStopSync": {
+            "type": "boolean"
+          },
+          "numPeers": {
+            "type": "integer"
+          },
+          "tempo": {
+            "type": "number"
+          },
+          "beat": {
+            "type": "number"
+          },
+          "phase": {
+            "type": "number"
+          },
+          "quantum": {
+            "type": "number"
+          },
+          "isPlaying": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_enabled",
+      "title": "Enable or Disable Ableton Link",
+      "description": "Enable or disable Ableton Link peer discovery and tempo and start/stop follow (no transport phase lock).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_tempo",
+      "title": "Set Ableton Link Tempo",
+      "description": "Commit a new tempo (20-999 BPM) to the Ableton Link session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bpm": {
+            "type": "number",
+            "minimum": 20,
+            "maximum": 999
+          }
+        },
+        "required": [
+          "bpm"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "link_set_start_stop_sync",
+      "title": "Ableton Link Start/Stop Sync",
+      "description": "Enable or disable Ableton Link Start/Stop Sync (default off).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

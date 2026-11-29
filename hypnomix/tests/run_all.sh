@@ -139,6 +139,10 @@ if test -d build/libs/LV2/DragonflyHallReverb.lv2; then
 else
 	summary+=("SKIP dragonfly (no build/libs/LV2/DragonflyHallReverb.lv2: run hypnomix/build_dragonfly.sh)")
 fi
+# MIDI clock send and sync source selection over MCP on Dummy Loopback MIDI
+run midi_clock "$PY" hypnomix/tests/midi_clock_test.py --engine hypnomix/engine/engine-dev --port 5172 --scratch "$SCR/midi-clock"
+# Two-instance Ableton Link sync over MCP on ports 5173/5174
+run link "$PY" hypnomix/tests/link_test.py --engine hypnomix/engine/engine-dev --port-a 5173 --port-b 5174 --scratch "$SCR/link"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

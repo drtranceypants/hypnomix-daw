@@ -52,6 +52,8 @@
 	<string>NSApplication</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Access Soundcard/Microphone input for recording</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Discover Ableton Link peers on the local network and follow their tempo and start/stop</string>
 	@ENV@
 </dict>
 </plist>

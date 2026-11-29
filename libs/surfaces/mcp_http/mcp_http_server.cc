@@ -121,6 +121,10 @@
 #include "ardour/midi_capture_ring.h"
 #include "ardour/playlist_source.h"
 #include "ardour/port_manager.h"
+#include "ardour/async_midi_port.h"
+#include "ardour/transport_master.h"
+#include "ardour/transport_master_manager.h"
+#include "hx_link.h"
 #include "ardour/mpe.h"
 #include "ardour/playlist.h"
 #include "ardour/plugin.h"
@@ -535,9 +539,59 @@ record_mode_string (ARDOUR::RecordMode mode)
 	}
 }
 
+static const char*
+hx_sync_source_name (ARDOUR::SyncSource s)
+{
+	switch (s) {
+		case ARDOUR::MIDIClock:
+			return "midi_clock";
+		case ARDOUR::MTC:
+			return "mtc";
+		case ARDOUR::LTC:
+			return "ltc";
+		case ARDOUR::WallClock:
+			return "wall_clock";
+		case ARDOUR::Engine:
+		default:
+			return "internal";
+	}
+}
+
+static bool hx_link_snapshot_if_enabled (double quantum, Hypnomix::LinkSnapshot& out);
 static std::string
 transport_state_json (ARDOUR::Session& session)
 {
+	bool ext = session.config.get_external_sync ();
+	std::string sync_source = "internal";
+	bool locked = false;
+	double bpm = 120.0;
+	try {
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+		bpm = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
+	} catch (...) {
+	}
+
+	Hypnomix::LinkSnapshot lsnap;
+	if (hx_link_snapshot_if_enabled (4.0, lsnap)) {
+		sync_source = "link";
+		ext = true;
+		locked = false; /* Link follows tempo and start/stop; audio-thread phase chase is not yet implemented */
+		if (lsnap.tempo > 0.0) {
+			bpm = lsnap.tempo;
+		}
+	} else if (ext && ARDOUR::TransportMasterManager::exists ()) {
+		auto cur = ARDOUR::TransportMasterManager::instance ().current ();
+		if (cur) {
+			sync_source = hx_sync_source_name (cur->type ());
+			locked = cur->locked ();
+			if (auto mc = std::dynamic_pointer_cast<ARDOUR::MIDIClock_TransportMaster> (cur)) {
+				if (mc->bpm () > 0.0f) {
+					bpm = mc->bpm ();
+				}
+			}
+		}
+	}
+
 	std::ostringstream ss;
 	ss << "{\"rolling\":" << (session.transport_rolling () ? "true" : "false")
 	   << ",\"speed\":" << session.transport_speed ()
@@ -545,7 +599,13 @@ transport_state_json (ARDOUR::Session& session)
 	   << ",\"recordMode\":\"" << record_mode_string (session.config.get_record_mode ()) << "\""
 	   << ",\"punchIn\":" << (session.config.get_punch_in () ? "true" : "false")
 	   << ",\"punchOut\":" << (session.config.get_punch_out () ? "true" : "false")
-	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
+	   << ",\"state\":\"" << transport_state_string (session) << "\""
+	   << ",\"syncSource\":\"" << sync_source << "\""
+	   << ",\"externalSync\":" << (ext ? "true" : "false")
+	   << ",\"locked\":" << (locked ? "true" : "false")
+	   << ",\"bpm\":" << bpm
+	   << ",\"midiClockSend\":" << (ARDOUR::Config->get_send_midi_clock () ? "true" : "false")
+	   << "}";
 	return ss.str ();
 }
 
@@ -10335,6 +10395,329 @@ hxm_monitor_stop (const pt::ptree& root, const std::string& id)
 	return hx_result (id, string_compose ("%1 monitor(s) stopped", n), string_compose ("{\"stopped\":%1}", n));
 }
 
+struct HxLinkSessionGuard {
+	std::mutex            mutex;
+	ARDOUR::Session*      session                  = nullptr;
+	PBD::EventLoop*       loop                     = nullptr;
+	bool                  alive                    = false;
+	bool                  last_rolling             = false;
+	std::atomic<bool>     applying_tempo_from_link { false };
+	PBD::ScopedConnection drop_conn;
+	PBD::ScopedConnection transport_conn;
+	PBD::ScopedConnection tempo_conn;
+
+	void invalidate ()
+	{
+		std::lock_guard<std::mutex> lk (mutex);
+		alive   = false;
+		session = nullptr;
+		loop    = nullptr;
+		drop_conn.disconnect ();
+		transport_conn.disconnect ();
+		tempo_conn.disconnect ();
+	}
+};
+
+static std::mutex                            hx_link_mutex;
+static std::unique_ptr<Hypnomix::LinkBridge> hx_link_instance;
+static std::shared_ptr<HxLinkSessionGuard>   hx_link_guard;
+
+static void
+hx_apply_link_tempo (ARDOUR::Session& session, double bpm, HxLinkSessionGuard* guard = nullptr)
+{
+	const double clamped = std::clamp (bpm, 20.0, 999.0);
+	bool         writing = false; /* a throw after write_copy must still release the map's write lock */
+	if (guard) {
+		guard->applying_tempo_from_link.store (true);
+	}
+	try {
+		Temporal::TempoMap::WritableSharedPtr map (Temporal::TempoMap::write_copy ());
+		writing = true;
+		if (map->tempos ().size () > 1) {
+			/* Refuse to overwrite a multi-tempo map; Link only follows single-tempo sessions. */
+			writing = false;
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+			if (guard) {
+				guard->applying_tempo_from_link.store (false);
+			}
+			return;
+		}
+		const double cur = map->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
+		if (std::abs (cur - clamped) < 0.01) {
+			writing = false;
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+			if (guard) {
+				guard->applying_tempo_from_link.store (false);
+			}
+			return;
+		}
+		map->set_tempo (Temporal::Tempo (clamped, clamped, 4), Temporal::timepos_t (Temporal::AudioTime));
+		writing = false;
+		Temporal::TempoMap::update (map);
+		Temporal::TempoMap::fetch ();
+	} catch (...) {
+		if (writing) {
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+		}
+	}
+	if (guard) {
+		guard->applying_tempo_from_link.store (false);
+	}
+}
+
+static bool
+hx_link_snapshot_if_enabled (double quantum, Hypnomix::LinkSnapshot& out)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (!hx_link_instance || !hx_link_instance->is_enabled ()) {
+		return false;
+	}
+	out = hx_link_instance->snapshot (quantum);
+	return true;
+}
+
+static void
+hx_link_notify_transport (bool playing)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (hx_link_instance && hx_link_instance->is_enabled () && hx_link_instance->is_start_stop_sync_enabled ()) {
+		if (hx_link_instance->snapshot (4.0).is_playing != playing) {
+			hx_link_instance->set_is_playing (playing);
+		}
+	}
+}
+
+static void
+hx_link_notify_tempo (double bpm)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (hx_link_instance && hx_link_instance->is_enabled ()) {
+		const double clamped = std::clamp (bpm, 20.0, 999.0);
+		if (std::abs (hx_link_instance->snapshot (4.0).tempo - clamped) >= 0.01) {
+			hx_link_instance->set_tempo (clamped);
+		}
+	}
+}
+
+static void
+hx_link_disable_if_active ()
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (hx_link_instance && hx_link_instance->is_enabled ()) {
+		hx_link_instance->set_enabled (false);
+	}
+}
+
+static Hypnomix::LinkBridge&
+hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (!hx_link_instance) {
+		double init_bpm = 120.0;
+		try {
+			Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+			init_bpm = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
+		} catch (...) {
+		}
+		hx_link_instance = std::make_unique<Hypnomix::LinkBridge> (init_bpm);
+	}
+	const bool need_rebind = !hx_link_guard || hx_link_guard->session != &session || (loop != nullptr && hx_link_guard->loop == nullptr);
+	if (need_rebind && loop != nullptr) {
+		if (hx_link_guard) {
+			hx_link_guard->invalidate ();
+		}
+		auto guard = std::make_shared<HxLinkSessionGuard> ();
+		guard->session      = &session;
+		guard->loop         = loop;
+		guard->alive        = true;
+		guard->last_rolling = session.transport_rolling ();
+		std::weak_ptr<HxLinkSessionGuard> wguard = guard;
+		session.DropReferences.connect_same_thread (guard->drop_conn, [wguard] () {
+			if (auto g = wguard.lock ()) {
+				g->invalidate ();
+			}
+		});
+		/* TransportStateChange is emitted from the process thread on start; queue the
+		 * Link commit (mutexes, allocation) onto the surface's event loop, not the RT thread. */
+		session.TransportStateChange.connect (guard->transport_conn, MISSING_INVALIDATOR, [wguard] () {
+			auto g = wguard.lock ();
+			if (!g) {
+				return;
+			}
+			bool rolling = false;
+			bool changed = false;
+			{
+				std::lock_guard<std::mutex> glk (g->mutex);
+				if (!g->alive || !g->session) {
+					return;
+				}
+				rolling = g->session->transport_rolling ();
+				if (rolling != g->last_rolling) {
+					g->last_rolling = rolling;
+					changed         = true;
+				}
+			}
+			if (changed) {
+				hx_link_notify_transport (rolling);
+			}
+		}, loop);
+		Temporal::TempoMap::MapChanged.connect_same_thread (guard->tempo_conn, [wguard] () {
+			auto g = wguard.lock ();
+			if (!g || g->applying_tempo_from_link.load ()) {
+				return;
+			}
+			double bpm = 0.0;
+			{
+				std::lock_guard<std::mutex> glk (g->mutex);
+				if (!g->alive || !g->session) {
+					return;
+				}
+				try {
+					Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+					bpm = tmap->metric_at (Temporal::timepos_t (g->session->transport_sample ())).tempo ().quarter_notes_per_minute ();
+				} catch (...) {
+					return;
+				}
+			}
+			if (bpm >= 20.0 && bpm <= 999.0) {
+				hx_link_notify_tempo (bpm);
+			}
+		});
+		hx_link_guard = guard;
+
+		hx_link_instance->set_start_stop_callback ([guard] (bool is_playing) {
+			PBD::EventLoop* lp = nullptr;
+			{
+				std::lock_guard<std::mutex> glk (guard->mutex);
+				if (!guard->alive || !guard->session || !guard->loop) {
+					return;
+				}
+				lp = guard->loop;
+			}
+			lp->call_slot (MISSING_INVALIDATOR, [guard, is_playing] () {
+				ARDOUR::Session* s = nullptr;
+				{
+					std::lock_guard<std::mutex> glk (guard->mutex);
+					if (!guard->alive || !guard->session) {
+						return;
+					}
+					s = guard->session;
+				}
+				if (is_playing) {
+					s->request_roll ();
+				} else {
+					s->request_stop ();
+				}
+			});
+		});
+
+		hx_link_instance->set_tempo_callback ([guard] (double bpm) {
+			PBD::EventLoop* lp = nullptr;
+			{
+				std::lock_guard<std::mutex> glk (guard->mutex);
+				if (!guard->alive || !guard->session || !guard->loop) {
+					return;
+				}
+				lp = guard->loop;
+			}
+			lp->call_slot (MISSING_INVALIDATOR, [guard, bpm] () {
+				ARDOUR::Session* s = nullptr;
+				{
+					std::lock_guard<std::mutex> glk (guard->mutex);
+					if (!guard->alive || !guard->session) {
+						return;
+					}
+					s = guard->session;
+				}
+				hx_apply_link_tempo (*s, bpm, guard.get ());
+			});
+		});
+	}
+	return *hx_link_instance;
+}
+
+static double
+hx_session_quantum (ARDOUR::Session& session)
+{
+	try {
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+		const double q = tmap->metric_at (Temporal::timepos_t (session.transport_sample ())).meter ().divisions_per_bar ();
+		if (q > 0.0) {
+			return q;
+		}
+	} catch (...) {
+	}
+	return 4.0;
+}
+
+static std::string
+hx_link_state_json (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
+{
+	auto& bridge = hx_link_for_session (session, loop);
+	const auto snap = bridge.snapshot (hx_session_quantum (session));
+	std::ostringstream ss;
+	ss << "{\"enabled\":" << (snap.enabled ? "true" : "false")
+	   << ",\"startStopSync\":" << (snap.start_stop_sync ? "true" : "false")
+	   << ",\"numPeers\":" << snap.num_peers
+	   << ",\"tempo\":" << snap.tempo
+	   << ",\"beat\":" << snap.beat
+	   << ",\"phase\":" << snap.phase
+	   << ",\"quantum\":" << snap.quantum
+	   << ",\"isPlaying\":" << (snap.is_playing ? "true" : "false")
+	   << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_midi_clock_send (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	(void)loop;
+	auto en_node = root.get_child_optional ("params.arguments.enabled");
+	if (!en_node) {
+		return jsonrpc_error (id, -32602, "Missing required boolean argument 'enabled'.");
+	}
+	const std::string en_raw = en_node->data ();
+	if (en_raw != "true" && en_raw != "false") {
+		return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+	}
+	const bool enabled = (en_raw == "true");
+
+	std::string resolved_port;
+	if (auto p_opt = get_optional_std<std::string> (root, "params.arguments.port")) {
+		if (!p_opt->empty ()) {
+			std::string err;
+			resolved_port = hxm_resolve_port (*p_opt, /*for_input=*/false, err);
+			if (resolved_port.empty ()) {
+				return jsonrpc_error (id, -32602, err);
+			}
+		}
+	}
+
+	auto out_port = session.midi_clock_output_port ();
+	if (!resolved_port.empty ()) {
+		if (!out_port) {
+			return jsonrpc_error (id, -32001, "MIDI Clock output port is not available.");
+		}
+		out_port->disconnect_all ();
+		if (out_port->connect (resolved_port) != 0) {
+			return jsonrpc_error (id, -32001, std::string ("Could not connect MIDI Clock out to '") + resolved_port + "'.");
+		}
+	}
+
+	ARDOUR::Config->set_send_midi_clock (enabled);
+
+	std::vector<std::string> conns = hxm_connections (out_port);
+	std::ostringstream ss;
+	ss << "{\"enabled\":" << (ARDOUR::Config->get_send_midi_clock () ? "true" : "false")
+	   << ",\"midiClockOutPort\":\"" << json_escape (out_port ? out_port->name () : std::string ()) << "\""
+	   << ",\"connections\":" << hxm_str_list (conns)
+	   << ",\"undoable\":false}";
+	return hx_result (id, enabled ? "MIDI clock send enabled" : "MIDI clock send disabled", ss.str ());
+}
+
 static bool
 dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -10350,6 +10733,109 @@ dispatch_hxm_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const st
 		response = hx_guarded (id, [&] () { return hxm_monitor_get (session, loop, root, id); });
 	} else if (tool_name == "midi_monitor_stop") {
 		response = hx_guarded (id, [&] () { return hxm_monitor_stop (root, id); });
+	} else if (tool_name == "midi_clock_send") {
+		response = hx_guarded (id, [&] () { return hx_midi_clock_send (session, loop, root, id); });
+	} else if (tool_name == "link_get_state") {
+		response = hx_guarded (id, [&] () {
+			return hx_result (id, "Ableton Link state", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_enabled") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto en_node = root.get_child_optional ("params.arguments.enabled");
+			if (!en_node || (en_node->data () != "true" && en_node->data () != "false")) {
+				return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+			}
+			const bool en = (en_node->data () == "true");
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_enabled (en);
+			return hx_result (id, en ? "Ableton Link enabled" : "Ableton Link disabled", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_tempo") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto bpm_opt = get_optional_std<double> (root, "params.arguments.bpm");
+			if (!bpm_opt || !std::isfinite (*bpm_opt) || *bpm_opt < 20.0 || *bpm_opt > 999.0) {
+				return jsonrpc_error (id, -32602, "Argument 'bpm' must be a number between 20 and 999.");
+			}
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_tempo (*bpm_opt);
+			hx_apply_link_tempo (session, *bpm_opt);
+			return hx_result (id, "Ableton Link tempo updated", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "link_set_start_stop_sync") {
+		response = hx_guarded (id, [&] () -> std::string {
+			auto en_node = root.get_child_optional ("params.arguments.enabled");
+			if (!en_node || (en_node->data () != "true" && en_node->data () != "false")) {
+				return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+			}
+			const bool en = (en_node->data () == "true");
+			auto& bridge = hx_link_for_session (session, loop);
+			bridge.set_start_stop_sync_enabled (en);
+			return hx_result (id, en ? "Ableton Link Start/Stop Sync enabled" : "Ableton Link Start/Stop Sync disabled", hx_link_state_json (session, loop));
+		});
+	} else if (tool_name == "test_midi_send_raw" && std::getenv ("HYPNOMIX_TEST_MIDI_RAW") != nullptr) {
+		response = hx_guarded (id, [&] () -> std::string {
+			static std::atomic<uint64_t> raw_clock_gen { 0 };
+			auto out_port = session.vkbd_output_port ();
+			if (!out_port) {
+				return jsonrpc_error (id, -32001, "Async MIDI output port not available.");
+			}
+			if (auto p_opt = get_optional_std<std::string> (root, "params.arguments.port")) {
+				if (!p_opt->empty ()) {
+					std::string err;
+					std::string resolved = hxm_resolve_port (*p_opt, /*for_input=*/false, err);
+					if (resolved.empty ()) {
+						return jsonrpc_error (id, -32602, err);
+					}
+					if (!out_port->connected_to (resolved)) {
+						out_port->disconnect_all ();
+						if (out_port->connect (resolved) != 0) {
+							return jsonrpc_error (id, -32001, "Could not connect raw MIDI output port.");
+						}
+					}
+				}
+			}
+			const uint64_t my_gen = ++raw_clock_gen;
+			size_t sent = 0;
+			if (auto hex_opt = get_optional_std<std::string> (root, "params.arguments.hex")) {
+				std::vector<uint8_t> bytes;
+				std::istringstream iss (*hex_opt);
+				std::string tok;
+				while (iss >> tok) {
+					bytes.push_back (static_cast<uint8_t> (std::stoul (tok, nullptr, 16)));
+				}
+				if (!bytes.empty ()) {
+					out_port->write (bytes.data (), bytes.size (), 0);
+					sent += bytes.size ();
+				}
+			}
+			if (auto bpm_opt = get_optional_std<double> (root, "params.arguments.clock_bpm")) {
+				const double bpm = std::clamp (*bpm_opt, 20.0, 300.0);
+				const int dur_ms = std::clamp (static_cast<int> (get_optional_std<double> (root, "params.arguments.duration_ms").value_or (2000.0)), 50, 10000);
+				std::thread ([out_port, bpm, dur_ms, my_gen] () {
+					auto* eng = ARDOUR::AudioEngine::instance ();
+					if (!eng) {
+						return;
+					}
+					const double sr = (eng->sample_rate () > 0) ? static_cast<double> (eng->sample_rate ()) : 48000.0;
+					const double step_samples = (sr * 60.0) / (bpm * 24.0);
+					const ARDOUR::samplepos_t start_sample = eng->sample_time ();
+					const ARDOUR::samplepos_t end_sample = start_sample + static_cast<ARDOUR::samplepos_t> (sr * dur_ms / 1000.0);
+					const uint8_t f8 = 0xF8;
+					double next_sample = static_cast<double> (start_sample);
+					while (next_sample < static_cast<double> (end_sample) && raw_clock_gen.load () == my_gen) {
+						while (eng->sample_time () < static_cast<ARDOUR::samplepos_t> (next_sample) && raw_clock_gen.load () == my_gen) {
+							std::this_thread::sleep_for (std::chrono::milliseconds (2));
+						}
+						if (raw_clock_gen.load () != my_gen) {
+							break;
+						}
+						out_port->write (&f8, 1, 0);
+						next_sample += step_samples;
+					}
+				}).detach ();
+			}
+			return hx_result (id, "Raw MIDI sent", string_compose ("{\"sent\":%1}", sent));
+		});
 	} else {
 		return false;
 	}
@@ -19809,6 +20295,123 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport stopped\"}],\"structuredContent\":") + structured + "}");
 }
 
+static std::string
+handle_transport_set_sync_source_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto src_opt = get_optional_std<std::string> (root, "params.arguments.source");
+	if (!src_opt || src_opt->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing required argument 'source' (expected internal, midi_clock, mtc, ltc, or link).");
+	}
+	const std::string src_str = *src_opt;
+
+	bool has_enabled = false;
+	bool enabled = (src_str != "internal");
+	if (auto en_node = root.get_child_optional ("params.arguments.enabled")) {
+		const std::string en_raw = en_node->data ();
+		if (en_raw != "true" && en_raw != "false") {
+			return jsonrpc_error (id, -32602, "Argument 'enabled' must be a boolean (true or false).");
+		}
+		enabled = (en_raw == "true");
+		has_enabled = true;
+	}
+
+	if (src_str == "link") {
+		auto& bridge = hx_link_for_session (session, loop);
+		bridge.set_enabled (enabled);
+		if (enabled) {
+			session.config.set_external_sync (false);
+		}
+		std::ostringstream ss;
+		ss << "{\"syncSource\":\"" << (enabled ? "link" : "internal") << "\""
+		   << ",\"externalSync\":" << (enabled ? "true" : "false")
+		   << ",\"persisted\":false"
+		   << ",\"link\":" << hx_link_state_json (session, loop)
+		   << ",\"transport\":" << transport_state_json (session)
+		   << "}";
+		return jsonrpc_result (
+		    id,
+		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Ableton Link sync updated (not persisted across session reopen)\"}],\"structuredContent\":") + ss.str () + "}");
+	}
+
+	ARDOUR::SyncSource sync_src = ARDOUR::Engine;
+	bool is_internal = false;
+	if (src_str == "internal") {
+		is_internal = true;
+		if (!has_enabled) {
+			enabled = false;
+		}
+	} else if (src_str == "midi_clock") {
+		sync_src = ARDOUR::MIDIClock;
+	} else if (src_str == "mtc") {
+		sync_src = ARDOUR::MTC;
+	} else if (src_str == "ltc") {
+		sync_src = ARDOUR::LTC;
+	} else {
+		return jsonrpc_error (id, -32602, std::string ("Unknown sync source '") + src_str + "': expected internal, midi_clock, mtc, ltc, or link.");
+	}
+
+	std::string in_port_name;
+	std::vector<std::string> in_conns;
+	if (!is_internal) {
+		auto& tmm = ARDOUR::TransportMasterManager::instance ();
+		auto target = tmm.master_by_type (sync_src);
+		if (!target) {
+			return jsonrpc_error (id, -32001, std::string ("Transport master for '") + src_str + "' is not available.");
+		}
+		std::string resolved_port;
+		if (auto p_opt = get_optional_std<std::string> (root, "params.arguments.port")) {
+			if (!p_opt->empty ()) {
+				if (!target->port ()) {
+					return jsonrpc_error (id, -32001, std::string ("Sync source '") + src_str + "' has no input port.");
+				}
+				if (target->port ()->type () == ARDOUR::DataType::MIDI) {
+					std::string err;
+					resolved_port = hxm_resolve_port (*p_opt, /*for_input=*/true, err);
+					if (resolved_port.empty ()) {
+						return jsonrpc_error (id, -32602, err);
+					}
+				} else {
+					std::vector<std::string> audio_ports;
+					ARDOUR::AudioEngine::instance ()->get_ports ("", ARDOUR::DataType::AUDIO, ARDOUR::IsOutput, audio_ports);
+					if (std::find (audio_ports.begin (), audio_ports.end (), *p_opt) == audio_ports.end ()) {
+						return jsonrpc_error (id, -32602, std::string ("Unknown audio input port '") + *p_opt + "' for " + src_str + ".");
+					}
+					resolved_port = *p_opt;
+				}
+			}
+		}
+		if (target->port ()) {
+			in_port_name = target->port ()->name ();
+			if (!resolved_port.empty ()) {
+				target->port ()->disconnect_all ();
+				if (target->port ()->connect (resolved_port) != 0) {
+					return jsonrpc_error (id, -32001, std::string ("Could not connect sync input port to '") + resolved_port + "'.");
+				}
+			}
+			in_conns = hxm_connections (target->port ());
+		}
+		if (tmm.set_current (sync_src) != 0) {
+			return jsonrpc_error (id, -32001, std::string ("Transport master for '") + src_str + "' is not available.");
+		}
+		hx_link_disable_if_active ();
+		session.config.set_external_sync (enabled);
+	} else {
+		hx_link_disable_if_active ();
+		session.config.set_external_sync (false);
+	}
+
+	std::ostringstream ss;
+	ss << "{\"syncSource\":\"" << (session.config.get_external_sync () ? src_str : std::string ("internal")) << "\""
+	   << ",\"externalSync\":" << (session.config.get_external_sync () ? "true" : "false")
+	   << ",\"inputPort\":\"" << json_escape (in_port_name) << "\""
+	   << ",\"connections\":" << hxm_str_list (in_conns)
+	   << ",\"transport\":" << transport_state_json (session)
+	   << "}";
+	return jsonrpc_result (
+	    id,
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Transport sync source updated\"}],\"structuredContent\":") + ss.str () + "}");
+}
+
 static bool
 dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -19875,6 +20478,10 @@ dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 	}
 	if (tool_name == "transport/stop") {
 		response = handle_transport_stop_tool (session, id);
+		return true;
+	}
+	if (tool_name == "transport/set_sync_source") {
+		response = handle_transport_set_sync_source_tool (session, loop, root, id);
 		return true;
 	}
 
