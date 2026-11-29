@@ -10352,7 +10352,7 @@ R"mcp({
     {
       "name": "plugin_rescan",
       "title": "Rescan Plug-ins",
-      "description": "Scan third-party and built-in plug-ins (VST3, AU, VST, LV2) out of process with a per-plug-in timeout, cache the results in the HypnoMix engine config folder, and return counts per format plus any plug-ins that failed or timed out.",
+      "description": "Start a background scan of third-party and built-in plug-ins (VST3, AU, VST, LV2), out of process with a per-plug-in timeout, caching the results in the HypnoMix engine config folder. Returns started:true at once; poll plugin_scan_status for progress, the counts per format and any plug-ins that failed or timed out. plugin_list_available and plugin_add answer 'Plug-in scan in progress' until it finishes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -10385,13 +10385,15 @@ R"mcp({
         "type": "object",
         "required": [
           "ok",
+          "started",
           "formats",
-          "counts",
-          "failed",
           "scanners"
         ],
         "properties": {
           "ok": {
+            "type": "boolean"
+          },
+          "started": {
             "type": "boolean"
           },
           "formats": {
@@ -10483,6 +10485,18 @@ R"mcp({
         "properties": {
           "scanning": {
             "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
           },
           "currentFormat": {
             "type": "string"
