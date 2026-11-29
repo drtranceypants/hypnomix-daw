@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-${{ inputs.macports_version || '2.10.5' }}-v1
+          key: macports-x86_64-sequoia-${{ inputs.macports_version || '2.10.5' }}-v2
 
       - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
         if: steps.cache-macports.outputs.cache-hit != 'true'
@@ -79,12 +79,12 @@ jobs:
             cmake \
             boost181 \
             glib2 \
-            glibmm \
+            glibmm-2.4 \
             libsigcxx2 \
             cairo \
-            cairomm \
+            cairomm-1.0 \
             pango \
-            pangomm \
+            pangomm-1.4 \
             libxml2 \
             libarchive \
             libsndfile \
