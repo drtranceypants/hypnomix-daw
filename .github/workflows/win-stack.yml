@@ -95,14 +95,14 @@ jobs:
       - name: Rewrite pkg-config prefixes to /opt/win-stack-w64 and pack tarball
         run: |
           set -euo pipefail
-          find /ucrt64/lib/pkgconfig /ucrt64/share/pkgconfig -name '*.pc' -type f 2>/dev/null | while read -r pc; do
-            sed -i 's|^prefix=/ucrt64|prefix=/opt/win-stack-w64|g' "$pc"
+          for pcdir in /ucrt64/lib/pkgconfig /ucrt64/share/pkgconfig; do
+            [ -d "$pcdir" ] || continue
+            find "$pcdir" -name '*.pc' -type f -exec sed -i 's|^prefix=/ucrt64|prefix=/opt/win-stack-w64|g' {} +
           done
-          mkdir -p /tmp/stage
-          ln -s /ucrt64 /tmp/stage/win-stack-w64
-          tar -chJf "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" -C /tmp/stage win-stack-w64
-          sha256sum "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" | tee "$GITHUB_WORKSPACE/win-stack-w64.tar.xz.sha256"
-          ls -lh "$GITHUB_WORKSPACE/win-stack-w64.tar.xz"
+          OUT_DIR="$(cygpath -u "$GITHUB_WORKSPACE")"
+          tar -C / --transform 's|^ucrt64|win-stack-w64|' -cJf "$OUT_DIR/win-stack-w64.tar.xz" ucrt64
+          sha256sum "$OUT_DIR/win-stack-w64.tar.xz" | tee "$OUT_DIR/win-stack-w64.tar.xz.sha256"
+          ls -lh "$OUT_DIR/win-stack-w64.tar.xz"
 
       - name: Attach win-stack-w64.tar.xz to GitHub Release
         shell: bash
