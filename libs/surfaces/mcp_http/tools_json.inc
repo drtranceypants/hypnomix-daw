@@ -168,6 +168,22 @@ R"mcp(
           },
           "state": {
             "type": "string"
+          },
+          "syncSource": {
+            "type": "string",
+            "enum": ["internal", "midi_clock", "mtc", "ltc", "wall_clock", "link"]
+          },
+          "externalSync": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "bpm": {
+            "type": "number"
+          },
+          "midiClockSend": {
+            "type": "boolean"
           }
         },
         "additionalProperties": true

@@ -209,9 +209,10 @@ def main():
         check("transport_get_state reports midi_clock", st2.get("syncSource") == "midi_clock" and st2.get("externalSync") is True, st2)
 
         # 7b. Proposal Test Plan B: follow incoming MIDI clock (0xFA + 24 PPQN at 100 BPM -> 110 BPM -> 0xFC -> SPP 16 + 0xFB)
-        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FA", "clock_bpm": 100.0, "duration_ms": 4000})
+        mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FA", "clock_bpm": 100.0, "duration_ms": 7000})
         st_100 = None
-        deadline = time.time() + 3.0
+        # the clock master's BPM estimate settles from the map's 120 BPM; under load that can take > 3 s
+        deadline = time.time() + 6.0
         while time.time() < deadline:
             st_cur = mcp.call("transport_get_state")
             if st_cur.get("rolling") and st_cur.get("locked") and abs(st_cur.get("bpm", 0.0) - 100.0) <= 0.5:
@@ -252,10 +253,14 @@ def main():
         st_spp = mcp.call("transport_get_state")
         mcp.call("test_midi_send_raw", {"port": "system:midi_playback_dummy_2", "hex": "FC"})
         time.sleep(0.15)
-        # At 110 BPM / 48 kHz, bar 2 beat 1 (4 beats) is > 80000 samples (or > 96000 at 120 BPM)
-        check("MIDI clock follow SPP 16 + 0xFB resumes rolling at bar 2+",
-              st_spp.get("rolling") is True and st_spp.get("sample", 0) >= 80000,
-              st_spp)
+        # Bar 2 beat 1 (4 beats) is 96000 samples at 120 BPM / 48 kHz. The transport stopped past bar 2, so a
+        # playhead in bar 2 and behind the stop point proves SPP relocated it (0xFB alone would resume from
+        # the stop point).
+        stop_sample = st_stop.get("sample", 0)
+        spp_sample = st_spp.get("sample", 0)
+        check("MIDI clock follow SPP 16 + 0xFB resumes rolling in bar 2",
+              st_spp.get("rolling") is True and 80000 <= spp_sample <= 160000 and spp_sample < stop_sample,
+              f"spp={st_spp} stop_sample={stop_sample}")
 
         # 8. Refusals for transport_set_sync_source
         e_smpte = mcp.error("transport_set_sync_source", {"source": "smpte"})

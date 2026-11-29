@@ -8303,18 +8303,26 @@ static void
 hx_apply_link_tempo (ARDOUR::Session& session, double bpm)
 {
 	const double clamped = std::clamp (bpm, 20.0, 999.0);
+	bool         writing = false; /* a throw after write_copy must still release the map's write lock */
 	try {
 		Temporal::TempoMap::WritableSharedPtr map (Temporal::TempoMap::write_copy ());
+		writing          = true;
 		const double cur = map->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
 		if (std::abs (cur - clamped) < 0.01) {
+			writing = false;
 			Temporal::TempoMap::abort_update ();
 			Temporal::TempoMap::fetch ();
 			return;
 		}
 		map->set_tempo (Temporal::Tempo (clamped, clamped, 4), Temporal::timepos_t (Temporal::AudioTime));
+		writing = false;
 		Temporal::TempoMap::update (map);
 		Temporal::TempoMap::fetch ();
 	} catch (...) {
+		if (writing) {
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+		}
 	}
 }
 
