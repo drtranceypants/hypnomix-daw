@@ -113,7 +113,7 @@ def fix_app(app, check):
                     continue
                 name = Path(d).name
                 src = None
-                if any(d.startswith(pfx) for pfx in DEP_PREFIXES):
+                if any(d.startswith(pfx) for pfx in DEP_PREFIXES) or "/build/libs/" in d:
                     src = Path(d).resolve() if Path(d).exists() else find_in_brew(name)
                 elif d.startswith("@rpath/") or d.startswith("@loader_path/"):
                     if (lib / name).exists():
