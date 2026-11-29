@@ -234,7 +234,6 @@ master fader against Target LUFS; Drive moves by the difference (at most 6 dB), 
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
 
-<<<<<<< HEAD
 ## Hypnomix Chorus and Hypnomix Phaser (LV2, `libs/plugins/hx-chorus.lv2`, `libs/plugins/hx-phaser.lv2`)
 
 Plain C, stereo, zero latency, smoothed controls, tempo sync from `time:Position` (as `a-delay.c` reads it); built and
@@ -320,7 +319,7 @@ Lua session-file wiring.
   1/64/1024-sample blocks, Reset restarting Integrated LUFS, 60 s stability at all three rates, and CPU under 0.5 %
   of one core at 48 kHz / 512-sample blocks (~0.24 % measured). Optional `--engine` smoke checks catalog discovery,
   `plugin_get_description`, and `meters_stream_info`.
-=======
+
 ## Dragonfly Reverb (LV2, bundled via `hypnomix/build_dragonfly.sh`)
 
 The stock ACE Reverb has only two controls (Blend, Room Size). The engine kit bundles **Dragonfly Reverb** `3.2.10`
@@ -331,7 +330,6 @@ bundles plus `DRAGONFLY-LICENSE.txt` into `<kit>/lib/LV2/`; `hypnomix/fix_bundle
 kit's hardened runtime. For packaging, build into the staging folder first (`hypnomix/build_dragonfly.sh --lv2-dir build/libs/LV2`):
 `make_kit` copies from `build/libs/LV2`, and the test is skipped when that folder lacks the bundles. See `hypnomix/THIRD_PARTY.md` for licence and source-offer details, and
 `hypnomix/tests/dragonfly_test.py` for the engine smoke test (list, load, controls, click-to-tail bounce).
->>>>>>> neon/r26-eng-dragonfly-bundle
 
 ## Not covered yet, and where it belongs
 
