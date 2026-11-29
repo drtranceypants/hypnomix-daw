@@ -160,7 +160,7 @@ env.update({
 
 out_path = scratch / "engine.out"
 err_path = scratch / "engine.err"
-cmd = [a.engine, "--new", "--backend", "None (Dummy)", "--port", str(a.port), "--no-websockets", str(session_dir), "DragonflyDemo"]
+cmd = [str(Path(a.engine).resolve()), "--new", "--backend", "None (Dummy)", "--port", str(a.port), "--no-websockets", str(session_dir), "DragonflyDemo"]
 proc = subprocess.Popen(cmd, env=env, cwd=str(scratch), stdout=open(out_path, "w"), stderr=open(err_path, "w"))
 
 N = [0]
