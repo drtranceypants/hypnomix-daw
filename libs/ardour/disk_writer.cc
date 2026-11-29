@@ -865,8 +865,10 @@ DiskWriter::finish_capture (std::shared_ptr<ChannelList const> c)
 		timecnt_t loop_length;
 		get_location_times (_loop_location, &loop_start, &loop_end, &loop_length);
 	        ci->loop_offset = _num_captured_loops.load () * loop_length.samples();
+		ci->looped = true;
 	} else {
 		ci->loop_offset = 0;
+		ci->looped = false;
 	}
 
 	DEBUG_TRACE (DEBUG::CaptureAlignment, string_compose ("Finish capture, add new CI, %1 + %2 Loop-off %3\n", ci->start, ci->samples, ci->loop_offset));

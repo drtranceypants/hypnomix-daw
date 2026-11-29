@@ -131,6 +131,8 @@ run midi_map "$PY" hypnomix/tests/midi_map_test.py --engine hypnomix/engine/engi
 run plugin_editor "$PY" hypnomix/tests/plugin_editor_test.py --engine hypnomix/engine/engine-dev --port 5162 --scratch "$SCR/plugin-editor"
 # Live device taps (r25-eng-device-taps): device_watch, device_unwatch, device_response, spectrum/dynamics in meter stream
 run device_taps "$PY" hypnomix/tests/device_taps_test.py --engine hypnomix/engine/engine-dev --port 5170 --scratch "$SCR/device-taps"
+# Loop recording into take lanes (r22-eng-loop-record-takes): record mode tools, persistence, loop takes
+run loop_record "$PY" hypnomix/tests/loop_record_test.py --engine hypnomix/engine/engine-dev --port 5142 --scratch "$SCR/loop-record"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

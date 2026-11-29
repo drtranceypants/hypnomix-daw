@@ -464,6 +464,9 @@ LIVE_GAPS.md #15. Own block in `mcp_http_server.cc` (`dispatch_hx_tempo_tool_cal
 | `midi_map_set {id, min?, max?, mode?}` | sets min/max range (0..1) and absolute/relative mode on a MIDI mapping | session dirty (no engine undo) |
 | `midi_map_remove {id}` | removes one MIDI mapping | session dirty (no engine undo) |
 | `midi_map_clear {confirm: true}` | removes all learned MIDI mappings (a loaded controller binding map stays) | session dirty (no engine undo) |
+| `transport_get_record_mode {}` | returns the session's recording mode (`layered`, `non_layered`, `sound_on_sound`) | — |
+| `transport_set_record_mode {mode}` | sets the session's recording mode (saved in session). Loop recording (detected per-capture via `CaptureInfo::looped` / `loop_offset`) splits passes into separate take playlists on audio and MIDI tracks, trimmed to the loop range; a partial final pass shorter than half the loop is dropped; the newest full take becomes active (a later loop recording adds new takes after the earlier ones) and one undo removes both the comp regions and take playlists | session dirty |
+| `transport_set_punch {punchIn?, punchOut?}` | enables or disables auto punch-in and/or punch-out recording (`punchIn`/`punchOut` also appear in `transport_get_state`) | session dirty |
 
 Audio regions keep their time when the tempo changes; MIDI and music-time regions follow the bars. Stretching audio to
 follow the map is LIVE_GAPS #2.

@@ -398,3 +398,5 @@ the same updater and the same virus-scanned release process. The full download c
 - MIDI Map / Learn over MCP (`r22-eng-midi-learn`): `midi_map_learn_start`, `midi_map_learn_cancel`, `midi_map_list`,
   `midi_map_set`, `midi_map_remove`, `midi_map_clear` wired to the Generic MIDI surface with min/max range scaling,
   pick-up takeover mode, transport bindings, and session XML persistence (`hypnomix/tests/midi_map_test.py`).
+- Loop recording & record mode over MCP (`r22-eng-loop-record-takes`): `transport_get_record_mode`,
+  `transport_set_record_mode`, and `recordMode` in `transport_get_state` (`hypnomix/tests/loop_record_test.py`).

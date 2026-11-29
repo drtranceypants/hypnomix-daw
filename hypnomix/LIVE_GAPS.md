@@ -200,3 +200,10 @@ format the user's free plug-ins come in.
 - MIDI Map / Learn (`r22-eng-midi-learn`): exposed over MCP (`midi_map_learn_start`, `midi_map_learn_cancel`,
   `midi_map_list`, `midi_map_set`, `midi_map_remove`, `midi_map_clear`) via the Generic MIDI surface with pick-up
   takeover, min/max scaling, transport actions, and session persistence.
+- Loop recording & record mode (`r22-eng-loop-record-takes`): `transport_get_record_mode`, `transport_set_record_mode`,
+  `transport_set_punch`, and `recordMode`/`punchIn`/`punchOut` in `transport_get_state`. Loop captures (detected via
+  per-capture `CaptureInfo::looped`/`loop_offset`, so non-loop multi-punch recordings are untouched) split passes into
+  separate take playlists on both audio and MIDI tracks, trimmed to `[loop_start, loop_end]`; a partial final pass
+  shorter than half the loop length is dropped; the newest full pass becomes the active take (a later loop recording
+  adds new takes and leaves the earlier ones as they were); and one `session_undo`
+  removes both the comp regions and the created take playlists. Comping (`comp_range`) remains audio-only.

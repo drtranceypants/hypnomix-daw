@@ -11116,6 +11116,36 @@ R"mcp(
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "transport_get_record_mode",
+      "description": "Return the session's recording mode (layered, non_layered, or sound_on_sound).",
+      "inputSchema": { "type": "object", "properties": {} },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "transport_set_record_mode",
+      "description": "Set the session's recording mode (saved in the session): layered, non_layered, or sound_on_sound. Loop recording creates one take per full pass (trimmed to the loop range; partial final passes shorter than half the loop are dropped) on audio and MIDI tracks, with the newest full pass active.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "enum": ["layered", "non_layered", "sound_on_sound"] }
+        },
+        "required": ["mode"]
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "transport_set_punch",
+      "description": "Enable or disable auto punch-in and/or punch-out recording.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "punchIn": { "type": "boolean" },
+          "punchOut": { "type": "boolean" }
+        }
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     }
   ]
 }

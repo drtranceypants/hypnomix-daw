@@ -1162,6 +1162,7 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 
 	const samplepos_t preroll_off = _session.preroll_record_trim_len ();
 	const timepos_t cstart (timepos_t (capture_info.front()->start).beats());
+	std::vector<std::shared_ptr<Region> > captured;
 
 	int cnt = 0;
 	for (ci = capture_info.begin(); ci != capture_info.end(); ++ci, ++cnt) {
@@ -1241,10 +1242,56 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 			midi_region->set_meter (Temporal::TempoMap::use()->meter_at (p));
 			pl->add_region (midi_region, p, 1, rmode == RecNonLayered);
 		}
+		captured.push_back (midi_region);
+	}
+
+	Location* loop_loc = _session.locations ()->auto_loop_location ();
+	bool is_loop_capture = false;
+	if (loop_loc && captured.size () > 1) {
+		for (auto const* cinfo : capture_info) {
+			if (cinfo && (cinfo->looped || cinfo->loop_offset > 0)) {
+				is_loop_capture = true;
+				break;
+			}
+		}
+	}
+	if (is_loop_capture) {
+		const timepos_t   ls       = loop_loc->start ();
+		const timepos_t   le       = loop_loc->end ();
+		const samplecnt_t loop_len = loop_loc->length_samples ();
+		for (auto const& r : captured) {
+			if (!r) {
+				continue;
+			}
+			if (r->position () < ls && r->nt_last () > ls) {
+				r->trim_front (ls);
+			}
+			if (r->nt_last () > le && r->position () < le) {
+				r->trim_end (le);
+			}
+		}
+		if (captured.size () > 1 && captured.back () && captured.back ()->length_samples () < loop_len / 2) {
+			pl->remove_region (captured.back ());
+			captured.pop_back ();
+		}
+		if (TakeComp::is_take (pl) && _session.config.get_hx_record_takes ()) {
+			/* an earlier loop recording's take is active: the passes become new takes and leave it as it was */
+			for (auto const& r : captured) {
+				pl->remove_region (r);
+			}
+		}
 	}
 
 	pl->thaw ();
 	_session.add_command (new StatefulDiffCommand (pl));
+
+	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
+		if (is_loop_capture) {
+			TakeComp::record_loop_takes (_session, self, captured);
+		} else {
+			TakeComp::record_take (_session, self, captured);
+		}
+	}
 }
 
 void
@@ -1356,13 +1403,55 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 		buffer_position += (*ci)->samples;
 	}
 
+	Location* loop_loc = _session.locations ()->auto_loop_location ();
+	bool is_loop_capture = false;
+	if (loop_loc && captured.size () > 1) {
+		for (auto const* cinfo : capture_info) {
+			if (cinfo && (cinfo->looped || cinfo->loop_offset > 0)) {
+				is_loop_capture = true;
+				break;
+			}
+		}
+	}
+	if (is_loop_capture) {
+		const timepos_t   ls       = loop_loc->start ();
+		const timepos_t   le       = loop_loc->end ();
+		const samplecnt_t loop_len = loop_loc->length_samples ();
+		for (auto const& r : captured) {
+			if (!r) {
+				continue;
+			}
+			if (r->position () < ls && r->nt_last () > ls) {
+				r->trim_front (ls);
+			}
+			if (r->nt_last () > le && r->position () < le) {
+				r->trim_end (le);
+			}
+		}
+		if (captured.size () > 1 && captured.back () && captured.back ()->length_samples () < loop_len / 2) {
+			pl->remove_region (captured.back ());
+			captured.pop_back ();
+		}
+		if (TakeComp::is_take (pl) && _session.config.get_hx_record_takes ()) {
+			/* an earlier loop recording's take is active: the passes become new takes and leave it as it was */
+			for (auto const& r : captured) {
+				pl->remove_region (r);
+			}
+		}
+	}
+
 	pl->thaw ();
 	pl->set_capture_insertion_in_progress (false);
 	_session.add_command (new StatefulDiffCommand (pl));
 
-	/* Hypnomix: the pass also becomes a new take playlist (the comp keeps it too, as in Live) */
+	/* Hypnomix: each loop pass becomes its own take playlist, with the newest full pass active
+	 * and the whole recording (comp + take playlists) undoable in a single undo step. */
 	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
-		TakeComp::record_take (_session, self, captured);
+		if (is_loop_capture) {
+			TakeComp::record_loop_takes (_session, self, captured);
+		} else {
+			TakeComp::record_take (_session, self, captured);
+		}
 	}
 }
 

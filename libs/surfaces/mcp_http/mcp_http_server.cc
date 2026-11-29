@@ -520,6 +520,21 @@ transport_state_string (ARDOUR::Session& session)
 	return "stopped";
 }
 
+static const char*
+record_mode_string (ARDOUR::RecordMode mode)
+{
+	switch (mode) {
+		case ARDOUR::RecLayered:
+			return "layered";
+		case ARDOUR::RecNonLayered:
+			return "non_layered";
+		case ARDOUR::RecSoundOnSound:
+			return "sound_on_sound";
+		default:
+			return "layered";
+	}
+}
+
 static std::string
 transport_state_json (ARDOUR::Session& session)
 {
@@ -527,6 +542,9 @@ transport_state_json (ARDOUR::Session& session)
 	ss << "{\"rolling\":" << (session.transport_rolling () ? "true" : "false")
 	   << ",\"speed\":" << session.transport_speed ()
 	   << ",\"sample\":" << session.transport_sample ()
+	   << ",\"recordMode\":\"" << record_mode_string (session.config.get_record_mode ()) << "\""
+	   << ",\"punchIn\":" << (session.config.get_punch_in () ? "true" : "false")
+	   << ",\"punchOut\":" << (session.config.get_punch_out () ? "true" : "false")
 	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
 	return ss.str ();
 }
@@ -5379,8 +5397,8 @@ hx_takes_track (ARDOUR::Session& session, const pt::ptree& root, std::string& er
 		err = "Track not found (track_id must be a track's route id from tracks_list)";
 		return tr;
 	}
-	if (tr->data_type () != ARDOUR::DataType::AUDIO) {
-		err = "Takes and comping work on audio tracks";
+	if (tr->data_type () != ARDOUR::DataType::AUDIO && tr->data_type () != ARDOUR::DataType::MIDI) {
+		err = "Takes work on audio or MIDI tracks";
 		return std::shared_ptr<ARDOUR::Track> ();
 	}
 	return tr;
@@ -5508,7 +5526,7 @@ hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 				return jsonrpc_error (id, -32602, "A playlist with that name already exists");
 			}
 			pl = copy && tr->playlist () ? ARDOUR::PlaylistFactory::create (tr->playlist (), *name, false)
-			                             : ARDOUR::PlaylistFactory::create (ARDOUR::DataType::AUDIO, *sess, *name, false);
+			                             : ARDOUR::PlaylistFactory::create (tr->data_type (), *sess, *name, false);
 			if (pl) {
 				pl->set_orig_track_id (tr->id ());
 				tr->PlaylistAdded (); /* EMIT SIGNAL */
@@ -5528,7 +5546,7 @@ hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		if (!pl) {
 			return jsonrpc_error (id, -32000, err.empty () ? std::string ("Could not create the playlist") : err);
 		}
-		if (select && tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+		if (select && tr->use_playlist (tr->data_type (), pl) != 0) {
 			return jsonrpc_error (id, -32000, "Playlist created but could not be selected");
 		}
 		return hx_result (id, string_compose ("Playlist \"%1\" created%2", pl->name (), select ? " and selected" : ""), hx_takes_playlist_json (tr, pl, false));
@@ -5565,7 +5583,7 @@ hx_playlist_select (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 			if (sess->actively_recording ()) {
 				return jsonrpc_error (id, -32000, "Cannot switch playlists while recording");
 			}
-			if (tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+			if (tr->use_playlist (tr->data_type (), pl) != 0) {
 				return jsonrpc_error (id, -32000, "Could not select the playlist");
 			}
 		}
@@ -19643,6 +19661,73 @@ handle_transport_loop_toggle_tool (ARDOUR::Session& session, const pt::ptree& ro
 }
 
 static std::string
+handle_transport_get_record_mode_tool (ARDOUR::Session& session, const std::string& id)
+{
+	std::string mode = record_mode_string (session.config.get_record_mode ());
+	std::ostringstream st;
+	st << "{\"recordMode\":\"" << mode << "\",\"transport\":" << transport_state_json (session) << "}";
+	return jsonrpc_result (
+	    id,
+	    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Record mode is ") + mode + "\"}],\"structuredContent\":" + st.str () + "}");
+}
+
+static std::string
+handle_transport_set_record_mode_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	auto args_opt = root.get_child_optional ("params.arguments");
+	std::string mode_s = args_opt ? args_opt->get<std::string> ("mode", "") : "";
+	ARDOUR::RecordMode mode = ARDOUR::RecLayered;
+	if (mode_s == "layered") {
+		mode = ARDOUR::RecLayered;
+	} else if (mode_s == "non_layered") {
+		mode = ARDOUR::RecNonLayered;
+	} else if (mode_s == "sound_on_sound") {
+		mode = ARDOUR::RecSoundOnSound;
+	} else {
+		return jsonrpc_error (id, -32602, "mode must be one of: layered, non_layered, sound_on_sound.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, mode, mode_s, id] () -> std::string {
+		sess->config.set_record_mode (mode);
+		sess->set_dirty ();
+		std::ostringstream st;
+		st << "{\"recordMode\":\"" << mode_s << "\",\"transport\":" << transport_state_json (*sess) << "}";
+		return hx_result (id, "Record mode set to " + mode_s, st.str ());
+	});
+}
+
+static std::string
+handle_transport_set_punch_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<bool> pi = get_optional_std<bool> (root, "params.arguments.punchIn");
+	if (!pi) {
+		pi = get_optional_std<bool> (root, "params.arguments.punch_in");
+	}
+	std::optional<bool> po = get_optional_std<bool> (root, "params.arguments.punchOut");
+	if (!po) {
+		po = get_optional_std<bool> (root, "params.arguments.punch_out");
+	}
+	if (!pi && !po) {
+		return jsonrpc_error (id, -32602, "Pass punchIn and/or punchOut boolean.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, pi, po, id] () -> std::string {
+		if (pi) {
+			sess->config.set_punch_in (*pi);
+		}
+		if (po) {
+			sess->config.set_punch_out (*po);
+		}
+		sess->set_dirty ();
+		std::ostringstream st;
+		st << "{\"punchIn\":" << (sess->config.get_punch_in () ? "true" : "false")
+		   << ",\"punchOut\":" << (sess->config.get_punch_out () ? "true" : "false")
+		   << ",\"transport\":" << transport_state_json (*sess) << "}";
+		return hx_result (id, "Auto-punch state updated", st.str ());
+	});
+}
+
+static std::string
 handle_transport_set_record_enable_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
 	const bool                requested_enabled = root.get<bool> ("params.arguments.enabled");
@@ -19725,11 +19810,11 @@ handle_transport_stop_tool (ARDOUR::Session& session, const std::string& id)
 }
 
 static bool
-dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	/* Hypnomix: an export rolls the transport itself; a stop or locate in the middle silently cuts the bounce
 	 * short (a scan would then judge a half-silent mix). Only reading the state is allowed meanwhile. */
-	if (tool_name.compare (0, 10, "transport/") == 0 && tool_name != "transport/get_state") {
+	if (tool_name.compare (0, 10, "transport/") == 0 && tool_name != "transport/get_state" && tool_name != "transport/get_record_mode") {
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		if (hx_export_active) {
 			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): the transport is busy until it finishes; check export_status");
@@ -19766,6 +19851,18 @@ dispatch_transport_tool_call (ARDOUR::Session& session, const std::string& tool_
 	}
 	if (tool_name == "transport/set_record_enable") {
 		response = handle_transport_set_record_enable_tool (session, root, id);
+		return true;
+	}
+	if (tool_name == "transport/get_record_mode") {
+		response = handle_transport_get_record_mode_tool (session, id);
+		return true;
+	}
+	if (tool_name == "transport/set_record_mode") {
+		response = handle_transport_set_record_mode_tool (session, loop, root, id);
+		return true;
+	}
+	if (tool_name == "transport/set_punch") {
+		response = handle_transport_set_punch_tool (session, loop, root, id);
 		return true;
 	}
 	if (tool_name == "transport/set_speed") {
@@ -23442,7 +23539,7 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		}
 
 		std::string transport_tool_response;
-		if (dispatch_transport_tool_call (_session, tool_name, root, id, transport_tool_response)) {
+		if (dispatch_transport_tool_call (_session, _event_loop, tool_name, root, id, transport_tool_response)) {
 			return transport_tool_response;
 		}
 
