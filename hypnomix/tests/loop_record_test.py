@@ -289,6 +289,34 @@ def main():
             )
             check("loop_off_before_stop_2_exact_takes", exact_off, f"wraps={wraps2} takes={summary_off}")
 
+            # 5c2. Loop-record again while the newest take is active: 2 new takes, the older ones untouched,
+            # the newest active, and one undo goes back to the first recording's takes
+            mcp.call("transport_locate_sample", {"sample": loop_start})
+            mcp.call("track_set_rec_enable", {"id": tid_off, "value": True})
+            mcp.call("transport_set_record_enable", {"enabled": True})
+            mcp.call("transport_loop_toggle", {"enabled": True})
+            wraps3 = wait_wraps(mcp, 2)
+            time.sleep(0.15)
+            mcp.call("transport_stop")
+            mcp.call("transport_set_record_enable", {"enabled": False})
+            mcp.call("track_set_rec_enable", {"id": tid_off, "value": False})
+            mcp.call("transport_loop_toggle", {"enabled": False})
+            time.sleep(0.3)
+            takes_again = mcp.call("take_list", {"track_id": tid_off, "include_regions": True}).get("takes", [])
+            summary_again = [(t.get("name"), t.get("active"), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes_again]
+            again_ok = (
+                wraps3 == 2
+                and len(takes_again) == 4
+                and all(len(t.get("regions", [])) == 1 and reg_pos(t["regions"][0]) == loop_start and reg_len(t["regions"][0]) == loop_len for t in takes_again)
+                and [t.get("active") for t in takes_again] == [False, False, False, True]
+            )
+            check("second_loop_recording_adds_takes", again_ok, f"wraps={wraps3} takes={summary_again}")
+            mcp.call("session_undo")
+            time.sleep(0.2)
+            takes_undo2 = mcp.call("take_list", {"track_id": tid_off, "include_regions": True}).get("takes", [])
+            summary_undo2 = [(t.get("name"), t.get("active"), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes_undo2]
+            check("second_loop_recording_single_undo", summary_undo2 == summary_off, f"takes={summary_undo2}")
+
         # 5d. Regression: non-loop multi-punch with loop range set (loop OFF) must NOT split into loop takes or trim
         mcp.call("tracks_add", {"type": "audio", "name": "MultiPunchAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
         tl_mp = mcp.call("tracks_list", {"includeHidden": True})

@@ -163,5 +163,6 @@ format the user's free plug-ins come in.
   `transport_set_punch`, and `recordMode`/`punchIn`/`punchOut` in `transport_get_state`. Loop captures (detected via
   per-capture `CaptureInfo::looped`/`loop_offset`, so non-loop multi-punch recordings are untouched) split passes into
   separate take playlists on both audio and MIDI tracks, trimmed to `[loop_start, loop_end]`; a partial final pass
-  shorter than half the loop length is dropped; the newest full pass becomes the active take; and one `session_undo`
+  shorter than half the loop length is dropped; the newest full pass becomes the active take (a later loop recording
+  adds new takes and leaves the earlier ones as they were); and one `session_undo`
   removes both the comp regions and the created take playlists. Comping (`comp_range`) remains audio-only.

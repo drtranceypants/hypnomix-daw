@@ -250,19 +250,22 @@ TakeComp::record_loop_takes (Session& session, std::shared_ptr<Track> const& tra
 	if (!track || passes.empty () || !session.config.get_hx_record_takes ()) {
 		return created;
 	}
+	/* prev may itself be a take (the newest take of an earlier loop recording is active): the new passes
+	 * still become new takes, and undo goes back to it */
 	std::shared_ptr<Playlist> prev = track->playlist ();
-	if (is_take (prev)) {
-		return created;
-	}
 	for (auto const& r : passes) {
 		if (!r) {
 			continue;
 		}
-		std::vector<std::shared_ptr<Region> > one { r };
-		std::shared_ptr<Playlist>             take = record_take (session, track, one);
-		if (take) {
-			created.push_back (take);
+		std::string               err;
+		std::shared_ptr<Playlist> take = new_take (session, track, err);
+		if (!take) {
+			continue;
 		}
+		take->freeze ();
+		take->add_region (RegionFactory::create (r, true), r->position (), 1, false);
+		take->thaw ();
+		created.push_back (take);
 	}
 	if (!created.empty ()) {
 		std::shared_ptr<Playlist> newest = created.back ();

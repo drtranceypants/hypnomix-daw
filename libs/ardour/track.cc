@@ -1255,6 +1255,12 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 			pl->remove_region (captured.back ());
 			captured.pop_back ();
 		}
+		if (TakeComp::is_take (pl) && _session.config.get_hx_record_takes ()) {
+			/* an earlier loop recording's take is active: the passes become new takes and leave it as it was */
+			for (auto const& r : captured) {
+				pl->remove_region (r);
+			}
+		}
 	}
 
 	pl->thaw ();
@@ -1406,6 +1412,12 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 		if (captured.size () > 1 && captured.back () && captured.back ()->length_samples () < loop_len / 2) {
 			pl->remove_region (captured.back ());
 			captured.pop_back ();
+		}
+		if (TakeComp::is_take (pl) && _session.config.get_hx_record_takes ()) {
+			/* an earlier loop recording's take is active: the passes become new takes and leave it as it was */
+			for (auto const& r : captured) {
+				pl->remove_region (r);
+			}
 		}
 	}
 
