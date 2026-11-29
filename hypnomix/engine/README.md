@@ -107,13 +107,18 @@ The MCP HTTP surface exposes MIDI clock and Ableton Link sync tools:
   `"ltc"`, or `"link"`, enables/disables external sync, and optionally connects a MIDI input port for MIDI
   clock follow. `transport_get_state` reports `syncSource`, `externalSync`, `locked`, `bpm`, and
   `midiClockSend`.
-- **Ableton Link** (vendored `Ableton/link` `Link-4.1.1` GPLv2+ and standalone `chriskohlhoff/asio`
-  `asio-1-30-2` BSL-1.0 under `libs/third-party/`, documented in `LICENSES/THIRD-PARTY.md`):
+- **Ableton Link — tempo and start/stop follow** (vendored `Ableton/link` `Link-4.1.1` GPLv2+ and standalone
+  `chriskohlhoff/asio` `asio-1-30-2` BSL-1.0 under `libs/third-party/`, documented in `LICENSES/THIRD-PARTY.md`):
   - `link_get_state`: returns `enabled`, `startStopSync`, `numPeers`, `tempo`, `beat`, `phase`, `quantum`,
     and `isPlaying`.
-  - `link_set_enabled {enabled}`: enables or disables Link peer discovery and sync.
-  - `link_set_tempo {bpm}`: commits a new tempo (20–999 BPM) to the Link session.
+  - `link_set_enabled {enabled}`: enables or disables Link peer discovery and tempo/start-stop follow.
+  - `link_set_tempo {bpm}`: commits a new tempo (20–999 BPM) to the Link session and local single-tempo map.
   - `link_set_start_stop_sync {enabled}`: enables or disables Link Start/Stop Sync (default off).
+  - Notes: Link currently provides bidirectional **tempo and start/stop follow** (wired to
+    `Session::TransportStateChange` and `Temporal::TempoMap::MapChanged`), not audio-thread sample-accurate
+    phase chasing (`transport_get_state` reports `locked: false` while on Link). Peer tempo updates are skipped
+    when the session's tempo map has more than one tempo point. Link state is process-wide and is not saved in
+    the session file (it is off again after reopening).
 
 Tests: `hypnomix/tests/midi_clock_test.py` (port 5172, Dummy Loopback MIDI) and `hypnomix/tests/link_test.py`
 (two engine instances on ports 5173/5174), both wired into `hypnomix/tests/run_all.sh`.

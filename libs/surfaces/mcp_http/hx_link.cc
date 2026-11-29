@@ -28,24 +28,33 @@ struct LinkBridge::Impl {
 };
 
 LinkBridge::LinkBridge (double initial_bpm)
-    : _impl (std::make_unique<Impl> (initial_bpm))
+    : _impl (std::make_shared<Impl> (initial_bpm))
 {
-	_impl->link.setTempoCallback ([this] (double bpm) {
+	std::weak_ptr<Impl> wimpl = _impl;
+	_impl->link.setTempoCallback ([wimpl] (double bpm) {
+		auto impl = wimpl.lock ();
+		if (!impl) {
+			return;
+		}
 		std::function<void (double)> cb;
 		{
-			std::lock_guard<std::mutex> lk (_impl->cb_mutex);
-			cb = _impl->tempo_cb;
+			std::lock_guard<std::mutex> lk (impl->cb_mutex);
+			cb = impl->tempo_cb;
 		}
 		if (cb) {
 			cb (bpm);
 		}
 	});
 
-	_impl->link.setStartStopCallback ([this] (bool is_playing) {
+	_impl->link.setStartStopCallback ([wimpl] (bool is_playing) {
+		auto impl = wimpl.lock ();
+		if (!impl) {
+			return;
+		}
 		std::function<void (bool)> cb;
 		{
-			std::lock_guard<std::mutex> lk (_impl->cb_mutex);
-			cb = _impl->start_stop_cb;
+			std::lock_guard<std::mutex> lk (impl->cb_mutex);
+			cb = impl->start_stop_cb;
 		}
 		if (cb) {
 			cb (is_playing);
@@ -56,7 +65,14 @@ LinkBridge::LinkBridge (double initial_bpm)
 LinkBridge::~LinkBridge ()
 {
 	if (_impl) {
+		{
+			std::lock_guard<std::mutex> lk (_impl->cb_mutex);
+			_impl->tempo_cb      = nullptr;
+			_impl->start_stop_cb = nullptr;
+		}
 		_impl->link.enable (false);
+		_impl->link.setTempoCallback ([] (double) {});
+		_impl->link.setStartStopCallback ([] (bool) {});
 	}
 }
 

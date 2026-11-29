@@ -51,7 +51,7 @@ public:
 
 private:
 	struct Impl;
-	std::unique_ptr<Impl> _impl;
+	std::shared_ptr<Impl> _impl;
 };
 
 } /* namespace Hypnomix */

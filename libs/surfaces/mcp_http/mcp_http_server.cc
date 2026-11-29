@@ -520,7 +520,7 @@ transport_state_json (ARDOUR::Session& session)
 	if (hx_link_snapshot_if_enabled (4.0, lsnap)) {
 		sync_source = "link";
 		ext = true;
-		locked = true;
+		locked = false; /* Link follows tempo and start/stop; audio-thread phase chase is not yet implemented */
 		if (lsnap.tempo > 0.0) {
 			bpm = lsnap.tempo;
 		}
@@ -8280,10 +8280,14 @@ hxm_monitor_stop (const pt::ptree& root, const std::string& id)
 
 struct HxLinkSessionGuard {
 	std::mutex            mutex;
-	ARDOUR::Session*      session = nullptr;
-	PBD::EventLoop*       loop    = nullptr;
-	bool                  alive   = false;
+	ARDOUR::Session*      session                  = nullptr;
+	PBD::EventLoop*       loop                     = nullptr;
+	bool                  alive                    = false;
+	bool                  last_rolling             = false;
+	std::atomic<bool>     applying_tempo_from_link { false };
 	PBD::ScopedConnection drop_conn;
+	PBD::ScopedConnection transport_conn;
+	PBD::ScopedConnection tempo_conn;
 
 	void invalidate ()
 	{
@@ -8292,6 +8296,8 @@ struct HxLinkSessionGuard {
 		session = nullptr;
 		loop    = nullptr;
 		drop_conn.disconnect ();
+		transport_conn.disconnect ();
+		tempo_conn.disconnect ();
 	}
 };
 
@@ -8300,18 +8306,34 @@ static std::unique_ptr<Hypnomix::LinkBridge> hx_link_instance;
 static std::shared_ptr<HxLinkSessionGuard>   hx_link_guard;
 
 static void
-hx_apply_link_tempo (ARDOUR::Session& session, double bpm)
+hx_apply_link_tempo (ARDOUR::Session& session, double bpm, HxLinkSessionGuard* guard = nullptr)
 {
 	const double clamped = std::clamp (bpm, 20.0, 999.0);
 	bool         writing = false; /* a throw after write_copy must still release the map's write lock */
+	if (guard) {
+		guard->applying_tempo_from_link.store (true);
+	}
 	try {
 		Temporal::TempoMap::WritableSharedPtr map (Temporal::TempoMap::write_copy ());
-		writing          = true;
+		writing = true;
+		if (map->tempos ().size () > 1) {
+			/* Refuse to overwrite a multi-tempo map; Link only follows single-tempo sessions. */
+			writing = false;
+			Temporal::TempoMap::abort_update ();
+			Temporal::TempoMap::fetch ();
+			if (guard) {
+				guard->applying_tempo_from_link.store (false);
+			}
+			return;
+		}
 		const double cur = map->metric_at (Temporal::timepos_t (session.transport_sample ())).tempo ().quarter_notes_per_minute ();
 		if (std::abs (cur - clamped) < 0.01) {
 			writing = false;
 			Temporal::TempoMap::abort_update ();
 			Temporal::TempoMap::fetch ();
+			if (guard) {
+				guard->applying_tempo_from_link.store (false);
+			}
 			return;
 		}
 		map->set_tempo (Temporal::Tempo (clamped, clamped, 4), Temporal::timepos_t (Temporal::AudioTime));
@@ -8323,6 +8345,9 @@ hx_apply_link_tempo (ARDOUR::Session& session, double bpm)
 			Temporal::TempoMap::abort_update ();
 			Temporal::TempoMap::fetch ();
 		}
+	}
+	if (guard) {
+		guard->applying_tempo_from_link.store (false);
 	}
 }
 
@@ -8342,7 +8367,21 @@ hx_link_notify_transport (bool playing)
 {
 	std::lock_guard<std::mutex> lk (hx_link_mutex);
 	if (hx_link_instance && hx_link_instance->is_enabled () && hx_link_instance->is_start_stop_sync_enabled ()) {
-		hx_link_instance->set_is_playing (playing);
+		if (hx_link_instance->snapshot (4.0).is_playing != playing) {
+			hx_link_instance->set_is_playing (playing);
+		}
+	}
+}
+
+static void
+hx_link_notify_tempo (double bpm)
+{
+	std::lock_guard<std::mutex> lk (hx_link_mutex);
+	if (hx_link_instance && hx_link_instance->is_enabled ()) {
+		const double clamped = std::clamp (bpm, 20.0, 999.0);
+		if (std::abs (hx_link_instance->snapshot (4.0).tempo - clamped) >= 0.01) {
+			hx_link_instance->set_tempo (clamped);
+		}
 	}
 }
 
@@ -8374,11 +8413,59 @@ hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
 			hx_link_guard->invalidate ();
 		}
 		auto guard = std::make_shared<HxLinkSessionGuard> ();
-		guard->session = &session;
-		guard->loop    = loop;
-		guard->alive   = true;
-		session.DropReferences.connect_same_thread (guard->drop_conn, [guard] () {
-			guard->invalidate ();
+		guard->session      = &session;
+		guard->loop         = loop;
+		guard->alive        = true;
+		guard->last_rolling = session.transport_rolling ();
+		std::weak_ptr<HxLinkSessionGuard> wguard = guard;
+		session.DropReferences.connect_same_thread (guard->drop_conn, [wguard] () {
+			if (auto g = wguard.lock ()) {
+				g->invalidate ();
+			}
+		});
+		session.TransportStateChange.connect_same_thread (guard->transport_conn, [wguard] () {
+			auto g = wguard.lock ();
+			if (!g) {
+				return;
+			}
+			bool rolling = false;
+			bool changed = false;
+			{
+				std::lock_guard<std::mutex> glk (g->mutex);
+				if (!g->alive || !g->session) {
+					return;
+				}
+				rolling = g->session->transport_rolling ();
+				if (rolling != g->last_rolling) {
+					g->last_rolling = rolling;
+					changed         = true;
+				}
+			}
+			if (changed) {
+				hx_link_notify_transport (rolling);
+			}
+		});
+		Temporal::TempoMap::MapChanged.connect_same_thread (guard->tempo_conn, [wguard] () {
+			auto g = wguard.lock ();
+			if (!g || g->applying_tempo_from_link.load ()) {
+				return;
+			}
+			double bpm = 0.0;
+			{
+				std::lock_guard<std::mutex> glk (g->mutex);
+				if (!g->alive || !g->session) {
+					return;
+				}
+				try {
+					Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::fetch ());
+					bpm = tmap->metric_at (Temporal::timepos_t (g->session->transport_sample ())).tempo ().quarter_notes_per_minute ();
+				} catch (...) {
+					return;
+				}
+			}
+			if (bpm >= 20.0 && bpm <= 999.0) {
+				hx_link_notify_tempo (bpm);
+			}
 		});
 		hx_link_guard = guard;
 
@@ -8392,14 +8479,18 @@ hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
 				lp = guard->loop;
 			}
 			lp->call_slot (MISSING_INVALIDATOR, [guard, is_playing] () {
-				std::lock_guard<std::mutex> glk (guard->mutex);
-				if (!guard->alive || !guard->session) {
-					return;
+				ARDOUR::Session* s = nullptr;
+				{
+					std::lock_guard<std::mutex> glk (guard->mutex);
+					if (!guard->alive || !guard->session) {
+						return;
+					}
+					s = guard->session;
 				}
 				if (is_playing) {
-					guard->session->request_roll ();
+					s->request_roll ();
 				} else {
-					guard->session->request_stop ();
+					s->request_stop ();
 				}
 			});
 		});
@@ -8414,11 +8505,15 @@ hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
 				lp = guard->loop;
 			}
 			lp->call_slot (MISSING_INVALIDATOR, [guard, bpm] () {
-				std::lock_guard<std::mutex> glk (guard->mutex);
-				if (!guard->alive || !guard->session) {
-					return;
+				ARDOUR::Session* s = nullptr;
+				{
+					std::lock_guard<std::mutex> glk (guard->mutex);
+					if (!guard->alive || !guard->session) {
+						return;
+					}
+					s = guard->session;
 				}
-				hx_apply_link_tempo (*guard->session, bpm);
+				hx_apply_link_tempo (*s, bpm, guard.get ());
 			});
 		});
 	}
@@ -11859,12 +11954,13 @@ handle_transport_set_sync_source_tool (ARDOUR::Session& session, PBD::EventLoop*
 		std::ostringstream ss;
 		ss << "{\"syncSource\":\"" << (enabled ? "link" : "internal") << "\""
 		   << ",\"externalSync\":" << (enabled ? "true" : "false")
+		   << ",\"persisted\":false"
 		   << ",\"link\":" << hx_link_state_json (session, loop)
 		   << ",\"transport\":" << transport_state_json (session)
 		   << "}";
 		return jsonrpc_result (
 		    id,
-		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Ableton Link sync updated\"}],\"structuredContent\":") + ss.str () + "}");
+		    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"Ableton Link sync updated (not persisted across session reopen)\"}],\"structuredContent\":") + ss.str () + "}");
 	}
 
 	ARDOUR::SyncSource sync_src = ARDOUR::Engine;
@@ -11995,12 +12091,10 @@ dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 		return true;
 	}
 	if (tool_name == "transport/play") {
-		hx_link_notify_transport (true);
 		response = handle_transport_play_tool (session, id);
 		return true;
 	}
 	if (tool_name == "transport/stop") {
-		hx_link_notify_transport (false);
 		response = handle_transport_stop_tool (session, id);
 		return true;
 	}
