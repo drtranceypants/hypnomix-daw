@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure version tag exists for waf git-describe
-        run: git tag -f 9.9
+        run: git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
 
       - name: Verify runner architecture
         run: |
