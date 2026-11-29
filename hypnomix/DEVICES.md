@@ -174,7 +174,8 @@ The stock ACE Reverb has only two controls (Blend, Room Size). The engine kit bu
 formats): **Dragonfly Hall Reverb**, **Dragonfly Room Reverb**, **Dragonfly Plate Reverb**, and **Dragonfly Early
 Reflections**. `hypnomix/build_dragonfly.sh <kit>` builds them with `-ffile-prefix-map` and installs the `.lv2`
 bundles plus `DRAGONFLY-LICENSE.txt` into `<kit>/lib/LV2/`; `hypnomix/fix_bundle.py` packages and signs them with the
-kit's hardened runtime. See `hypnomix/THIRD_PARTY.md` for licence and source-offer details, and
+kit's hardened runtime. For packaging, build into the staging folder first (`hypnomix/build_dragonfly.sh --lv2-dir build/libs/LV2`):
+`make_kit` copies from `build/libs/LV2`, and the test is skipped when that folder lacks the bundles. See `hypnomix/THIRD_PARTY.md` for licence and source-offer details, and
 `hypnomix/tests/dragonfly_test.py` for the engine smoke test (list, load, controls, click-to-tail bounce).
 
 ## Not covered yet, and where it belongs
