@@ -87,7 +87,6 @@ jobs:
             fftw-3-single \
             rubberband \
             lilv \
-            suil \
             sratom \
             sord \
             serd \
