@@ -63,6 +63,7 @@ jobs:
             mingw-w64-ucrt-x86_64-pango
             mingw-w64-ucrt-x86_64-pangomm
             mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-jack2
             mingw-w64-ucrt-x86_64-libarchive
             mingw-w64-ucrt-x86_64-libsndfile
             mingw-w64-ucrt-x86_64-fftw
