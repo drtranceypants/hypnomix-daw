@@ -8423,7 +8423,9 @@ hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
 				g->invalidate ();
 			}
 		});
-		session.TransportStateChange.connect_same_thread (guard->transport_conn, [wguard] () {
+		/* TransportStateChange is emitted from the process thread on start; queue the
+		 * Link commit (mutexes, allocation) onto the surface's event loop, not the RT thread. */
+		session.TransportStateChange.connect (guard->transport_conn, MISSING_INVALIDATOR, [wguard] () {
 			auto g = wguard.lock ();
 			if (!g) {
 				return;
@@ -8444,7 +8446,7 @@ hx_link_for_session (ARDOUR::Session& session, PBD::EventLoop* loop = nullptr)
 			if (changed) {
 				hx_link_notify_transport (rolling);
 			}
-		});
+		}, loop);
 		Temporal::TempoMap::MapChanged.connect_same_thread (guard->tempo_conn, [wguard] () {
 			auto g = wguard.lock ();
 			if (!g || g->applying_tempo_from_link.load ()) {

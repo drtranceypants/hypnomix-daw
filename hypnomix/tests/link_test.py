@@ -208,6 +208,28 @@ def main():
         b_stopped = wait_until(lambda: b.call("transport_get_state").get("rolling") is False, timeout=2.0)
         check("Start/Stop Sync on: B stops when A stops", bool(b_stopped), b.call("transport_get_state"))
 
+        # 6a. A roll that does not come from transport_play (transport_set_speed, the OSC/BasicUI path)
+        #     still reaches Link through Session::TransportStateChange.
+        time.sleep(0.3)
+        a.call("transport_set_speed", {"speed": 1.0})
+        b_started2 = wait_until(lambda: b.call("transport_get_state").get("rolling") is True, timeout=2.0)
+        check("Start/Stop Sync on: B starts when A rolls via transport_set_speed", bool(b_started2), b.call("transport_get_state"))
+        a.call("transport_stop")
+        b_stopped2 = wait_until(lambda: b.call("transport_get_state").get("rolling") is False, timeout=2.0)
+        check("Start/Stop Sync on: B stops again after the transport_set_speed roll", bool(b_stopped2), b.call("transport_get_state"))
+
+        # 6b. Multi-tempo map on A: a peer tempo change is refused, A's map keeps both points
+        a.call("tempo_set_points", {"points": [{"bar": 1, "bpm": 100.0}, {"bar": 40, "bpm": 140.0}], "mode": "replace-all"})
+        ref_a = [(round(t.get("bpm", 0), 2)) for t in a.call("tempo_get_map").get("tempos", [])]
+        b.call("link_set_tempo", {"bpm": 125.0})
+        wait_until(lambda: abs(a.call("link_get_state").get("tempo", 0) - 125.0) <= 0.1, timeout=2.0)
+        time.sleep(0.5)
+        got_a = [(round(t.get("bpm", 0), 2)) for t in a.call("tempo_get_map").get("tempos", [])]
+        check("multi-tempo map on A is not rewritten by a Link peer tempo", ref_a == [100.0, 140.0] and got_a == ref_a,
+              f"before={ref_a} after={got_a}")
+        b.call("link_set_tempo", {"bpm": 90.0})
+        wait_until(lambda: abs(a.call("link_get_state").get("tempo", 0) - 90.0) <= 0.1, timeout=2.0)
+
         # 6. Refusals
         check("link_set_tempo refuses out-of-range BPM", bool(a.error("link_set_tempo", {"bpm": 5.0})))
         check("link_set_enabled refuses non-bool", bool(a.error("link_set_enabled", {"enabled": "yes"})))
