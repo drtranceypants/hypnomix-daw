@@ -50,11 +50,19 @@
 #include <string>
 #include <thread>
 
+#ifdef PLATFORM_WINDOWS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <process.h>
+#include <signal.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <glibmm.h>
 
@@ -272,17 +280,28 @@ port_is_free (uint16_t port)
 static bool
 port_accepts (uint16_t port)
 {
+#ifdef PLATFORM_WINDOWS
+	SOCKET fd = socket (AF_INET, SOCK_STREAM, 0);
+	if (fd == INVALID_SOCKET) {
+		return false;
+	}
+#else
 	int fd = socket (AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) {
 		return false;
 	}
+#endif
 	struct sockaddr_in a;
 	memset (&a, 0, sizeof (a));
 	a.sin_family      = AF_INET;
 	a.sin_port        = htons (port);
 	a.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
 	bool ok           = (::connect (fd, (struct sockaddr*)&a, sizeof (a)) == 0);
+#ifdef PLATFORM_WINDOWS
+	::closesocket (fd);
+#else
 	::close (fd);
+#endif
 	return ok;
 }
 
@@ -740,6 +759,10 @@ int
 main (int argc, char* argv[])
 {
 	setvbuf (stdout, 0, _IOLBF, 0);
+#ifdef PLATFORM_WINDOWS
+	WSADATA wsa_data;
+	WSAStartup (MAKEWORD (2, 2), &wsa_data);
+#endif
 
 	Options o;
 	parse_options (argc, argv, o);
@@ -864,8 +887,22 @@ main (int argc, char* argv[])
 
 	signal (SIGINT, on_signal);
 	signal (SIGTERM, on_signal);
+#ifdef PLATFORM_WINDOWS
+	SetConsoleCtrlHandler ([] (DWORD ctrl_type) -> BOOL {
+		switch (ctrl_type) {
+		case CTRL_C_EVENT:
+		case CTRL_BREAK_EVENT:
+		case CTRL_CLOSE_EVENT:
+			quit_requested = 1;
+			return TRUE;
+		default:
+			return FALSE;
+		}
+	}, TRUE);
+#else
 	signal (SIGHUP, on_signal);
 	signal (SIGPIPE, SIG_IGN);
+#endif
 
 	/* never roll on load, whatever the session asked for */
 	if (s->transport_rolling ()) {
@@ -906,9 +943,24 @@ main (int argc, char* argv[])
 	 * engine keeps the session and the MCP port */
 	const long parent = o.parent_pid;
 	Glib::signal_timeout ().connect ([ui, parent] () {
+#ifdef PLATFORM_WINDOWS
+		if (parent > 0) {
+			HANDLE h = OpenProcess (SYNCHRONIZE, FALSE, (DWORD)parent);
+			if (!h) {
+				quit_requested = 1;
+			} else {
+				DWORD w = WaitForSingleObject (h, 0);
+				CloseHandle (h);
+				if (w != WAIT_TIMEOUT) {
+					quit_requested = 1;
+				}
+			}
+		}
+#else
 		if (parent > 0 && (kill ((pid_t) parent, 0) != 0 && errno == ESRCH)) {
 			quit_requested = 1;
 		}
+#endif
 		if (quit_requested) {
 			ui->quit_main ();
 			return false;

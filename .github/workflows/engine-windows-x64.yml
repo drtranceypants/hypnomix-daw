@@ -1,0 +1,143 @@
+name: Engine Windows x86-64
+
+on:
+  push:
+    branches: [hypnomix, main]
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/x-win/**'
+      - '.github/workflows/engine-windows-x64.yml'
+  pull_request:
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/x-win/**'
+      - '.github/workflows/engine-windows-x64.yml'
+  workflow_dispatch:
+    inputs:
+      win_stack_url:
+        description: 'Optional URL to prebuilt mingw64 dependency stack tarball (win-stack-w64.tar.xz)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-windows-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WIN_STACK_PREFIX: /opt/win-stack-w64
+
+jobs:
+  build-windows-x64:
+    name: Cross-build Windows x86-64 Engine Kit (MinGW-w64 on Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+
+      - name: Install MinGW-w64 cross-toolchain and packaging tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-mingw-w64-x86-64-posix \
+            g++-mingw-w64-x86-64-posix \
+            mingw-w64-tools \
+            pkg-config \
+            python3 \
+            curl \
+            ca-certificates \
+            zip \
+            unzip \
+            xz-utils
+          # Ensure POSIX thread model is active (required for C++17 std::thread / std::mutex)
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          x86_64-w64-mingw32-g++ --version
+
+      - name: Cache mingw64 dependency stack
+        id: cache-winstack
+        uses: actions/cache@v4
+        with:
+          path: /opt/win-stack-w64
+          key: win-stack-w64-${{ hashFiles('tools/x-win/compile.sh') }}-${{ vars.WIN_STACK_VERSION || 'v1' }}
+
+      - name: Provision mingw64 dependency stack
+        if: steps.cache-winstack.outputs.cache-hit != 'true'
+        env:
+          STACK_URL: ${{ inputs.win_stack_url || vars.WIN_STACK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STACK_URL:-}" ]; then
+            echo "ERROR: WIN_STACK_URL repository variable (or workflow_dispatch win_stack_url input) is not set." >&2
+            echo "Provide a prebuilt Ardour mingw64 dependency stack tarball (built via ardour-build-tools/win/x-mingw.sh)." >&2
+            exit 1
+          fi
+          sudo mkdir -p "$WIN_STACK_PREFIX"
+          sudo chown "$(id -u):$(id -g)" "$WIN_STACK_PREFIX"
+          echo "==> Downloading mingw64 dependency stack from $STACK_URL"
+          curl -fSL "$STACK_URL" -o /tmp/win-stack-w64.tar.xz
+          tar -xf /tmp/win-stack-w64.tar.xz -C "$WIN_STACK_PREFIX" --strip-components=1
+          rm -f /tmp/win-stack-w64.tar.xz
+          test -d "$WIN_STACK_PREFIX/lib/pkgconfig"
+
+      - name: Cross-build and package Windows x86-64 engine kit (ASIO-free PortAudio + Dummy)
+        run: |
+          set -euo pipefail
+          chmod +x hypnomix/build_engine_windows.sh
+          hypnomix/build_engine_windows.sh \
+            --prefix "$WIN_STACK_PREFIX" \
+            --output-dir "$PWD/tools/x-win/HypnomixEngine" \
+            --backends "dummy,portaudio" \
+            --jobs "$(nproc)"
+
+      - name: Zip HypnomixEngine Windows x86-64 kit
+        run: |
+          set -euo pipefail
+          (cd tools/x-win && zip -qr "$GITHUB_WORKSPACE/HypnomixEngine-windows-x86_64.zip" HypnomixEngine)
+          ls -lh HypnomixEngine-windows-x86_64.zip
+
+      - name: Upload Windows engine kit artifact
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: HypnomixEngine-windows-x86_64
+          path: HypnomixEngine-windows-x86_64.zip
+          retention-days: 14
+
+  smoke-test-windows-x64:
+    name: Smoke-test Windows x86-64 Engine Kit (Dummy backend)
+    needs: build-windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+
+      - name: Download Windows engine kit artifact
+        uses: actions/download-artifact@v4.1.8
+        with:
+          name: HypnomixEngine-windows-x86_64
+          path: ${{ runner.temp }}\artifact
+
+      - name: Unzip Windows engine kit
+        shell: pwsh
+        run: |
+          $kitRoot = Join-Path $env:RUNNER_TEMP "kit"
+          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP "artifact\HypnomixEngine-windows-x86_64.zip") -DestinationPath $kitRoot -Force
+          Get-ChildItem -Path (Join-Path $kitRoot "HypnomixEngine\bin") | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Run engine_smoke.py against the unzipped kit (Dummy backend)
+        shell: pwsh
+        run: |
+          $engineCmd = Join-Path $env:RUNNER_TEMP "kit\HypnomixEngine\bin\hypnomix-engine.cmd"
+          python hypnomix/tests/engine_smoke.py --engine $engineCmd --backend "None (Dummy)" --port 4921

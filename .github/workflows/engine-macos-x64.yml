@@ -1,0 +1,177 @@
+name: Engine macOS x86-64 (Intel)
+
+on:
+  push:
+    branches: [hypnomix, main]
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-x64.yml'
+  pull_request:
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-x64.yml'
+  workflow_dispatch:
+    inputs:
+      macports_version:
+        description: 'MacPorts release version to install on macos-15-intel'
+        required: false
+        default: '2.10.5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-macos-x64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MACPORTS_PREFIX: /opt/local
+  EXTRA_LV2_DIR: /tmp/hypnomix-extra-lv2-x86_64
+
+jobs:
+  build-and-test-macos-x64:
+    name: Build & Smoke-Test macOS x86-64 Engine Kit (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.2.2
+
+      - name: Verify runner architecture
+        run: |
+          set -euo pipefail
+          uname -a
+          test "$(uname -m)" = "x86_64"
+
+      - name: Cache MacPorts x86-64 dependency prefix
+        id: cache-macports
+        uses: actions/cache@v4
+        with:
+          path: /opt/local
+          key: macports-x86_64-sequoia-${{ inputs.macports_version || '2.10.5' }}-v1
+
+      - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
+        if: steps.cache-macports.outputs.cache-hit != 'true'
+        env:
+          MP_VER: ${{ inputs.macports_version || '2.10.5' }}
+        run: |
+          set -euo pipefail
+          PKG="MacPorts-${MP_VER}-15-Sequoia.pkg"
+          curl -fSL "https://github.com/macports/macports-base/releases/download/v${MP_VER}/${PKG}" -o "/tmp/${PKG}"
+          sudo installer -pkg "/tmp/${PKG}" -target /
+          rm -f "/tmp/${PKG}"
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          sudo port -N selfupdate
+          sudo port -N install \
+            pkgconfig \
+            cmake \
+            boost181 \
+            glib2 \
+            glibmm \
+            libsigcxx2 \
+            cairo \
+            cairomm \
+            pango \
+            pangomm \
+            libxml2 \
+            libarchive \
+            libsndfile \
+            fftw-3 \
+            fftw-3-single \
+            rubberband \
+            lilv \
+            suil \
+            sratom \
+            sord \
+            serd \
+            lv2 \
+            aubio \
+            vamp-plugin-sdk \
+            liblo \
+            taglib \
+            libusb \
+            libwebsockets \
+            curl \
+            flac \
+            libogg \
+            libvorbis \
+            libsamplerate \
+            lrdf \
+            raptor2 \
+            cppunit
+
+      - name: Build bundled x86-64 LV2 plug-ins (dragonfly-reverb, sfizz)
+        run: |
+          set -euo pipefail
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          mkdir -p "$EXTRA_LV2_DIR" /tmp/lv2-build
+
+          # Dragonfly Reverb LV2 (x86_64)
+          git clone --depth 1 --recursive https://github.com/michaelwillis/dragonfly-reverb.git /tmp/lv2-build/dragonfly-reverb
+          make -C /tmp/lv2-build/dragonfly-reverb -j"$(sysctl -n hw.ncpu)" \
+            CFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+            CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+            LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0"
+          cp -R /tmp/lv2-build/dragonfly-reverb/bin/*.lv2 "$EXTRA_LV2_DIR/"
+
+          # sfizz LV2 (x86_64)
+          git clone --depth 1 --recursive https://github.com/sfztools/sfizz.git /tmp/lv2-build/sfizz
+          cmake -S /tmp/lv2-build/sfizz -B /tmp/lv2-build/sfizz/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DSFIZZ_LV2=ON \
+            -DSFIZZ_VST=OFF \
+            -DSFIZZ_AU=OFF \
+            -DSFIZZ_JACK=OFF \
+            -DSFIZZ_RENDER=OFF \
+            -DSFIZZ_TESTS=OFF
+          cmake --build /tmp/lv2-build/sfizz/build -j"$(sysctl -n hw.ncpu)" --target sfizz_lv2
+          cp -R /tmp/lv2-build/sfizz/build/plugins/sfizz.lv2 "$EXTRA_LV2_DIR/"
+
+          ls -la "$EXTRA_LV2_DIR"
+
+      - name: Build, package, sign, and verify x86-64 HypnomixEngine kit
+        run: |
+          set -euo pipefail
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          chmod +x hypnomix/build_engine_macos_x64.sh
+          hypnomix/build_engine_macos_x64.sh \
+            --prefix "$MACPORTS_PREFIX" \
+            --output-dir "$PWD/tools/osx_packaging/HypnomixEngine-x86_64" \
+            --tarball "$PWD/HypnomixEngine-darwin-x86_64.tar.gz" \
+            --entitlements "$PWD/tools/osx_packaging/entitlements.plist" \
+            --extra-lv2-dir "$EXTRA_LV2_DIR" \
+            --backends "dummy,coreaudio" \
+            --jobs "$(sysctl -n hw.ncpu)"
+
+      - name: Run engine_smoke.sh and MCP tests against x86-64 kit
+        run: |
+          set -euo pipefail
+          KIT="$PWD/tools/osx_packaging/HypnomixEngine-x86_64"
+          ENGINE="$KIT/bin/hypnomix-engine" hypnomix/tests/engine_smoke.sh
+          ENGINE="$KIT/bin/hypnomix-engine" hypnomix/tests/mcp_tools_smoke.sh
+
+      - name: Record kit size and SHA-256
+        run: |
+          set -euo pipefail
+          SIZE_BYTES=$(stat -f%z HypnomixEngine-darwin-x86_64.tar.gz)
+          SHA256=$(awk '{print $1}' HypnomixEngine-darwin-x86_64.tar.gz.sha256)
+          echo "darwin-x86_64 tarball size: ${SIZE_BYTES} bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "darwin-x86_64 tarball sha256: ${SHA256}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS x86-64 engine kit artifact
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: HypnomixEngine-darwin-x86_64
+          path: |
+            HypnomixEngine-darwin-x86_64.tar.gz
+            HypnomixEngine-darwin-x86_64.tar.gz.sha256
+          retention-days: 14

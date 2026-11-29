@@ -36,7 +36,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-BREW = Path("/opt/homebrew")
+BREW = Path(os.environ.get("HYPNOMIX_DEP_PREFIX", "/opt/homebrew"))
+DEP_PREFIXES = (str(BREW), "/opt/homebrew/", "/usr/local/", "/opt/local/")
 
 
 def run(*a):
@@ -86,10 +87,13 @@ def machos(root):
     return [p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and is_macho(p)]
 
 
-def sign_all(root):
+def sign_all(root, entitlements=None, sign_id="-"):
     signed = 0
+    cmd = ["codesign", "--force", "--sign", sign_id]
+    if entitlements:
+        cmd += ["--options", "runtime", "--entitlements", str(entitlements)]
     for f in sorted(machos(root), key=lambda p: -len(p.parts)):
-        if run("codesign", "--force", "--sign", "-", str(f)).returncode == 0:
+        if run(*cmd, str(f)).returncode == 0:
             signed += 1
     return signed
 
@@ -109,7 +113,7 @@ def fix_app(app, check):
                     continue
                 name = Path(d).name
                 src = None
-                if d.startswith(str(BREW)) or d.startswith("/usr/local/"):
+                if any(d.startswith(pfx) for pfx in DEP_PREFIXES):
                     src = Path(d).resolve() if Path(d).exists() else find_in_brew(name)
                 elif d.startswith("@rpath/") or d.startswith("@loader_path/"):
                     if (lib / name).exists():
@@ -222,7 +226,7 @@ def make_kit(app, kit):
     shutil.copy2(eng, klib / eng.name)
     for d in KIT_MODULE_DIRS:
         if (lib / d).is_dir():
-            shutil.copytree(lib / d, klib / d, symlinks=False)
+            shutil.copytree(lib / d, klib / d, symlinks=True)
     for n in KIT_EXTRA_LIBS:
         if (lib / n).exists():
             shutil.copy2(lib / n, klib / n)
@@ -257,11 +261,10 @@ def make_kit(app, kit):
     for e in sorted(res.iterdir()):
         if e.name in GUI_ONLY:
             continue
-        (shutil.copytree(e, kshare / e.name, symlinks=False) if e.is_dir() else shutil.copy2(e, kshare / e.name))
+        (shutil.copytree(e, kshare / e.name, symlinks=True) if e.is_dir() else shutil.copy2(e, kshare / e.name))
 
     (kbin / "hypnomix-engine").write_text(LAUNCHER)
     (kbin / "hypnomix-engine").chmod(0o755)
-    problems += write_notices(kit)
     sign_all(kit)
     problems += check_kit(kit, quiet=True)
     size = sum(p.stat().st_size for p in kit.rglob("*") if p.is_file() and not p.is_symlink())
@@ -271,46 +274,7 @@ def make_kit(app, kit):
     return 1 if problems else 0
 
 
-SOURCE_URL = "https://github.com/drtranceypants/hypnomix-daw"
-SOURCE_NOTICE = """HypnoMix Studio engine {version}
-
-This program is free software under the GNU General Public License, version 2 or later (the full text is in the
-file COPYING next to this one). It is built on Ardour (https://ardour.org), a free open-source DAW, and is not
-made or supported by the Ardour project.
-
-The complete source of this build is available at
-    {url}
-built from commit {commit} (tag engine-v{version}).
-
-The libraries inside lib/ are unmodified builds of free software under their own licences (GNU LGPL, MIT, BSD and
-similar); their sources are the releases their projects publish, and the build recipe in the repository above
-(hypnomix/build_kit.sh) names how each was obtained.
-
-There is no warranty, to the extent the law allows; see COPYING.
-"""
-
-
-def write_notices(kit):
-    """COPYING (the licence text) and SOURCE.txt (where the source of this build is) at the top of the kit.
-    The version and the commit come from HYPNOMIX_ENGINE_VERSION and HYPNOMIX_SOURCE_COMMIT (build_kit.sh sets
-    them), else hypnomix/ENGINE_VERSION and the checkout's HEAD."""
-    repo = Path(__file__).resolve().parents[1]
-    problems = []
-    if (repo / "COPYING").exists():
-        shutil.copy2(repo / "COPYING", kit / "COPYING")
-    else:
-        problems.append("no COPYING in the repository to put in the kit")
-    vfile = repo / "hypnomix" / "ENGINE_VERSION"
-    version = os.environ.get("HYPNOMIX_ENGINE_VERSION") or (vfile.read_text().strip() if vfile.exists() else "")
-    commit = os.environ.get("HYPNOMIX_SOURCE_COMMIT") or run("git", "-C", str(repo), "rev-parse", "HEAD").stdout.strip()
-    if not version or not commit:
-        problems.append("no engine version or source commit for SOURCE.txt")
-    (kit / "SOURCE.txt").write_text(SOURCE_NOTICE.format(version=version, url=SOURCE_URL, commit=commit))
-    (kit / "VERSION").write_text(version + "\n")
-    return problems
-
-
-def check_kit(kit, quiet=False):
+def check_kit(kit, quiet=False, expect_arch=None):
     """every load command and rpath of every Mach-O file stays inside the kit or the system"""
     klib, problems = kit / "lib", []
     for f in machos(kit):
@@ -326,6 +290,10 @@ def check_kit(kit, quiet=False):
         for rp in rpaths(f):
             if not rp.startswith("@"):
                 problems.append(f"{f.relative_to(kit)} has LC_RPATH {rp}")
+        if expect_arch:
+            archs = run("lipo", "-archs", str(f)).stdout.strip().split()
+            if expect_arch not in archs:
+                problems.append(f"{f.relative_to(kit)} has archs {archs}, expected {expect_arch}")
         if run("codesign", "--verify", str(f)).returncode != 0:
             problems.append(f"{f.relative_to(kit)} is not validly signed")
     if not quiet:
@@ -344,9 +312,18 @@ def main():
             return v
         return None
 
+    def opt_str(name):
+        if name in args:
+            i = args.index(name)
+            v = args[i + 1]
+            del args[i:i + 2]
+            return v
+        return None
+
     kit, check_only = opt("--engine-kit"), opt("--check-kit")
+    expect_arch = opt_str("--arch")
     if check_only:
-        return 1 if check_kit(check_only) else 0
+        return 1 if check_kit(check_only, expect_arch=expect_arch) else 0
     check = "--check" in args
     args = [a for a in args if a != "--check"]
     if not args:

@@ -45,3 +45,6 @@ def build(bld):
 
     if bld.is_defined('NEED_INTL'):
         obj.linkflags.append ('-lintl')
+
+    if bld.env['build_target'] == 'mingw':
+        obj.linkflags.append ('-lws2_32')
