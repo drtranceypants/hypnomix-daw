@@ -127,10 +127,15 @@ run_cmd ./waf configure \
 
 run_cmd ./waf build -j "$JOBS"
 
-# 3. Package Hypnomix.app and extract the self-contained HypnomixEngine kit
-run_cmd bash -c "cd '$REPO_ROOT/tools/osx_packaging' && ./osx_build --hypnomix --public"
+# 3. Package app bundle and extract the self-contained HypnomixEngine kit
+# Note: osx_build may fail on GUI-only MacPorts dylibs (e.g. librsvg headerpad) after
+# staging the bundle; fix_bundle.py --engine-kit extracts only the headless engine closure.
+run_cmd bash -c "cd '$REPO_ROOT/tools/osx_packaging' && (./osx_build --hypnomix --public || true)"
 
 APP_BUNDLE="$REPO_ROOT/tools/osx_packaging/Hypnomix.app"
+if [ ! -d "$APP_BUNDLE" ] && [ -d "$REPO_ROOT/tools/osx_packaging/Ardour9.app" ]; then
+  APP_BUNDLE="$REPO_ROOT/tools/osx_packaging/Ardour9.app"
+fi
 run_cmd python3 "$REPO_ROOT/hypnomix/fix_bundle.py" "$APP_BUNDLE" --engine-kit "$OUTPUT_DIR"
 
 # 4. Copy any externally built x86_64 LV2 bundles (dragonfly, sfizz) into kit lib/LV2

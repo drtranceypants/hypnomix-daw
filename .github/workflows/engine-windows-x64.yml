@@ -167,4 +167,7 @@ jobs:
         shell: pwsh
         run: |
           $engineCmd = Join-Path $env:RUNNER_TEMP "kit\HypnomixEngine\bin\hypnomix-engine.cmd"
+          Write-Host "==> Quick --help probe:"
+          & $engineCmd --help 2>&1 | Select-Object -First 20
+          Write-Host "==> Probe exit code: $LASTEXITCODE"
           python hypnomix/tests/engine_smoke.py --engine $engineCmd --backend "None (Dummy)" --port 4921
