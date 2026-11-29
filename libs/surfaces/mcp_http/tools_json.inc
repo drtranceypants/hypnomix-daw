@@ -7604,13 +7604,15 @@ R"mcp(
         "type": "object",
         "required": [
           "ok",
+          "started",
           "formats",
-          "counts",
-          "failed",
           "scanners"
         ],
         "properties": {
           "ok": {
+            "type": "boolean"
+          },
+          "started": {
             "type": "boolean"
           },
           "formats": {
@@ -7679,6 +7681,9 @@ R"mcp(
         ],
         "properties": {
           "scanning": { "type": "boolean" },
+          "ok": { "type": "boolean" },
+          "error": { "type": "string" },
+          "failed": { "type": "array", "items": { "type": "object" } },
           "currentFormat": { "type": "string" },
           "currentPlugin": { "type": "string" },
           "counts": {

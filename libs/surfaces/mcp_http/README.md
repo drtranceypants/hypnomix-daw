@@ -103,8 +103,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 
 ## Plugins
 - `plugin/list_available`
-- `plugin/rescan` (Hypnomix: out-of-process scan for VST3, AU, VST, LV2 with per-plug-in timeout and failure list)
-- `plugin/scan_status` (Hypnomix: current plug-in scan progress, counts per format, and scanner helper availability)
+- `plugin/rescan` (Hypnomix: starts an out-of-process scan for VST3, AU, VST, LV2 on a background worker with a per-plug-in timeout and returns `started:true` at once; poll `plugin/scan_status`; `plugin/list_available` and `plugin/add` answer "Plug-in scan in progress" meanwhile)
+- `plugin/scan_status` (Hypnomix: live scan progress, final counts per format, failed list with reasons, and scanner helper availability)
 - `plugin/add`
 - `plugin/remove`
 - `plugin/reorder`
