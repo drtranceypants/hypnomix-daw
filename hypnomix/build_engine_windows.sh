@@ -81,14 +81,14 @@ is_windows_system_dll() {
 	local lower
 	lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
 	case "$lower" in
-		advapi32.dll|avrt.dll|bcrypt.dll|cfgmgr32.dll|comctl32.dll|comdlg32.dll|\
-		crypt32.dll|dbghelp.dll|dnsapi.dll|dsound.dll|dwmapi.dll|gdi32.dll|\
+		advapi32.dll|avrt.dll|bcrypt.dll|bcryptprimitives.dll|cfgmgr32.dll|comctl32.dll|comdlg32.dll|\
+		crypt32.dll|dbghelp.dll|dnsapi.dll|dsound.dll|dwmapi.dll|dwrite.dll|gdi32.dll|\
 		gdiplus.dll|imm32.dll|iphlpapi.dll|kernel32.dll|kernelbase.dll|ksuser.dll|\
-		mmdevapi.dll|mpr.dll|msimg32.dll|msvcrt.dll|netapi32.dll|ntdll.dll|\
+		mmdevapi.dll|mpr.dll|msimg32.dll|msvcrt.dll|ncrypt.dll|netapi32.dll|ntdll.dll|\
 		ole32.dll|oleaut32.dll|opengl32.dll|powrprof.dll|propsys.dll|psapi.dll|\
 		rpcrt4.dll|secur32.dll|setupapi.dll|shell32.dll|shlwapi.dll|ucrtbase.dll|\
 		user32.dll|userenv.dll|usp10.dll|uxtheme.dll|version.dll|winhttp.dll|\
-		wininet.dll|winmm.dll|winspool.drv|wldap32.dll|ws2_32.dll|wsock32.dll|\
+		wininet.dll|winmm.dll|winspool.drv|wldap32.dll|ws2_32.dll|wsock32.dll|xmllite.dll|\
 		api-ms-win-*.dll|ext-ms-win-*.dll)
 			return 0 ;;
 		*)
