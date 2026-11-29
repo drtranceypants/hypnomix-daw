@@ -371,6 +371,7 @@ done
 echo "==> Resolving PE64 DLL dependency closure"
 MINGW_GCC_DIR="$(dirname "$("${XPREFIX}-g++" -print-libgcc-file-name)")"
 SEARCH_DIRS=(
+	"$BUILD_DIR/libs"
 	"$PREFIX/bin"
 	"$PREFIX/lib"
 	"$MINGW_GCC_DIR"
@@ -387,7 +388,7 @@ find_dll() {
 			echo "$d/$wanted"
 			return 0
 		fi
-		cand="$(find "$d" -maxdepth 2 -iname "$wanted" -type f 2>/dev/null | head -n 1 || true)"
+		cand="$(find "$d" -maxdepth 4 -iname "$wanted" -type f 2>/dev/null | head -n 1 || true)"
 		if [ -n "$cand" ]; then
 			echo "$cand"
 			return 0
