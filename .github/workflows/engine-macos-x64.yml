@@ -129,6 +129,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_CXX_FLAGS="-Wno-missing-template-arg-list-after-template-kw" \
             -DPLUGIN_LV2=ON \
             -DPLUGIN_LV2_UI=OFF \
             -DPLUGIN_VST3=OFF \
