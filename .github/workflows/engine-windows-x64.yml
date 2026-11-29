@@ -89,11 +89,17 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x hypnomix/build_engine_windows.sh
-          hypnomix/build_engine_windows.sh \
+          if ! hypnomix/build_engine_windows.sh \
             --prefix "$WIN_STACK_PREFIX" \
             --output-dir "$PWD/tools/x-win/HypnomixEngine" \
             --backends "dummy,portaudio" \
-            --jobs "$(nproc)"
+            --jobs "$(nproc)"; then
+            echo "=== pkg-config libcurl check ==="
+            PKG_CONFIG_PATH="$WIN_STACK_PREFIX/lib/pkgconfig" pkg-config --cflags --libs libcurl 2>&1 || true
+            echo "=== build/config.log (tail) ==="
+            tail -n 40 build/config.log 2>/dev/null || true
+            exit 1
+          fi
 
       - name: Zip HypnomixEngine Windows x86-64 kit
         run: |
