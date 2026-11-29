@@ -646,7 +646,7 @@ PluginManager::refresh (bool cache_only)
 }
 
 bool
-PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au)
+PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool do_vst3, bool do_au, bool scan_timeout)
 {
 	PBD::Mutex::Lock lm (_lock, PBD::Mutex::TryLock);
 
@@ -656,6 +656,8 @@ PluginManager::refresh_formats (bool cache_only, bool do_lv2, bool do_vst2, bool
 
 	load_scanlog ();
 	reset_scan_cancel_state ();
+	/* after the reset (which clears it): apply Config->plugin_scan_timeout to every out-of-process scan */
+	_enable_scan_timeout = scan_timeout;
 
 	if (do_lv2) {
 		lv2_refresh ();

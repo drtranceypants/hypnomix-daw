@@ -214,6 +214,58 @@ try:
         check("ACE and HypnoMix LV2 categories are non-empty, specific, and normalized",
               lv2_err is None and len(targets) >= 4 and not bad,
               lv2_err or f"found={targets}")
+
+        # 7. A fake VST3 bundle that hangs while loading: the per-plug-in timeout ends the scan, list/add
+        #    calls are refused while it runs, and the persistent scan timeout is put back afterwards.
+        clang = shutil.which("clang")
+        if clang:
+            hang_src = os.path.join(scratch, "hang.c")
+            with open(hang_src, "w") as f:
+                f.write("#include <unistd.h>\n"
+                        "__attribute__((constructor)) static void hang(void) { sleep(60); }\n"
+                        "void* GetPluginFactory(void) { return 0; }\n")
+            hang_bundle = os.path.join(vst3_dir, "HangDemo.vst3")
+            os.makedirs(os.path.join(hang_bundle, "Contents", "MacOS"), exist_ok=True)
+            with open(os.path.join(hang_bundle, "Contents", "Info.plist"), "w") as f:
+                f.write('<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+                        '<key>CFBundleExecutable</key><string>HangDemo</string>'
+                        '<key>CFBundleIdentifier</key><string>org.hypnomix.test.hangdemo</string>'
+                        '<key>CFBundlePackageType</key><string>BNDL</string></dict></plist>\n')
+            built = subprocess.run([clang, "-bundle", "-o", os.path.join(hang_bundle, "Contents", "MacOS", "HangDemo"),
+                                    hang_src], capture_output=True).returncode == 0
+            if check("hanging fake VST3 bundle builds", built):
+                start, serr = tool("plugin_rescan", {"formats": ["vst3"], "force": True, "timeoutSec": 1})
+                refused = None
+                t0, final = time.time(), None
+                while time.time() - t0 < 20:
+                    cur, cerr = tool("plugin_scan_status")
+                    if cerr is not None:
+                        break
+                    if cur.get("scanning"):
+                        if refused is None:
+                            _, lerr = tool("plugin_list_available", {"type": "lv2"})
+                            _, aerr = tool("plugin_add_by_plugin_id", {"id": "1", "pluginId": "lv2:urn:ardour:a-comp"})
+                            refused = (lerr or "") + " | " + (aerr or "")
+                    else:
+                        final = cur
+                        break
+                    time.sleep(0.2)
+                dt = time.time() - t0
+                check("plugin_list_available and plugin_add refused while a scan runs",
+                      refused is not None and refused.count("Plug-in scan in progress") == 2, str(refused))
+                timed = [x for x in (final or {}).get("failed", []) if "HangDemo.vst3" in x.get("path", "")]
+                check("hanging VST3 bundle ends the scan through the per-plug-in timeout",
+                      serr is None and final is not None and dt < 15.0 and bool(timed)
+                      and timed[0].get("status") == "timeout",
+                      serr or f"dt={dt:.1f}s final={json.dumps(final)[:400]}")
+                cfg = os.path.join(home_dir, "Library", "Preferences", "Hypnomix9", "config")
+                saved = [ln.strip() for ln in open(cfg)] if os.path.exists(cfg) else []
+                saved = [ln for ln in saved if '"plugin-scan-timeout"' in ln]
+                # restored to the default, the option is simply not written; the temporary values must not stay
+                check("persistent plugin-scan-timeout is restored after rescans (not 10 or 300)",
+                      os.path.exists(cfg) and not any('value="10"' in ln or 'value="300"' in ln for ln in saved),
+                      str(saved) or "default (not written)")
+                shutil.rmtree(hang_bundle, ignore_errors=True)
 finally:
     if proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

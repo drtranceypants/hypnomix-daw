@@ -10067,7 +10067,13 @@ hx_plugin_rescan (const pt::ptree& root, const std::string& id)
 			~ScanGuard ()
 			{
 				conn.disconnect ();
-				ARDOUR::Config->set_plugin_scan_timeout (saved_timeout);
+				/* the scan saved the config with the temporary timeout: put the old value back on disk too */
+				try {
+					if (ARDOUR::Config->set_plugin_scan_timeout (saved_timeout)) {
+						ARDOUR::Config->save_state ();
+					}
+				} catch (...) {
+				}
 				std::lock_guard<std::mutex> lk (s.mu);
 				s.scanning = false;
 				s.current_type.clear ();
@@ -10077,7 +10083,6 @@ hx_plugin_rescan (const pt::ptree& root, const std::string& id)
 
 		try {
 			ARDOUR::Config->set_plugin_scan_timeout (static_cast<uint32_t> (timeout_sec * 10));
-			manager.enable_scan_timeout ();
 
 			if (force) {
 				if (do_vst3) {
@@ -10106,7 +10111,8 @@ hx_plugin_rescan (const pt::ptree& root, const std::string& id)
 				}
 			});
 
-			const bool refreshed = manager.refresh_formats (false, do_lv2, do_vst, do_vst3, do_au);
+			/* scan_timeout=true: refresh_formats resets the cancel state first, which would clear an earlier enable_scan_timeout () */
+			const bool refreshed = manager.refresh_formats (false, do_lv2, do_vst, do_vst3, do_au, true);
 			if (!refreshed) {
 				std::lock_guard<std::mutex> lk (state.mu);
 				state.last_ok    = false;
