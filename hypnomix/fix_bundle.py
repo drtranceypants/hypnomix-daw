@@ -36,7 +36,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-BREW = Path("/opt/homebrew")
+BREW = Path(os.environ.get("HYPNOMIX_DEP_PREFIX", "/opt/homebrew"))
+DEP_PREFIXES = (str(BREW), "/opt/homebrew/", "/usr/local/", "/opt/local/")
 
 
 def run(*a):
@@ -99,11 +100,13 @@ KIT_ENTITLED_BINARIES = {
 }
 
 
-def sign_all(root, identity="-", use_kit_entitlements=False):
+def sign_all(root, identity="-", use_kit_entitlements=False, entitlements=None):
     signed = 0
     for f in sorted(machos(root), key=lambda p: -len(p.parts)):
         cmd = ["codesign", "--force"]
-        if use_kit_entitlements and f.name in KIT_ENTITLED_BINARIES:
+        if entitlements:
+            cmd += ["--options", "runtime", "--entitlements", str(entitlements)]
+        elif use_kit_entitlements and f.name in KIT_ENTITLED_BINARIES:
             cmd += ["--options", "runtime", "--entitlements", str(KIT_ENTITLEMENTS)]
         cmd += ["--sign", identity, str(f)]
         if run(*cmd).returncode == 0:
@@ -130,7 +133,7 @@ def fix_app(app, check):
                     continue
                 name = Path(d).name
                 src = None
-                if d.startswith(str(BREW)) or d.startswith("/usr/local/"):
+                if any(d.startswith(pfx) for pfx in DEP_PREFIXES):
                     src = Path(d).resolve() if Path(d).exists() else find_in_brew(name)
                 elif d.startswith("@rpath/") or d.startswith("@loader_path/"):
                     if (lib / name).exists():
@@ -303,7 +306,7 @@ def make_kit(app, kit):
     return 1 if problems else 0
 
 
-def check_kit(kit, quiet=False):
+def check_kit(kit, quiet=False, expect_arch=None):
     """every load command and rpath of every Mach-O file stays inside the kit or the system"""
     klib, problems = kit / "lib", []
     for f in machos(kit):
@@ -319,6 +322,10 @@ def check_kit(kit, quiet=False):
         for rp in rpaths(f):
             if not rp.startswith("@"):
                 problems.append(f"{f.relative_to(kit)} has LC_RPATH {rp}")
+        if expect_arch:
+            archs = run("lipo", "-archs", str(f)).stdout.strip().split()
+            if expect_arch not in archs:
+                problems.append(f"{f.relative_to(kit)} has archs {archs}, expected {expect_arch}")
         if run("codesign", "--verify", str(f)).returncode != 0:
             problems.append(f"{f.relative_to(kit)} is not validly signed")
     if not quiet:
@@ -337,9 +344,18 @@ def main():
             return v
         return None
 
+    def opt_str(name):
+        if name in args:
+            i = args.index(name)
+            v = args[i + 1]
+            del args[i:i + 2]
+            return v
+        return None
+
     kit, check_only = opt("--engine-kit"), opt("--check-kit")
+    expect_arch = opt_str("--arch")
     if check_only:
-        return 1 if check_kit(check_only) else 0
+        return 1 if check_kit(check_only, expect_arch=expect_arch) else 0
     check = "--check" in args
     args = [a for a in args if a != "--check"]
     if not args:
