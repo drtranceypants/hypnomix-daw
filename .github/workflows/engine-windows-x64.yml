@@ -107,18 +107,27 @@ jobs:
       - name: Build and package Windows x86-64 engine kit (native MSYS2 UCRT64)
         run: |
           set -euo pipefail
-          export CC=gcc CXX=g++ AR=ar RANLIB=ranlib STRIP=strip WINRC=windres
-          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
-          export CPPFLAGS="-I/ucrt64/include"
-          export LDFLAGS="-L/ucrt64/lib"
+          export PATH="/ucrt64/bin:$PATH"
+          export CC="$(cygpath -m /ucrt64/bin/gcc.exe)"
+          export CXX="$(cygpath -m /ucrt64/bin/g++.exe)"
+          export AR="$(cygpath -m /ucrt64/bin/ar.exe)"
+          export RANLIB="$(cygpath -m /ucrt64/bin/ranlib.exe)"
+          export STRIP="$(cygpath -m /ucrt64/bin/strip.exe)"
+          export WINRC="$(cygpath -m /ucrt64/bin/windres.exe)"
+          UCRT_WIN="$(cygpath -m /ucrt64)"
+          export PKG_CONFIG_PATH="${UCRT_WIN}/lib/pkgconfig;${UCRT_WIN}/share/pkgconfig"
+          export CPPFLAGS="-I${UCRT_WIN}/include"
+          export LDFLAGS="-L${UCRT_WIN}/lib"
           python3 ./waf configure \
+            --check-c-compiler=gcc \
+            --check-cxx-compiler=g++ \
             --keepflags \
             --dist-target=mingw \
             --no-dr-mingw \
-            --also-include=/ucrt64/include \
-            --prefix=/ucrt64 \
-            --libdir=/ucrt64/lib \
-            --configdir=/ucrt64/etc \
+            --also-include="${UCRT_WIN}/include" \
+            --prefix="${UCRT_WIN}" \
+            --libdir="${UCRT_WIN}/lib" \
+            --configdir="${UCRT_WIN}/etc" \
             --optimize \
             --cxx17 \
             --no-phone-home \
