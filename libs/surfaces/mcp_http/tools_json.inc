@@ -7742,7 +7742,7 @@ R"mcp(
     {
       "name": "link_set_enabled",
       "title": "Enable or Disable Ableton Link",
-      "description": "Enable or disable Ableton Link peer discovery and tempo/phase synchronization.",
+      "description": "Enable or disable Ableton Link peer discovery and tempo and start/stop follow (no transport phase lock).",
       "inputSchema": {
         "type": "object",
         "properties": {
