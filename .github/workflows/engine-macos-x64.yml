@@ -147,19 +147,27 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
-          BOOST_INC="$(echo /opt/local/libexec/boost/*/include)"
-          BOOST_LIB="$(echo /opt/local/libexec/boost/*/lib)"
-          export CPATH="${BOOST_INC}:/opt/local/include${CPATH:+:$CPATH}"
-          export LIBRARY_PATH="${BOOST_LIB}:/opt/local/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          for bdir in /opt/local/libexec/boost/*; do
+            [ -d "$bdir/include/boost" ] && sudo ln -sfn "$bdir/include/boost" /opt/local/include/boost
+            if [ -d "$bdir/lib" ]; then
+              for blib in "$bdir"/lib/libboost*; do
+                [ -e "$blib" ] && sudo ln -sfn "$blib" "/opt/local/lib/$(basename "$blib")"
+              done
+            fi
+          done
           chmod +x hypnomix/build_engine_macos_x64.sh
-          hypnomix/build_engine_macos_x64.sh \
+          if ! hypnomix/build_engine_macos_x64.sh \
             --prefix "$MACPORTS_PREFIX" \
             --output-dir "$PWD/tools/osx_packaging/HypnomixEngine-x86_64" \
             --tarball "$PWD/HypnomixEngine-darwin-x86_64.tar.gz" \
             --entitlements "$PWD/tools/osx_packaging/entitlements.plist" \
             --extra-lv2-dir "$EXTRA_LV2_DIR" \
             --backends "dummy,coreaudio" \
-            --jobs "$(sysctl -n hw.ncpu)"
+            --jobs "$(sysctl -n hw.ncpu)"; then
+            echo "=== build/config.log (tail) ==="
+            tail -n 30 build/config.log 2>/dev/null || true
+            exit 1
+          fi
 
       - name: Run engine_smoke.sh and MCP tests against x86-64 kit
         run: |
