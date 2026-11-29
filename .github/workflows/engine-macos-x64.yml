@@ -115,6 +115,18 @@ jobs:
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
           mkdir -p "$EXTRA_LV2_DIR" /tmp/lv2-build
 
+          # vamp-plugin-sdk (not in MacPorts; builds in ~5s)
+          if ! pkg-config --exists vamp-sdk; then
+            git clone --depth 1 https://github.com/vamp-plugins/vamp-plugin-sdk.git /tmp/lv2-build/vamp-plugin-sdk
+            (cd /tmp/lv2-build/vamp-plugin-sdk && \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+              CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+              ./configure --prefix=/opt/local && \
+              make -j"$(sysctl -n hw.ncpu)" sdk && \
+              sudo make install)
+          fi
+
           # Dragonfly Reverb LV2 (x86_64)
           git clone --depth 1 --recursive https://github.com/michaelwillis/dragonfly-reverb.git /tmp/lv2-build/dragonfly-reverb
           make -C /tmp/lv2-build/dragonfly-reverb -j"$(sysctl -n hw.ncpu)" \
