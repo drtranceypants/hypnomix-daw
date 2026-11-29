@@ -46,7 +46,7 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure version tag exists for waf git-describe
-        run: git describe --tags >/dev/null 2>&1 || git tag 9.9
+        run: git tag -f 9.9
 
       - name: Install MinGW-w64 cross-toolchain and packaging tools
         run: |
@@ -146,7 +146,7 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure version tag exists for waf git-describe
-        run: git describe --tags >/dev/null 2>&1 || git tag 9.9
+        run: git tag -f 9.9
 
       - name: Download Windows engine kit artifact
         uses: actions/download-artifact@v4.1.8
