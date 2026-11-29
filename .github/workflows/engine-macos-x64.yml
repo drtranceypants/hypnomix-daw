@@ -43,6 +43,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Ensure version tag exists for waf git-describe
+        run: git describe --tags >/dev/null 2>&1 || git tag 9.9
 
       - name: Verify runner architecture
         run: |
