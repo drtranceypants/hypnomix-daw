@@ -244,6 +244,7 @@ private:
 	RTMidiBuffer* rt_midibuffer ();
 
 	void get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, samplepos_t end_sample, MonitorState, BufferSet&, double speed, samplecnt_t distance);
+	void emit_loop_wrap (MidiBuffer& dst, RTMidiBuffer* rtmb, samplepos_t loop_start, sampleoffset_t offset);
 	void maybe_xfade_loop (Sample*, samplepos_t read_start, samplepos_t read_end, ReaderChannelInfo*);
 
 	void configuration_changed ();
@@ -256,6 +257,8 @@ private:
 
 	bool _midi_catchup;
 	bool _need_midi_catchup;
+	bool _have_locate_chase;
+	bool _need_loop_wrap_reset;
 };
 
 } // namespace ARDOUR

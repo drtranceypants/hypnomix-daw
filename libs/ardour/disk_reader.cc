@@ -65,6 +65,8 @@ DiskReader::DiskReader (Session& s, Track& t, string const& str, Temporal::TimeD
 	, last_refill_loop_start (0)
 	, _midi_catchup (false)
 	, _need_midi_catchup (false)
+	, _have_locate_chase (false)
+	, _need_loop_wrap_reset (false)
 {
 	file_sample[DataType::AUDIO] = 0;
 	file_sample[DataType::MIDI]  = 0;
@@ -201,6 +203,7 @@ void
 DiskReader::realtime_locate (bool for_loop_end)
 {
 	if (!for_loop_end) {
+		_need_loop_wrap_reset = false;
 		MidiTrack* mt = dynamic_cast<MidiTrack*> (&_track);
 		_tracker.resolve_notes (mt->immediate_events (), 0);
 	}
@@ -210,6 +213,7 @@ void
 DiskReader::clear_midi_chase ()
 {
 	_locate_tracker.reset ();
+	_have_locate_chase = false;
 }
 
 void
@@ -231,7 +235,7 @@ DiskReader::midi_chase (samplepos_t spos)
 				break;
 			}
 			uint8_t const * buf = rtmb->bytes (item, sz);
-			if (sz == 3) {
+			if (sz == 2 || sz == 3) {
 				if (item.timestamp == spos && (buf[0] & 0xF0) != MIDI_CMD_NOTE_OFF) {
 					/* Don't chase events other than note offs located at the playhead,
 					 * these will play normally during playback. We need to chase note offs
@@ -241,6 +245,7 @@ DiskReader::midi_chase (samplepos_t spos)
 					continue;
 				}
 				_locate_tracker.track (buf);
+				_have_locate_chase = true;
 			}
 		}
 	}
@@ -1503,6 +1508,43 @@ DiskReader::resolve_tracker (Evoral::EventSink<samplepos_t>& buffer, samplepos_t
 	_tracker.resolve_notes (buffer, time);
 }
 
+void
+DiskReader::emit_loop_wrap (MidiBuffer& dst, RTMidiBuffer* rtmb, samplepos_t loop_start, sampleoffset_t offset)
+{
+	/* Resolve active notes from the ending pass at the wrap point. */
+	_tracker.resolve_notes (dst, offset);
+
+	/* Send sustain-off and all-notes-off before any controller restore or
+	 * new-pass note-on so an instrument that honours CC 123 cannot cut the
+	 * first note of the new pass. */
+	if (Config->get_midi_panic_when_looping ()) {
+		for (uint8_t channel = 0; channel <= 0xF; ++channel) {
+			uint8_t ev[3] = { uint8_t (MIDI_CMD_CONTROL | channel), MIDI_CTL_SUSTAIN, 0 };
+			dst.write (offset, Evoral::MIDI_EVENT, 3, ev);
+			ev[1] = MIDI_CTL_ALL_NOTES_OFF;
+			dst.write (offset, Evoral::MIDI_EVENT, 3, ev);
+		}
+	}
+
+	/* Restore controller state (CCs including CC 74, program change, pitch bend,
+	 * channel pressure) in force at loop_start before the new pass's events. */
+	if (rtmb) {
+		MidiStateTracker mst;
+		for (size_t n = 0; n < rtmb->size (); ++n) {
+			uint32_t                   sz;
+			RTMidiBuffer::Item const&  item ((*rtmb)[n]);
+			if (item.timestamp >= loop_start) {
+				break;
+			}
+			uint8_t const* buf = rtmb->bytes (item, sz);
+			if (sz == 2 || sz == 3) {
+				mst.track (buf);
+			}
+		}
+		mst.flush_non_notes (dst, offset, true);
+	}
+}
+
 /** Writes playback events from playback_sample for nframes to dst, translating time stamps
  *  so that an event at playback_sample has time = 0
  */
@@ -1544,12 +1586,15 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 	if (ms & MonitoringDisk) {
 		/* disk data needed */
 
-		if (Config->get_midi_chase() && _locate_tracker.on()) {
-			/* write chased notes with a negative time to ensure they stay at the
-			 * beginning of the buffer and don't end up played after events located
-			 * exactly at the playhead's position
-			 */
-			_locate_tracker.flush_notes (dst, -1, true);
+		if (Config->get_midi_chase() && _have_locate_chase) {
+			/* Flush chased controllers (bend, pressure, CCs) before chased notes at time 0
+			 * so MidiPort::flush_buffers does not drop them and same-time ranking keeps
+			 * controllers ahead of note-ons. */
+			_locate_tracker.flush_non_notes (*target, 0, true);
+			if (_locate_tracker.on()) {
+				_locate_tracker.flush_notes (*target, 0, true);
+			}
+			_have_locate_chase = false;
 		}
 
 		Location* loc = _loop_location;
@@ -1568,6 +1613,11 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 			const samplepos_t     loop_end        = loc->end_sample ();
 
 			DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("LOOP read, loop is %1..%2 range is %3..%4 nf %5\n", loc->start (), loc->end (), start_sample, end_sample, nframes));
+
+			if (_need_loop_wrap_reset) {
+				emit_loop_wrap (*target, rtmb, loc->start_sample (), 0);
+				_need_loop_wrap_reset = false;
+			}
 
 			do {
 				samplepos_t effective_end;
@@ -1599,12 +1649,17 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 
 				DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("%1 MDS events LOOP read %2 cnt now %3\n", _name, events_read, cnt));
 
-				if (cnt) {
-					/* We re going to have to read across the loop end. Resolve any notes the extend across the loop end.
-					 * Time is relative to start_sample.
-					 */
-					DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("read crosses loop end, resolve @ %1\n", effective_end - start_sample));
-					_tracker.resolve_notes (*target, effective_end - start_sample);
+				if (effective_end == loop_end) {
+					if (cnt) {
+						/* We are going to read across the loop end. Resolve active notes,
+						 * emit the reset burst, and restore controller state for loop_start
+						 * at the wrap offset before reading the new pass. */
+						DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("read crosses loop end, resolve @ %1\n", offset));
+						emit_loop_wrap (*target, rtmb, loc->start_sample (), offset);
+					} else {
+						/* Loop end landed on the cycle boundary; emit at offset 0 of the next cycle. */
+						_need_loop_wrap_reset = true;
+					}
 				}
 
 			} while (cnt);

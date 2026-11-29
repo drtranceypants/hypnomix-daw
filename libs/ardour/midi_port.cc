@@ -458,7 +458,10 @@ MidiPort::transport_stopped ()
 void
 MidiPort::realtime_locate (bool for_loop_end)
 {
-	if (for_loop_end && !Config->get_midi_panic_when_looping()) {
+	if (for_loop_end) {
+		/* DiskReader::emit_loop_wrap sends the sustain-off / all-notes-off burst
+		 * at the exact wrap sample before the new pass's events. Deferring it here
+		 * would fire at cycle_end (nframes - 1), after a note-on at loop_start. */
 		return;
 	}
 	_resolve_required = true;
