@@ -133,6 +133,12 @@ run plugin_editor "$PY" hypnomix/tests/plugin_editor_test.py --engine hypnomix/e
 run device_taps "$PY" hypnomix/tests/device_taps_test.py --engine hypnomix/engine/engine-dev --port 5170 --scratch "$SCR/device-taps"
 # Loop recording into take lanes (r22-eng-loop-record-takes): record mode tools, persistence, loop takes
 run loop_record "$PY" hypnomix/tests/loop_record_test.py --engine hypnomix/engine/engine-dev --port 5142 --scratch "$SCR/loop-record"
+# Bundled Dragonfly Reverb LV2 plug-ins (r26-eng-dragonfly-bundle): skipped when bundles aren't built
+if test -d build/libs/LV2/DragonflyHallReverb.lv2; then
+	run dragonfly "$PY" hypnomix/tests/dragonfly_test.py --engine hypnomix/engine/engine-dev --port 5163 --scratch "$SCR/dragonfly"
+else
+	summary+=("SKIP dragonfly (no build/libs/LV2/DragonflyHallReverb.lv2: run hypnomix/build_dragonfly.sh)")
+fi
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

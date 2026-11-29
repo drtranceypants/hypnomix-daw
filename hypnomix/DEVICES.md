@@ -22,6 +22,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Redux (bit depth, downsample, soft/hard, pre/post filter) | JS bitcrusher | **Hypnomix Redux** LV2 `urn:hypnomix:redux` (`libs/plugins/hx-redux.lv2`), zero latency | done, tested offline |
 | Live's Overdrive / Pedal / Erosion-style grit | JS overdrive/distortion | **Hypnomix Drive** LV2 `urn:hypnomix:drive` (`libs/plugins/hx-drive.lv2`), 4x oversampled | done, tested offline |
 | Live's Reverb (pre-delay, size, decay, cuts, damping, diffusion, ER, width, freeze, dry/wet) | — | **Hypnomix Reverb** LV2 `urn:hypnomix:reverb` (`libs/plugins/hx-reverb.lv2`), 8-line FDN, zero latency | done, tested offline |
+| Live's Reverb | ReaVerbate / Dragonfly | **Dragonfly Reverb** LV2 (Hall, Room, Plate, Early Reflections), headless DSP-only bundle (`hypnomix/build_dragonfly.sh`) | done, tested in the engine |
 | Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
 | De-essing (split-band sibilance control) | JS de-esser | **HypnoMix De-esser** LV2 `urn:hypnomix:deess` (`libs/plugins/hx-deess.lv2`), zero-latency split-band | done, tested offline and in the engine |
 | Live's Simpler (one-shot / classic) | ReaSamplOmatic5000 | **HypnoMix Sampler** LV2 `urn:hypnomix:sampler` (`libs/plugins/hx-sampler.lv2`), 8 fixed voices, worker-decoded `atom:Path` | done, tested offline and in the engine |
@@ -233,6 +234,7 @@ master fader against Target LUFS; Drive moves by the difference (at most 6 dB), 
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
 
+<<<<<<< HEAD
 ## Hypnomix Chorus and Hypnomix Phaser (LV2, `libs/plugins/hx-chorus.lv2`, `libs/plugins/hx-phaser.lv2`)
 
 Plain C, stereo, zero latency, smoothed controls, tempo sync from `time:Position` (as `a-delay.c` reads it); built and
@@ -318,6 +320,18 @@ Lua session-file wiring.
   1/64/1024-sample blocks, Reset restarting Integrated LUFS, 60 s stability at all three rates, and CPU under 0.5 %
   of one core at 48 kHz / 512-sample blocks (~0.24 % measured). Optional `--engine` smoke checks catalog discovery,
   `plugin_get_description`, and `meters_stream_info`.
+=======
+## Dragonfly Reverb (LV2, bundled via `hypnomix/build_dragonfly.sh`)
+
+The stock ACE Reverb has only two controls (Blend, Room Size). The engine kit bundles **Dragonfly Reverb** `3.2.10`
+(GPL-3.0, built from source with DPF) as four headless macOS arm64 LV2 DSP-only bundles (no UI binary, no other
+formats): **Dragonfly Hall Reverb**, **Dragonfly Room Reverb**, **Dragonfly Plate Reverb**, and **Dragonfly Early
+Reflections**. `hypnomix/build_dragonfly.sh <kit>` builds them with `-ffile-prefix-map` and installs the `.lv2`
+bundles plus `DRAGONFLY-LICENSE.txt` into `<kit>/lib/LV2/`; `hypnomix/fix_bundle.py` packages and signs them with the
+kit's hardened runtime. For packaging, build into the staging folder first (`hypnomix/build_dragonfly.sh --lv2-dir build/libs/LV2`):
+`make_kit` copies from `build/libs/LV2`, and the test is skipped when that folder lacks the bundles. See `hypnomix/THIRD_PARTY.md` for licence and source-offer details, and
+`hypnomix/tests/dragonfly_test.py` for the engine smoke test (list, load, controls, click-to-tail bounce).
+>>>>>>> neon/r26-eng-dragonfly-bundle
 
 ## Not covered yet, and where it belongs
 
