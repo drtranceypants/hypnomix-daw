@@ -1,0 +1,138 @@
+name: Build Windows MinGW-w64 Dependency Stack
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach win-stack-w64.tar.xz to'
+        required: false
+        default: 'win-stack-w64-v1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: win-stack-${{ inputs.release_tag || 'win-stack-w64-v1' }}
+  cancel-in-progress: false
+
+env:
+  PREFIX: /opt/win-stack-w64
+  XARCH: w64
+
+jobs:
+  build-win-stack:
+    name: Build Ardour MinGW-w64 Dependency Stack (x86_64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install MinGW-w64 cross-toolchain and build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-mingw-w64-x86-64-posix \
+            g++-mingw-w64-x86-64-posix \
+            mingw-w64-tools \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            cmake \
+            meson \
+            ninja-build \
+            nasm \
+            yasm \
+            bison \
+            flex \
+            gperf \
+            gettext \
+            intltool \
+            python3 \
+            python3-pip \
+            curl \
+            wget \
+            git \
+            ca-certificates \
+            xz-utils \
+            zip \
+            unzip \
+            p7zip-full \
+            libglib2.0-dev \
+            gtk-doc-tools \
+            itstool
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          x86_64-w64-mingw32-g++ --version
+
+      - name: Build MinGW-w64 dependency stack via Ardour build-stack
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "$PREFIX" /home/ardour/win-stack-w64
+          sudo chown -R "$(id -u):$(id -g)" "$PREFIX" /home/ardour
+
+          git clone --depth 1 https://github.com/Ardour/ardour-build-tools.git /tmp/ardour-build-tools
+          ls -la /tmp/ardour-build-tools/win/ || ls -la /tmp/ardour-build-tools/
+
+          # Run Ardour's official MinGW-w64 stack builder (x-mingw.sh)
+          SCRIPT=""
+          for candidate in \
+            /tmp/ardour-build-tools/win/x-mingw.sh \
+            /tmp/ardour-build-tools/x-win/build-stack.sh \
+            /tmp/ardour-build-tools/build-win-stack.sh; do
+            if [ -f "$candidate" ]; then
+              SCRIPT="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SCRIPT" ]; then
+            echo "ERROR: Could not locate Ardour MinGW stack script in ardour-build-tools" >&2
+            find /tmp/ardour-build-tools -maxdepth 3 -type f >&2
+            exit 1
+          fi
+          echo "==> Running $SCRIPT"
+          chmod +x "$SCRIPT"
+          XARCH=w64 PREFIX="$PREFIX" MAKEFLAGS="-j$(nproc)" bash "$SCRIPT"
+
+          # Sync output into $PREFIX if the script installed into /home/ardour/win-stack-w64
+          if [ ! -d "$PREFIX/lib/pkgconfig" ] && [ -d /home/ardour/win-stack-w64/lib/pkgconfig ]; then
+            cp -a /home/ardour/win-stack-w64/. "$PREFIX/"
+          fi
+          test -d "$PREFIX/lib/pkgconfig"
+
+      - name: Pack win-stack-w64.tar.xz and record SHA-256
+        run: |
+          set -euo pipefail
+          tar -C /opt -cJf "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" win-stack-w64
+          sha256sum "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" | tee "$GITHUB_WORKSPACE/win-stack-w64.tar.xz.sha256"
+          ls -lh "$GITHUB_WORKSPACE/win-stack-w64.tar.xz"
+
+      - name: Attach win-stack-w64.tar.xz to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || 'win-stack-w64-v1' }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" \
+              "$GITHUB_WORKSPACE/win-stack-w64.tar.xz.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$GITHUB_WORKSPACE/win-stack-w64.tar.xz" \
+              "$GITHUB_WORKSPACE/win-stack-w64.tar.xz.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Windows MinGW-w64 Dependency Stack ($TAG)" \
+              --notes "Prebuilt Ardour MinGW-w64 x86_64 dependency stack for engine-windows-x64.yml." \
+              --prerelease
+          fi
+          echo "Download URL: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/win-stack-w64.tar.xz" | tee -a "$GITHUB_STEP_SUMMARY"

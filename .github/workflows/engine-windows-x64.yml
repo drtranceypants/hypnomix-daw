@@ -74,14 +74,9 @@ jobs:
       - name: Provision mingw64 dependency stack
         if: steps.cache-winstack.outputs.cache-hit != 'true'
         env:
-          STACK_URL: ${{ inputs.win_stack_url || vars.WIN_STACK_URL }}
+          STACK_URL: ${{ inputs.win_stack_url || vars.WIN_STACK_URL || format('https://github.com/{0}/releases/download/win-stack-w64-v1/win-stack-w64.tar.xz', github.repository) }}
         run: |
           set -euo pipefail
-          if [ -z "${STACK_URL:-}" ]; then
-            echo "ERROR: WIN_STACK_URL repository variable (or workflow_dispatch win_stack_url input) is not set." >&2
-            echo "Provide a prebuilt Ardour mingw64 dependency stack tarball (built via ardour-build-tools/win/x-mingw.sh)." >&2
-            exit 1
-          fi
           sudo mkdir -p "$WIN_STACK_PREFIX"
           sudo chown "$(id -u):$(id -g)" "$WIN_STACK_PREFIX"
           echo "==> Downloading mingw64 dependency stack from $STACK_URL"
