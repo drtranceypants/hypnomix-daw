@@ -92,7 +92,6 @@ jobs:
             serd \
             lv2 \
             aubio \
-            vamp-plugin-sdk \
             liblo \
             taglib \
             libusb \
@@ -102,7 +101,6 @@ jobs:
             libogg \
             libvorbis \
             libsamplerate \
-            lrdf \
             raptor2 \
             cppunit
 
