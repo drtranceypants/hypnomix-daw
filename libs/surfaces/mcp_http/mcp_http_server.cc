@@ -3556,6 +3556,242 @@ hx_session_import_audio (ARDOUR::Session& session, PBD::EventLoop* loop, const p
 	});
 }
 
+/* ---- import_midi ------------------------------------------------------ */
+
+static std::string
+hx_import_midi (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string path = hx_arg_string (root, { "path" }).value_or ("");
+	if (path.empty () || !Glib::path_is_absolute (path)) {
+		return jsonrpc_error (id, -32602, "MIDI file path must be an absolute path.");
+	}
+	if (!Glib::file_test (path, Glib::FILE_TEST_IS_REGULAR)) {
+		return jsonrpc_error (id, -32602, "MIDI file not found.");
+	}
+
+	static constexpr std::streamoff kMaxMidiBytes = 16 * 1024 * 1024;
+	{
+		std::ifstream f (path.c_str (), std::ios::binary | std::ios::ate);
+		if (!f) {
+			return jsonrpc_error (id, -32602, "MIDI file could not be opened.");
+		}
+		const std::streamoff sz = f.tellg ();
+		if (sz < 0) {
+			return jsonrpc_error (id, -32602, "MIDI file size could not be read.");
+		}
+		if (sz > kMaxMidiBytes) {
+			return jsonrpc_error (id, -32602, "MIDI file is too large (maximum 16 MB).");
+		}
+		if (sz < 4) {
+			return jsonrpc_error (id, -32602, "File is not a standard MIDI file (missing MThd header).");
+		}
+		f.seekg (0, std::ios::beg);
+		char hdr[4] = { 0, 0, 0, 0 };
+		f.read (hdr, 4);
+		if (!f || std::memcmp (hdr, "MThd", 4) != 0) {
+			return jsonrpc_error (id, -32602, "File is not a standard MIDI file (missing MThd header).");
+		}
+	}
+
+	const std::string track_id = hx_route_id_arg (root);
+	if (!track_id.empty ()) {
+		if (!std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route_by_mcp_id (session, track_id))) {
+			return jsonrpc_error (id, -32602, "track_id is not a MIDI track in this session.");
+		}
+	}
+
+	std::optional<double> pos_opt;
+	if (!hx_arg_number (root, { "position", "position_samples", "positionSamples" }, pos_opt) || (pos_opt && *pos_opt < 0)) {
+		return jsonrpc_error (id, -32602, "position must be a number >= 0.");
+	}
+	const samplepos_t position = pos_opt ? (samplepos_t) llround (*pos_opt) : 0;
+
+	/* 1. Import the SMF into the session's MIDI folder off the UI thread,
+	 * without splitting channels. */
+	std::vector<std::shared_ptr<ARDOUR::MidiSource>> midi_srcs;
+	{
+		ARDOUR::Session::StateProtector sp (&session);
+		ARDOUR::ImportStatus            status;
+		status.paths.push_back (path);
+		status.current                 = 1;
+		status.total                   = 1;
+		status.quality                 = ARDOUR::SrcBest;
+		status.freeze                  = false;
+		status.replace_existing_source = false;
+		status.split_midi_channels     = false;
+		status.import_markers          = false;
+		status.midi_track_name_source  = ARDOUR::SMFTrackNumber;
+		status.all_done                = false;
+		status.done                    = false;
+		status.cancel                  = false;
+
+		session.import_files (status);
+
+		if (!status.cancel) {
+			for (ARDOUR::SourceList::const_iterator s = status.sources.begin (); s != status.sources.end (); ++s) {
+				std::shared_ptr<ARDOUR::MidiSource> ms = std::dynamic_pointer_cast<ARDOUR::MidiSource> (*s);
+				if (ms && !ms->empty ()) {
+					midi_srcs.push_back (ms);
+				}
+			}
+		}
+	}
+
+	if (midi_srcs.empty ()) {
+		return jsonrpc_error (id, -32000, "MIDI file could not be imported (unreadable or empty MIDI file).");
+	}
+
+	/* 2. Prepare Discrete interpolation and create track/region on the UI thread. */
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, path, track_id, position, midi_srcs] () -> std::string {
+		ARDOUR::Session& s = *sess;
+
+		std::shared_ptr<ARDOUR::MidiTrack> target;
+		if (!track_id.empty ()) {
+			target = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route_by_mcp_id (s, track_id));
+			if (!target) {
+				return jsonrpc_error (id, -32602, "track_id is not a MIDI track in this session.");
+			}
+		}
+
+		std::ostringstream items;
+		bool               in_cmd = false;
+		int                n_ok   = 0;
+		std::string        first_track_id;
+		std::string        first_track_name;
+		std::string        first_region_id;
+		std::string        first_region_name;
+		bool               first_new_track = false;
+		samplepos_t        first_pos       = position;
+		samplecnt_t        first_len       = 0;
+
+		for (size_t i = 0; i < midi_srcs.size (); ++i) {
+			std::shared_ptr<ARDOUR::MidiSource> midi_src = midi_srcs[i];
+
+			if (!midi_src->model ()) {
+				PBD::RWLock::WriterLock lock (midi_src->mutex ());
+				midi_src->load_model (lock, true);
+			}
+			if (std::shared_ptr<ARDOUR::MidiModel> m = midi_src->model ()) {
+				for (auto const& c : m->controls ()) {
+					const uint32_t t           = c.first.type ();
+					const bool     is_mpe_ctrl = (t == ARDOUR::MidiPitchBenderAutomation) ||
+					                         (t == ARDOUR::MidiChannelPressureAutomation) ||
+					                         (t == ARDOUR::MidiNotePressureAutomation) ||
+					                         (t == ARDOUR::MidiCCAutomation && c.first.id () == 74);
+					if (is_mpe_ctrl && c.second && c.second->list () && !c.second->list ()->empty ()) {
+						midi_src->set_interpolation_of (c.first, ARDOUR::AutomationList::Discrete);
+						c.second->list ()->set_interpolation (ARDOUR::AutomationList::Discrete);
+					}
+				}
+			}
+
+			std::string region_name = ARDOUR::region_name_from_path (path, midi_srcs.size () > 1, false);
+			while (ARDOUR::RegionFactory::region_by_name (region_name)) {
+				region_name = ARDOUR::bump_name_once (region_name, '.');
+			}
+
+			ARDOUR::SourceList srcs;
+			srcs.push_back (std::dynamic_pointer_cast<ARDOUR::Source> (midi_src));
+
+			PBD::PropertyList plist;
+			plist.add (ARDOUR::Properties::start, Temporal::timepos_t (Temporal::BeatTime));
+			plist.add (ARDOUR::Properties::length, midi_src->length ());
+			plist.add (ARDOUR::Properties::name, region_name);
+			plist.add (ARDOUR::Properties::layer, 0);
+			plist.add (ARDOUR::Properties::whole_file, true);
+			plist.add (ARDOUR::Properties::external, true);
+			plist.add (ARDOUR::Properties::opaque, s.config.get_draw_opaque_midi_regions ());
+
+			std::shared_ptr<ARDOUR::Region> whole = ARDOUR::RegionFactory::create (srcs, plist);
+			if (!whole) {
+				continue;
+			}
+			std::shared_ptr<ARDOUR::Region> region (ARDOUR::RegionFactory::create (whole, whole->derive_properties ()));
+			if (!region) {
+				continue;
+			}
+
+			std::shared_ptr<ARDOUR::MidiTrack> track = target;
+			bool                               is_new_track = false;
+			if (!track) {
+				const ARDOUR::ChanCount                       midi_io (ARDOUR::DataType::MIDI, 1);
+				std::list<std::shared_ptr<ARDOUR::MidiTrack>> tracks = s.new_midi_track (
+				    midi_io,
+				    midi_io,
+				    ARDOUR::Config->get_strict_io (),
+				    std::shared_ptr<ARDOUR::PluginInfo> (),
+				    static_cast<ARDOUR::Plugin::PresetRecord*> (0),
+				    std::shared_ptr<ARDOUR::RouteGroup> (),
+				    1,
+				    PBD::basename_nosuffix (path),
+				    ARDOUR::PresentationInfo::max_order,
+				    ARDOUR::Normal,
+				    true,
+				    false);
+				if (tracks.empty () || !tracks.front ()) {
+					continue;
+				}
+				track        = tracks.front ();
+				is_new_track = true;
+			}
+
+			track->mpe_prepare_source (midi_src);
+
+			if (!in_cmd) {
+				s.begin_reversible_command (Operations::insert_file);
+				in_cmd = true;
+			}
+			std::shared_ptr<ARDOUR::Playlist> pl = track->playlist ();
+			pl->clear_changes ();
+			pl->add_region (region, Temporal::timepos_t (position));
+			s.add_command (new PBD::StatefulDiffCommand (pl));
+
+			if (n_ok == 0) {
+				first_track_id    = track->id ().to_s ();
+				first_track_name  = track->name ();
+				first_region_id   = region->id ().to_s ();
+				first_region_name = region->name ();
+				first_new_track   = is_new_track;
+				first_pos         = region->position_sample ();
+				first_len         = region->length_samples ();
+			}
+			if (n_ok++) {
+				items << ",";
+			}
+			items << "{\"trackId\":\"" << json_escape (track->id ().to_s ()) << "\""
+			      << ",\"trackName\":\"" << json_escape (track->name ()) << "\""
+			      << ",\"newTrack\":" << (is_new_track ? "true" : "false")
+			      << ",\"regionId\":\"" << json_escape (region->id ().to_s ()) << "\""
+			      << ",\"regionName\":\"" << json_escape (region->name ()) << "\""
+			      << ",\"positionSample\":" << region->position_sample ()
+			      << ",\"lengthSamples\":" << region->length_samples () << "}";
+		}
+
+		if (in_cmd) {
+			s.commit_reversible_command ();
+		}
+
+		if (n_ok == 0) {
+			return jsonrpc_error (id, -32000, "MIDI import failed: no regions could be created.");
+		}
+
+		std::ostringstream st;
+		st << "{\"path\":\"" << json_escape (path) << "\""
+		   << ",\"trackId\":\"" << json_escape (first_track_id) << "\""
+		   << ",\"track_id\":\"" << json_escape (first_track_id) << "\""
+		   << ",\"trackName\":\"" << json_escape (first_track_name) << "\""
+		   << ",\"newTrack\":" << (first_new_track ? "true" : "false")
+		   << ",\"regionId\":\"" << json_escape (first_region_id) << "\""
+		   << ",\"region_id\":\"" << json_escape (first_region_id) << "\""
+		   << ",\"regionName\":\"" << json_escape (first_region_name) << "\""
+		   << ",\"positionSample\":" << first_pos
+		   << ",\"lengthSamples\":" << first_len
+		   << ",\"imported\":[" << items.str () << "]}";
+		return hx_result (id, string_compose ("Imported MIDI file (%1 region(s))", n_ok), st.str ());
+	});
+}
+
 /* ---- region/get_peaks ------------------------------------------------- */
 
 static std::string
@@ -6165,6 +6401,8 @@ dispatch_hypnomix_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, con
 	}
 	if (tool_name == "session/import_audio") {
 		response = hx_session_import_audio (session, loop, root, id);
+	} else if (tool_name == "import_midi" || tool_name == "session/import_midi") {
+		response = hx_import_midi (session, loop, root, id);
 	} else if (tool_name == "region/get_peaks") {
 		response = hx_region_get_peaks (root, id);
 	} else if (tool_name == "meters/get") {
