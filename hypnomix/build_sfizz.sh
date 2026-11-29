@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the pinned sfizz LV2 plug-in (headless, no GUI) on macOS arm64 and copy
-# sfizz.lv2 into the HypnoMix Studio engine kit's lib/LV2 directory.
+# Build the pinned sfizz LV2 plug-in (including LV2 editor UI) on macOS arm64
+# or Windows and copy sfizz.lv2 into the HypnoMix Studio engine kit's lib/LV2 directory.
 #
 # Usage:
 #   hypnomix/build_sfizz.sh --kit <kit_or_bundle_dir> [--src third_party/sfizz-ui]
@@ -40,16 +40,20 @@ if [[ ! -f "$SRC/CMakeLists.txt" ]]; then
     exit 1
 fi
 
+CMAKE_BIN="$(command -v cmake || true)"
+if [[ -z "$CMAKE_BIN" && -x /opt/homebrew/bin/cmake ]]; then
+    CMAKE_BIN="/opt/homebrew/bin/cmake"
+fi
+if [[ -z "$CMAKE_BIN" ]]; then
+    echo "ERROR: cmake not found in PATH or /opt/homebrew/bin/cmake" >&2
+    exit 1
+fi
+
 # 1. Licence check MUST pass before any build starts.
-# Owner-approved exceptions (2026-11-28):
-#   - LGPL-2.1 (with GRAME FAUST special exception on rbj_filters.dsp)
-#   - WTFPL (hiir)
-#   - Exclude unused wavpack/xmms (GPL-2.0) and unused VST3_SDK (PLUGIN_VST3=OFF)
+# Owner-approved named exceptions (rbj_filters.dsp, hiir, wavpack/xmms) are built into
+# check_sfizz_licences.py; exclude unused VST_SDK since PLUGIN_VST3=OFF.
 echo "== Checking sfizz licences in $SRC"
 python3 "$TOP/hypnomix/check_sfizz_licences.py" "$SRC" \
-    --allow-exception LGPL-2.1 \
-    --allow-exception WTFPL \
-    --exclude-dir library/external/st_audiofile/thirdparty/wavpack/xmms \
     --exclude-dir plugins/vst/external/VST_SDK
 
 # 2. Prepare scratch build directory.
@@ -58,38 +62,59 @@ if [[ -z "$BUILD_DIR" ]]; then
 fi
 mkdir -p "$BUILD_DIR"
 
-# 3. Configure and build headless LV2 target only (macOS arm64, Release).
-PREFIX_FLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$TOP=/src -ffile-prefix-map=$BUILD_DIR=/build"
-cmake \
-    -S "$SRC" \
-    -B "$BUILD_DIR" \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 \
-    -DCMAKE_C_FLAGS="$PREFIX_FLAGS" \
-    -DCMAKE_CXX_FLAGS="$PREFIX_FLAGS" \
-    -DPLUGIN_LV2=ON \
-    -DPLUGIN_LV2_UI=OFF \
-    -DPLUGIN_VST3=OFF \
-    -DPLUGIN_VST2=OFF \
-    -DPLUGIN_AU=OFF \
-    -DPLUGIN_PUREDATA=OFF \
-    -DSFIZZ_JACK=OFF \
-    -DSFIZZ_RENDER=OFF \
-    -DSFIZZ_TESTS=OFF \
-    -DSFIZZ_BENCHMARKS=OFF \
-    -DSFIZZ_SHARED=OFF \
+# 3. Configure and build LV2 + LV2 UI targets (Release).
+UNAME_S="$(uname -s)"
+CMAKE_ARGS=(
+    -S "$SRC"
+    -B "$BUILD_DIR"
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DCMAKE_BUILD_TYPE=Release
+    -DPLUGIN_LV2=ON
+    -DPLUGIN_LV2_UI=ON
+    -DPLUGIN_VST3=OFF
+    -DPLUGIN_VST2=OFF
+    -DPLUGIN_AU=OFF
+    -DPLUGIN_PUREDATA=OFF
+    -DSFIZZ_JACK=OFF
+    -DSFIZZ_RENDER=OFF
+    -DSFIZZ_TESTS=OFF
+    -DSFIZZ_BENCHMARKS=OFF
+    -DSFIZZ_SHARED=OFF
     -DSFIZZ_USE_SNDFILE=OFF
+)
 
-cmake --build "$BUILD_DIR" --config Release --target plugins_lv2 -j "$JOBS"
+case "$UNAME_S" in
+    Darwin)
+        PREFIX_FLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$TOP=/src -ffile-prefix-map=$BUILD_DIR=/build"
+        CXX_COMPAT_FLAGS="-Wno-missing-template-arg-list-after-template-kw"
+        CMAKE_ARGS+=(
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+            -DPROJECT_SYSTEM_PROCESSOR=aarch64
+            "-DCMAKE_C_FLAGS=$PREFIX_FLAGS"
+            "-DCMAKE_CXX_FLAGS=$PREFIX_FLAGS $CXX_COMPAT_FLAGS"
+        )
+        ;;
+    MINGW*|MSYS*|CYGWIN*)
+        # Windows build path (not tested on macOS host)
+        CMAKE_ARGS+=(-A x64)
+        ;;
+    *)
+        echo "ERROR: unsupported host OS '$UNAME_S' (0.4.3 ships for macOS and Windows only)" >&2
+        exit 1
+        ;;
+esac
+
+"$CMAKE_BIN" "${CMAKE_ARGS[@]}"
+"$CMAKE_BIN" --build "$BUILD_DIR" --config Release --target plugins_lv2 plugins_lv2_ui -j "$JOBS"
 
 # 4. Locate built sfizz.lv2 bundle.
-BUNDLE="$(find "$BUILD_DIR" -maxdepth 4 -type d -name 'sfizz.lv2' | head -n 1)"
+BUNDLE="$(find "$BUILD_DIR" -maxdepth 5 -type d -name 'sfizz.lv2' | head -n 1)"
 if [[ -z "$BUNDLE" || ! -d "$BUNDLE" ]]; then
     echo "ERROR: sfizz.lv2 bundle not found under $BUILD_DIR" >&2
     exit 1
 fi
 
-# 5. Copy only sfizz.lv2 (no UI binary/bundle) into the kit's lib/LV2.
+# 5. Copy sfizz.lv2 (including LV2 UI) into the kit's lib/LV2.
 if [[ -d "$KIT/Contents/lib" ]]; then
     DEST_LV2="$KIT/Contents/lib/LV2"
 else
@@ -99,13 +124,18 @@ mkdir -p "$DEST_LV2"
 rm -rf "$DEST_LV2/sfizz.lv2"
 cp -R "$BUNDLE" "$DEST_LV2/sfizz.lv2"
 
-# Strip any accidental UI binary if CMake produced one.
-find "$DEST_LV2/sfizz.lv2" -maxdepth 3 -name '*_ui.*' -delete
-
 # 6. Report size and sha256.
-SIZE_BYTES="$(find "$DEST_LV2/sfizz.lv2" -type f -exec stat -f%z {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"
-echo "Installed: $DEST_LV2/sfizz.lv2 ($SIZE_BYTES bytes)"
-BIN="$(find "$DEST_LV2/sfizz.lv2" -type f \( -name '*.dylib' -o -name '*.so' \) | head -n 1)"
-if [[ -n "$BIN" ]]; then
-    shasum -a 256 "$BIN"
+if [[ "$UNAME_S" == "Darwin" ]]; then
+    SIZE_BYTES="$(find "$DEST_LV2/sfizz.lv2" -type f -exec stat -f%z {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+else
+    SIZE_BYTES="$(find "$DEST_LV2/sfizz.lv2" -type f -exec stat -c%s {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')"
 fi
+echo "Installed: $DEST_LV2/sfizz.lv2 ($SIZE_BYTES bytes)"
+while IFS= read -r BIN; do
+    [[ -z "$BIN" ]] && continue
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$BIN"
+    else
+        sha256sum "$BIN"
+    fi
+done < <(find "$DEST_LV2/sfizz.lv2" -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.dll' \) | sort)

@@ -29,6 +29,23 @@ PERMISSIVE_ALLOWLIST = {
     "Public-Domain",
 }
 
+# Owner-approved named exceptions (2026-11-28):
+# Maps relative path or directory prefix to (allowed_licences, reason).
+NAMED_EXCEPTIONS: dict[str, tuple[set[str], str]] = {
+    "library/src/sfizz/dsp/filters/rbj_filters.dsp": (
+        {"LGPL-2.1"},
+        "LGPL-2.1 + GRAME FAUST special exception (owner-approved 2026-11-28)",
+    ),
+    "library/src/external/hiir": (
+        {"WTFPL"},
+        "WTFPL v2 on hiir (owner-approved 2026-11-28)",
+    ),
+    "library/external/st_audiofile/thirdparty/wavpack/xmms": (
+        {"GPL-2.0", "GPL", "LGPL"},
+        "Unused wavpack xmms/ folder (owner-approved 2026-11-28)",
+    ),
+}
+
 LICENCE_FILENAMES = re.compile(
     r"^(license|licence|copying|notice|copyright)(\.[a-z0-9]+)?$",
     re.IGNORECASE,
@@ -107,6 +124,13 @@ def _is_excluded(rel: str, exclude_dirs: list[str]) -> bool:
     return False
 
 
+def _is_named_exception(rel: str, lic: str) -> bool:
+    for prefix, (lics, _reason) in NAMED_EXCEPTIONS.items():
+        if (rel == prefix or rel.startswith(prefix + "/")) and lic in lics:
+            return True
+    return False
+
+
 def _nearest_dir_licence(rel_dir: str, dir_licences: dict[str, str]) -> str:
     cur = Path(rel_dir)
     while True:
@@ -177,21 +201,21 @@ def scan_tree(
             if is_lic_file:
                 lic = detect_licence(text)
                 entry = (rel, "licence-file", lic)
-                (ok_list if lic in allowed else bad_list).append(entry)
+                (ok_list if (lic in allowed or _is_named_exception(rel, lic)) else bad_list).append(entry)
             elif is_faust:
                 lic = detect_licence(text)
                 if lic == "UNKNOWN":
                     lic = _nearest_dir_licence(rel_dir, dir_licences)
                 entry = (rel, "faust-derived", lic)
-                (ok_list if lic in allowed else bad_list).append(entry)
+                (ok_list if (lic in allowed or _is_named_exception(rel, lic)) else bad_list).append(entry)
             elif HAS_LICENCE_HINT_RE.search(text):
                 lic = detect_licence(text)
                 if lic != "UNKNOWN":
                     entry = (rel, "header", lic)
-                    (ok_list if lic in allowed else bad_list).append(entry)
+                    (ok_list if (lic in allowed or _is_named_exception(rel, lic)) else bad_list).append(entry)
                 elif re.search(r"\b(licen[cs]e|gpl|lgpl)\b", text, re.I):
                     inherited = _nearest_dir_licence(rel_dir, dir_licences)
-                    if inherited in allowed:
+                    if inherited in allowed or _is_named_exception(rel, inherited):
                         ok_list.append((rel, "header-inherited", inherited))
                     else:
                         bad_list.append((rel, "header", "UNKNOWN"))

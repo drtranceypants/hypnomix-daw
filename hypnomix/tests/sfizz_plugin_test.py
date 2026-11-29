@@ -107,7 +107,11 @@ def main() -> int:
         os.environ["LV2_PATH"] = f"{lv2_dir}:{existing_lv2}" if existing_lv2 else str(lv2_dir)
 
         session_dir = scratch / "Demo"
-        with Engine(args.engine, str(session_dir), "Demo", port=args.port, new=True) as eng:
+        home_dir = scratch / "home"
+        log_file = scratch / "engine.log"
+        eng = Engine(args.engine, args.port, str(home_dir), str(log_file))
+        try:
+            eng.start(["--new", str(session_dir), "Demo"])
             # 1. Verify sfizz is in plugin_list_available
             lst = eng.call("plugin_list_available", {"search": "sfizz"})
             items = lst.get("plugins", lst) if isinstance(lst, dict) else lst
@@ -119,8 +123,10 @@ def main() -> int:
             print(f"ok    catalog lists sfizz ({pid})")
 
             # 2. Create MIDI track and add sfizz
-            tr = eng.call("track_create", {"name": "Keys", "type": "midi"})
-            rid = tr["id"]
+            eng.call("tracks_add", {"type": "midi", "name": "Keys", "count": 1})
+            tl = eng.call("tracks_list")
+            tlist = tl.get("tracks", tl) if isinstance(tl, dict) else tl
+            rid = next(t["id"] for t in tlist if t.get("name") == "Keys")
             eng.call("plugin_add_by_plugin_id", {"id": rid, "pluginId": pid})
             desc = eng.call("plugin_get_description", {"id": rid, "pluginIndex": 0})
             params = [p for p in desc.get("parameters", []) if p.get("isInput")]
@@ -141,11 +147,18 @@ def main() -> int:
 
             # 4. Bounce without SFZ loaded -> must stay silent without error
             silent_out = scratch / "silent.wav"
-            eng.call("track_bounce", {"id": rid, "startSample": 0, "endSample": 24000, "path": str(silent_out)})
+            eng.call("track_bounce", {
+                "track_id": str(rid),
+                "start_samples": 0,
+                "end_samples": 24000,
+                "path": str(silent_out),
+            })
             print("ok    silent bounce without SFZ succeeded without error")
 
             # 5. Note on SFZ file-property tool
             print("NOTE: SFZ file path is an LV2 patch property; file-property MCP tool is a follow-up (r16-eng-instrument-track).")
+        finally:
+            eng.stop()
 
         return 0
     finally:
