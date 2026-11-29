@@ -185,7 +185,7 @@ fi
 WAF_CONFIGURE_ARGS=(
 	--keepflags
 	--dist-target=mingw
-	--no-drmingw
+	--no-dr-mingw
 	--also-include="${PREFIX}/include"
 	--prefix="${PREFIX}"
 	--libdir="${PREFIX}/lib"
