@@ -83,6 +83,20 @@ jobs:
           curl -fSL "$STACK_URL" -o /tmp/win-stack-w64.tar.xz
           tar -xf /tmp/win-stack-w64.tar.xz -C "$WIN_STACK_PREFIX" --strip-components=1
           rm -f /tmp/win-stack-w64.tar.xz
+          python3 - "$WIN_STACK_PREFIX" <<'PY'
+          import pathlib, sys
+          pfx = sys.argv[1]
+          for pc in pathlib.Path(pfx).rglob("*.pc"):
+            lines, seen_prefix = [], False
+            for line in pc.read_text(errors="replace").splitlines():
+              line = line.replace("/ucrt64", pfx)
+              if line.startswith("prefix="):
+                if seen_prefix:
+                  continue
+                seen_prefix = True
+              lines.append(line)
+            pc.write_text("\n".join(lines) + "\n")
+          PY
           test -d "$WIN_STACK_PREFIX/lib/pkgconfig"
 
       - name: Cross-build and package Windows x86-64 engine kit (ASIO-free PortAudio + Dummy)
