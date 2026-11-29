@@ -125,10 +125,6 @@ run_cmd ./waf configure \
   --dist-target=osx \
   --prefix="$PREFIX"
 
-run_cmd ./waf build -j "$JOBS" \
-  --targets=hypnomix-engine,libardour_mcp_http,libardour_websockets,libdummy_audiobackend,libcoreaudio_backend
-
-# 2. Build bundled LV2 plug-ins (ACE + hx-limiter + hx-utility)
 run_cmd ./waf build -j "$JOBS"
 
 # 3. Package Hypnomix.app and extract the self-contained HypnomixEngine kit
