@@ -118,9 +118,9 @@ jobs:
             LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0"
           cp -R /tmp/lv2-build/dragonfly-reverb/bin/*.lv2 "$EXTRA_LV2_DIR/"
 
-          # sfizz LV2 (x86_64)
-          git clone --depth 1 --recursive https://github.com/sfztools/sfizz.git /tmp/lv2-build/sfizz
-          cmake -S /tmp/lv2-build/sfizz -B /tmp/lv2-build/sfizz/build \
+          # sfizz LV2 (x86_64) — plugins live in sfztools/sfizz-ui
+          git clone --depth 1 --recursive https://github.com/sfztools/sfizz-ui.git /tmp/lv2-build/sfizz-ui
+          cmake -S /tmp/lv2-build/sfizz-ui -B /tmp/lv2-build/sfizz-ui/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
@@ -130,8 +130,8 @@ jobs:
             -DSFIZZ_JACK=OFF \
             -DSFIZZ_RENDER=OFF \
             -DSFIZZ_TESTS=OFF
-          cmake --build /tmp/lv2-build/sfizz/build -j"$(sysctl -n hw.ncpu)" --target sfizz_lv2
-          cp -R /tmp/lv2-build/sfizz/build/plugins/sfizz.lv2 "$EXTRA_LV2_DIR/"
+          cmake --build /tmp/lv2-build/sfizz-ui/build -j"$(sysctl -n hw.ncpu)" --target sfizz_lv2
+          cp -R /tmp/lv2-build/sfizz-ui/build/plugins/sfizz.lv2 "$EXTRA_LV2_DIR/"
 
           ls -la "$EXTRA_LV2_DIR"
 
