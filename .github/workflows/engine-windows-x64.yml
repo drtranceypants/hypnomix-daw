@@ -17,11 +17,6 @@ on:
       - 'tools/x-win/**'
       - '.github/workflows/engine-windows-x64.yml'
   workflow_dispatch:
-    inputs:
-      win_stack_url:
-        description: 'Optional URL to prebuilt mingw64 dependency stack tarball (win-stack-w64.tar.xz)'
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -30,14 +25,15 @@ concurrency:
   group: engine-windows-x64-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  WIN_STACK_PREFIX: /opt/win-stack-w64
-
 jobs:
-  build-windows-x64:
-    name: Cross-build Windows x86-64 Engine Kit (MinGW-w64 on Linux)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
+  build-and-test-windows-x64:
+    name: Build & Smoke-Test Windows x86-64 Engine Kit (MSYS2 UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    defaults:
+      run:
+        shell: msys2 {0}
 
     steps:
       - name: Checkout repository
@@ -45,56 +41,59 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Ensure version tag exists for waf git-describe
-        run: git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
-
-      - name: Install MinGW-w64 cross-toolchain and packaging tools
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential \
-            gcc-mingw-w64-x86-64-posix \
-            g++-mingw-w64-x86-64-posix \
-            mingw-w64-tools \
-            pkg-config \
-            python3 \
-            curl \
-            ca-certificates \
-            zip \
-            unzip \
-            xz-utils
-          # Ensure POSIX thread model is active (required for C++17 std::thread / std::mutex)
-          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
-          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
-          x86_64-w64-mingw32-g++ --version
-
-      - name: Cache mingw64 dependency stack
-        id: cache-winstack
-        uses: actions/cache@v4
+      - name: Setup MSYS2 UCRT64 toolchain and Ardour/LV2 dependencies
+        uses: msys2/setup-msys2@v2
         with:
-          path: /opt/win-stack-w64
-          key: win-stack-w64-${{ hashFiles('tools/x-win/compile.sh') }}-${{ vars.WIN_STACK_VERSION || 'v1' }}
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            zip
+            unzip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-glibmm
+            mingw-w64-ucrt-x86_64-libsigc++
+            mingw-w64-ucrt-x86_64-cairo
+            mingw-w64-ucrt-x86_64-cairomm
+            mingw-w64-ucrt-x86_64-pango
+            mingw-w64-ucrt-x86_64-pangomm
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-libarchive
+            mingw-w64-ucrt-x86_64-libsndfile
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-rubberband
+            mingw-w64-ucrt-x86_64-lilv
+            mingw-w64-ucrt-x86_64-sratom
+            mingw-w64-ucrt-x86_64-sord
+            mingw-w64-ucrt-x86_64-serd
+            mingw-w64-ucrt-x86_64-lv2
+            mingw-w64-ucrt-x86_64-aubio
+            mingw-w64-ucrt-x86_64-liblo
+            mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libwebsockets
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-flac
+            mingw-w64-ucrt-x86_64-libogg
+            mingw-w64-ucrt-x86_64-libvorbis
+            mingw-w64-ucrt-x86_64-libsamplerate
+            mingw-w64-ucrt-x86_64-cppunit
 
-      - name: Provision mingw64 dependency stack
-        if: steps.cache-winstack.outputs.cache-hit != 'true'
-        env:
-          STACK_URL: ${{ inputs.win_stack_url || vars.WIN_STACK_URL || format('https://github.com/{0}/releases/download/win-stack-w64-v1/win-stack-w64.tar.xz', github.repository) }}
+      - name: Ensure version tag 9.9 and normalize UCRT64 .pc files
         run: |
           set -euo pipefail
-          sudo mkdir -p "$WIN_STACK_PREFIX"
-          sudo chown "$(id -u):$(id -g)" "$WIN_STACK_PREFIX"
-          echo "==> Downloading mingw64 dependency stack from $STACK_URL"
-          curl -fSL "$STACK_URL" -o /tmp/win-stack-w64.tar.xz
-          tar -xf /tmp/win-stack-w64.tar.xz -C "$WIN_STACK_PREFIX" --strip-components=1
-          rm -f /tmp/win-stack-w64.tar.xz
-          python3 - "$WIN_STACK_PREFIX" <<'PY'
-          import pathlib, sys
-          pfx = sys.argv[1]
-          for pc in pathlib.Path(pfx).rglob("*.pc"):
+          git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
+          python3 - <<'PY'
+          import pathlib
+          for pc in pathlib.Path("/ucrt64/lib/pkgconfig").glob("*.pc"):
             lines, seen_prefix = [], False
             for line in pc.read_text(errors="replace").splitlines():
-              line = line.replace("/ucrt64", pfx)
               if line.startswith("prefix="):
                 if seen_prefix:
                   continue
@@ -104,70 +103,81 @@ jobs:
               lines.append(line)
             pc.write_text("\n".join(lines) + "\n")
           PY
-          test -d "$WIN_STACK_PREFIX/lib/pkgconfig"
 
-      - name: Cross-build and package Windows x86-64 engine kit (ASIO-free PortAudio + Dummy)
+      - name: Build and package Windows x86-64 engine kit (native MSYS2 UCRT64)
         run: |
           set -euo pipefail
-          chmod +x hypnomix/build_engine_windows.sh
-          if ! hypnomix/build_engine_windows.sh \
-            --prefix "$WIN_STACK_PREFIX" \
-            --output-dir "$PWD/tools/x-win/HypnomixEngine" \
-            --backends "dummy,portaudio" \
-            --jobs "$(nproc)"; then
-            echo "=== pkg-config libcurl check ==="
-            PKG_CONFIG_PATH="$WIN_STACK_PREFIX/lib/pkgconfig" pkg-config --cflags --libs libcurl 2>&1 || true
-            echo "=== build/config.log (tail) ==="
-            tail -n 40 build/config.log 2>/dev/null || true
-            exit 1
-          fi
+          export CC=gcc CXX=g++ AR=ar RANLIB=ranlib STRIP=strip WINRC=windres
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
+          export CPPFLAGS="-I/ucrt64/include"
+          export LDFLAGS="-L/ucrt64/lib"
+          python3 ./waf configure \
+            --keepflags \
+            --dist-target=mingw \
+            --no-dr-mingw \
+            --also-include=/ucrt64/include \
+            --prefix=/ucrt64 \
+            --libdir=/ucrt64/lib \
+            --configdir=/ucrt64/etc \
+            --optimize \
+            --cxx17 \
+            --no-phone-home \
+            --ptformat \
+            --with-backends=dummy,portaudio
+          python3 ./waf build -j"$(nproc)"
 
-      - name: Zip HypnomixEngine Windows x86-64 kit
-        run: |
-          set -euo pipefail
-          (cd tools/x-win && zip -qr "$GITHUB_WORKSPACE/HypnomixEngine-windows-x86_64.zip" HypnomixEngine)
+          # Stage self-contained HypnomixEngine kit
+          KIT="$PWD/tools/x-win/HypnomixEngine"
+          rm -rf "$KIT"
+          mkdir -p "$KIT/bin" "$KIT/lib/surfaces" "$KIT/lib/panners" "$KIT/lib/backends" "$KIT/lib/LV2" "$KIT/lib/vamp" "$KIT/share"
+          cp -p build/hypnomix/engine/hypnomix-engine.exe "$KIT/bin/"
+          find build/libs -maxdepth 4 -name '*.dll' -exec cp -p {} "$KIT/bin/" \;
+          find build/libs/surfaces -maxdepth 2 -name '*.dll' -exec cp -p {} "$KIT/lib/surfaces/" \;
+          find build/libs/panners -maxdepth 2 -name '*.dll' -exec cp -p {} "$KIT/lib/panners/" \;
+          for b in dummy portaudio; do
+            [ -d "build/libs/backends/$b" ] && find "build/libs/backends/$b" -maxdepth 2 -name '*.dll' -exec cp -p {} "$KIT/lib/backends/" \;
+          done
+          [ -d build/libs/LV2 ] && cp -a build/libs/LV2/. "$KIT/lib/LV2/"
+          for b in build/libs/plugins/*.lv2; do [ -d "$b" ] && cp -a "$b" "$KIT/lib/LV2/"; done
+          for sub in export mcp midi_maps osc patchfiles rdf scripts templates web_surfaces; do
+            [ -d "share/$sub" ] && cp -a "share/$sub" "$KIT/share/"
+          done
+          # Copy all transitive UCRT64 DLLs via ldd
+          for pe in "$KIT/bin/hypnomix-engine.exe" "$KIT"/bin/*.dll "$KIT"/lib/*/*.dll; do
+            [ -f "$pe" ] || continue
+            ldd "$pe" 2>/dev/null | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
+              [ -f "$dll" ] && cp -n "$dll" "$KIT/bin/" || true
+            done
+          done
+          cat > "$KIT/bin/hypnomix-engine.cmd" <<'CMD'
+          @echo off
+          setlocal
+          set "KIT=%~dp0.."
+          set "PATH=%KIT%\bin;%PATH%"
+          set "ARDOUR_DATA_PATH=%KIT%\share"
+          set "ARDOUR_CONFIG_PATH=%KIT%\share"
+          set "ARDOUR_INSTANT_XML_PATH=%KIT%\share"
+          set "ARDOUR_DLL_PATH=%KIT%\lib;%KIT%\bin"
+          set "VAMP_PATH=%KIT%\lib\vamp"
+          set "LV2_PATH=%KIT%\lib\LV2"
+          "%KIT%\bin\hypnomix-engine.exe" %*
+          CMD
+          (cd tools/x-win && zip -qr "$PWD/../../HypnomixEngine-windows-x86_64.zip" HypnomixEngine)
+          sha256sum HypnomixEngine-windows-x86_64.zip | tee HypnomixEngine-windows-x86_64.zip.sha256
           ls -lh HypnomixEngine-windows-x86_64.zip
 
+      - name: Run engine_smoke.py against the Windows x86-64 kit (Dummy backend)
+        shell: pwsh
+        run: |
+          $engineCmd = Join-Path $PWD "tools\x-win\HypnomixEngine\bin\hypnomix-engine.cmd"
+          python hypnomix/tests/engine_smoke.py --engine $engineCmd --backend "None (Dummy)" --port 4921
+
       - name: Upload Windows engine kit artifact
+        if: always()
         uses: actions/upload-artifact@v4.6.0
         with:
           name: HypnomixEngine-windows-x86_64
-          path: HypnomixEngine-windows-x86_64.zip
+          path: |
+            HypnomixEngine-windows-x86_64.zip
+            HypnomixEngine-windows-x86_64.zip.sha256
           retention-days: 14
-
-  smoke-test-windows-x64:
-    name: Smoke-test Windows x86-64 Engine Kit (Dummy backend)
-    needs: build-windows-x64
-    runs-on: windows-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
-        with:
-          fetch-depth: 0
-
-      - name: Ensure version tag exists for waf git-describe
-        run: git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
-
-      - name: Download Windows engine kit artifact
-        uses: actions/download-artifact@v4.1.8
-        with:
-          name: HypnomixEngine-windows-x86_64
-          path: ${{ runner.temp }}\artifact
-
-      - name: Unzip Windows engine kit
-        shell: pwsh
-        run: |
-          $kitRoot = Join-Path $env:RUNNER_TEMP "kit"
-          Expand-Archive -Path (Join-Path $env:RUNNER_TEMP "artifact\HypnomixEngine-windows-x86_64.zip") -DestinationPath $kitRoot -Force
-          Get-ChildItem -Path (Join-Path $kitRoot "HypnomixEngine\bin") | Select-Object Name, Length | Format-Table -AutoSize
-
-      - name: Run engine_smoke.py against the unzipped kit (Dummy backend)
-        shell: pwsh
-        run: |
-          $engineCmd = Join-Path $env:RUNNER_TEMP "kit\HypnomixEngine\bin\hypnomix-engine.cmd"
-          Write-Host "==> Quick --help probe:"
-          & $engineCmd --help 2>&1 | Select-Object -First 20
-          Write-Host "==> Probe exit code: $LASTEXITCODE"
-          python hypnomix/tests/engine_smoke.py --engine $engineCmd --backend "None (Dummy)" --port 4921
