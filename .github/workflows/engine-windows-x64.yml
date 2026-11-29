@@ -99,6 +99,8 @@ jobs:
                 if seen_prefix:
                   continue
                 seen_prefix = True
+              if pc.name == "fftw3f.pc" and line.startswith("Libs:") and "-lfftw3f_threads" not in line:
+                line = line + " -lfftw3f_threads"
               lines.append(line)
             pc.write_text("\n".join(lines) + "\n")
           PY
