@@ -142,7 +142,9 @@ def fix_app(app, check):
                     run("install_name_tool", "-id", f"@executable_path/../lib/{name}", str(dst))
                     copied += 1
                     new += 1
-                run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                r = run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                if r.returncode != 0:
+                    run("install_name_tool", "-change", d, f"@rpath/{name}", str(f))
                 changed += 1
         if not new:
             break

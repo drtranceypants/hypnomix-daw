@@ -121,10 +121,12 @@ jobs:
             (cd /tmp/lv2-build/vamp-plugin-sdk && \
               CFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
               CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
-              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
               ./configure --prefix=/opt/local && \
               make -j"$(sysctl -n hw.ncpu)" sdk && \
               (sudo make -k install || true) && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-sdk.so /opt/local/lib/libvamp-sdk.so && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-hostsdk.so /opt/local/lib/libvamp-hostsdk.so && \
               test -f /opt/local/lib/pkgconfig/vamp-sdk.pc)
           fi
 
