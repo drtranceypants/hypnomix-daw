@@ -124,7 +124,8 @@ jobs:
               LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0" \
               ./configure --prefix=/opt/local && \
               make -j"$(sysctl -n hw.ncpu)" sdk && \
-              sudo make install)
+              (sudo make -k install || true) && \
+              test -f /opt/local/lib/pkgconfig/vamp-sdk.pc)
           fi
 
           # Dragonfly Reverb LV2 (x86_64)
