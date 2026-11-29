@@ -54,6 +54,10 @@ LIBARDOUR_API std::shared_ptr<Playlist> new_take (Session&, std::shared_ptr<Trac
  * take playlist (if the option is on and the active playlist is not itself a take). Returns the take or null. */
 LIBARDOUR_API std::shared_ptr<Playlist> record_take (Session&, std::shared_ptr<Track> const&, std::vector<std::shared_ptr<Region> > const& regions);
 
+/* called after a loop recording added one region per pass: creates one take playlist per pass, activates the
+ * newest take on `track`, and attaches an undo command so one undo removes all takes and restores the comp. */
+LIBARDOUR_API std::vector<std::shared_ptr<Playlist> > record_loop_takes (Session&, std::shared_ptr<Track> const&, std::vector<std::shared_ptr<Region> > const& passes);
+
 struct LIBARDOUR_API CompResult {
 	std::vector<std::shared_ptr<Region> > added;   /* regions now on the comp from the take */
 	std::vector<std::string>              removed; /* ids of comp regions removed (they were inside the range) */

@@ -502,6 +502,8 @@ transport_state_json (ARDOUR::Session& session)
 	   << ",\"speed\":" << session.transport_speed ()
 	   << ",\"sample\":" << session.transport_sample ()
 	   << ",\"recordMode\":\"" << record_mode_string (session.config.get_record_mode ()) << "\""
+	   << ",\"punchIn\":" << (session.config.get_punch_in () ? "true" : "false")
+	   << ",\"punchOut\":" << (session.config.get_punch_out () ? "true" : "false")
 	   << ",\"state\":\"" << transport_state_string (session) << "\"}";
 	return ss.str ();
 }
@@ -4857,8 +4859,8 @@ hx_takes_track (ARDOUR::Session& session, const pt::ptree& root, std::string& er
 		err = "Track not found (track_id must be a track's route id from tracks_list)";
 		return tr;
 	}
-	if (tr->data_type () != ARDOUR::DataType::AUDIO) {
-		err = "Takes and comping work on audio tracks";
+	if (tr->data_type () != ARDOUR::DataType::AUDIO && tr->data_type () != ARDOUR::DataType::MIDI) {
+		err = "Takes work on audio or MIDI tracks";
 		return std::shared_ptr<ARDOUR::Track> ();
 	}
 	return tr;
@@ -4986,7 +4988,7 @@ hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 				return jsonrpc_error (id, -32602, "A playlist with that name already exists");
 			}
 			pl = copy && tr->playlist () ? ARDOUR::PlaylistFactory::create (tr->playlist (), *name, false)
-			                             : ARDOUR::PlaylistFactory::create (ARDOUR::DataType::AUDIO, *sess, *name, false);
+			                             : ARDOUR::PlaylistFactory::create (tr->data_type (), *sess, *name, false);
 			if (pl) {
 				pl->set_orig_track_id (tr->id ());
 				tr->PlaylistAdded (); /* EMIT SIGNAL */
@@ -5006,7 +5008,7 @@ hx_playlist_new (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		if (!pl) {
 			return jsonrpc_error (id, -32000, err.empty () ? std::string ("Could not create the playlist") : err);
 		}
-		if (select && tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+		if (select && tr->use_playlist (tr->data_type (), pl) != 0) {
 			return jsonrpc_error (id, -32000, "Playlist created but could not be selected");
 		}
 		return hx_result (id, string_compose ("Playlist \"%1\" created%2", pl->name (), select ? " and selected" : ""), hx_takes_playlist_json (tr, pl, false));
@@ -5043,7 +5045,7 @@ hx_playlist_select (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 			if (sess->actively_recording ()) {
 				return jsonrpc_error (id, -32000, "Cannot switch playlists while recording");
 			}
-			if (tr->use_playlist (ARDOUR::DataType::AUDIO, pl) != 0) {
+			if (tr->use_playlist (tr->data_type (), pl) != 0) {
 				return jsonrpc_error (id, -32000, "Could not select the playlist");
 			}
 		}
@@ -11411,6 +11413,37 @@ handle_transport_set_record_mode_tool (ARDOUR::Session& session, PBD::EventLoop*
 }
 
 static std::string
+handle_transport_set_punch_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::optional<bool> pi = get_optional_std<bool> (root, "params.arguments.punchIn");
+	if (!pi) {
+		pi = get_optional_std<bool> (root, "params.arguments.punch_in");
+	}
+	std::optional<bool> po = get_optional_std<bool> (root, "params.arguments.punchOut");
+	if (!po) {
+		po = get_optional_std<bool> (root, "params.arguments.punch_out");
+	}
+	if (!pi && !po) {
+		return jsonrpc_error (id, -32602, "Pass punchIn and/or punchOut boolean.");
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, pi, po, id] () -> std::string {
+		if (pi) {
+			sess->config.set_punch_in (*pi);
+		}
+		if (po) {
+			sess->config.set_punch_out (*po);
+		}
+		sess->set_dirty ();
+		std::ostringstream st;
+		st << "{\"punchIn\":" << (sess->config.get_punch_in () ? "true" : "false")
+		   << ",\"punchOut\":" << (sess->config.get_punch_out () ? "true" : "false")
+		   << ",\"transport\":" << transport_state_json (*sess) << "}";
+		return hx_result (id, "Auto-punch state updated", st.str ());
+	});
+}
+
+static std::string
 handle_transport_set_record_enable_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
 	const bool                requested_enabled = root.get<bool> ("params.arguments.enabled");
@@ -11542,6 +11575,10 @@ dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 	}
 	if (tool_name == "transport/set_record_mode") {
 		response = handle_transport_set_record_mode_tool (session, loop, root, id);
+		return true;
+	}
+	if (tool_name == "transport/set_punch") {
+		response = handle_transport_set_punch_tool (session, loop, root, id);
 		return true;
 	}
 	if (tool_name == "transport/set_speed") {

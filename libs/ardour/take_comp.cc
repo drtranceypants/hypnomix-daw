@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "pbd/command.h"
 #include "pbd/compose.h"
 #include "pbd/memento_command.h"
+#include "pbd/xml++.h"
 
 #include "ardour/audioplaylist.h"
 #include "ardour/audioregion.h"
@@ -62,6 +64,60 @@ set_fade_undoable (Session& session, std::shared_ptr<AudioRegion> const& ar, boo
 	XMLNode&                        after = nl->get_state ();
 	session.add_command (new MementoCommand<AutomationList> (*nl.get (), &before, &after));
 }
+
+struct TakeRecordCommand : public PBD::Command {
+	Session&                                 session;
+	std::weak_ptr<Track>                     track;
+	std::vector<std::shared_ptr<Playlist> >  takes;
+	std::shared_ptr<Playlist>                prev_playlist;
+	std::shared_ptr<Playlist>                active_take;
+
+	TakeRecordCommand (Session& s, std::shared_ptr<Track> const& tr,
+	                   std::vector<std::shared_ptr<Playlist> > const& t,
+	                   std::shared_ptr<Playlist> const& prev,
+	                   std::shared_ptr<Playlist> const& active)
+		: session (s)
+		, track (tr)
+		, takes (t)
+		, prev_playlist (prev)
+		, active_take (active)
+	{
+		set_name ("record takes");
+	}
+
+	void operator() ()
+	{
+		for (auto const& pl : takes) {
+			if (pl) {
+				session.add_playlist (pl);
+			}
+		}
+		if (std::shared_ptr<Track> tr = track.lock ()) {
+			if (active_take) {
+				tr->use_playlist (tr->data_type (), active_take);
+			}
+		}
+	}
+
+	void undo ()
+	{
+		if (std::shared_ptr<Track> tr = track.lock ()) {
+			if (prev_playlist && tr->playlist () != prev_playlist) {
+				tr->use_playlist (tr->data_type (), prev_playlist);
+			}
+		}
+		for (auto const& pl : takes) {
+			if (pl) {
+				pl->drop_references ();
+			}
+		}
+	}
+
+	XMLNode& get_state () const
+	{
+		return *(new XMLNode ("TakeRecordCommand"));
+	}
+};
 
 } // namespace
 
@@ -133,8 +189,8 @@ TakeComp::takes_for_track (Session& session, std::shared_ptr<Track> const& track
 std::shared_ptr<Playlist>
 TakeComp::new_take (Session& session, std::shared_ptr<Track> const& track, std::string& err)
 {
-	if (!track || track->data_type () != DataType::AUDIO) {
-		err = "Takes need an audio track";
+	if (!track || (track->data_type () != DataType::AUDIO && track->data_type () != DataType::MIDI)) {
+		err = "Takes need an audio or MIDI track";
 		return std::shared_ptr<Playlist> ();
 	}
 	int next = 1;
@@ -150,7 +206,7 @@ TakeComp::new_take (Session& session, std::shared_ptr<Track> const& track, std::
 			break;
 		}
 	}
-	std::shared_ptr<Playlist> pl = PlaylistFactory::create (DataType::AUDIO, session, name, false);
+	std::shared_ptr<Playlist> pl = PlaylistFactory::create (track->data_type (), session, name, false);
 	if (!pl) {
 		err = "Could not create the take playlist";
 		return pl;
@@ -185,6 +241,35 @@ TakeComp::record_take (Session& session, std::shared_ptr<Track> const& track, st
 	}
 	take->thaw ();
 	return take;
+}
+
+std::vector<std::shared_ptr<Playlist> >
+TakeComp::record_loop_takes (Session& session, std::shared_ptr<Track> const& track, std::vector<std::shared_ptr<Region> > const& passes)
+{
+	std::vector<std::shared_ptr<Playlist> > created;
+	if (!track || passes.empty () || !session.config.get_hx_record_takes ()) {
+		return created;
+	}
+	std::shared_ptr<Playlist> prev = track->playlist ();
+	if (is_take (prev)) {
+		return created;
+	}
+	for (auto const& r : passes) {
+		if (!r) {
+			continue;
+		}
+		std::vector<std::shared_ptr<Region> > one { r };
+		std::shared_ptr<Playlist>             take = record_take (session, track, one);
+		if (take) {
+			created.push_back (take);
+		}
+	}
+	if (!created.empty ()) {
+		std::shared_ptr<Playlist> newest = created.back ();
+		track->use_playlist (track->data_type (), newest);
+		session.add_command (new TakeRecordCommand (session, track, created, prev, newest));
+	}
+	return created;
 }
 
 bool

@@ -3,12 +3,15 @@
 
 Checks:
 - transport_get_record_mode / transport_set_record_mode round-trip & session persistence
-- transport_get_state reports recordMode
+- transport_get_state reports recordMode, punchIn, punchOut
 - Refusal for unknown record mode
-- Loop recording over a 1.0 s (48000-sample) loop on an audio track produces
-  one take per pass (trimmed to [48000, 96000]), both when stopped via transport_stop
-  and when ended by turning loop off first (unset_play_loop path)
-- Punch in/out with loop off records a region covering the punch range [24000, 72000]
+- Loop recording over a 1.0 s (48000-sample) loop on BOTH an audio track AND a MIDI track
+  produces exact 3 takes at [48000, 96000] (partial final pass < 50% dropped), newest active
+- Single session_undo removes all take playlists and clears the comp
+- Turning loop off before stop (unset_play_loop path) after 2 wraps produces exact 2 takes
+- Non-loop multi-punch with loop range set (loop OFF) is NOT treated as loop capture
+- Real auto-punch (transport_set_punch + markers_set_auto_punch_samples) records exact [24000, 72000]
+- non_layered mode replaces underlying region instead of stacking
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 
@@ -54,8 +57,8 @@ def start_engine(exe, port, home, session_dir, session_name, is_new, log_path):
         HYPNOMIX_DISKCARE="off",
     )
     cmd = [
-        exe, "--backend", "None (Dummy)", "--port", str(port),
-        "--no-websockets", "--parent-pid", str(os.getpid()),
+        exe, "--backend", "None (Dummy)", "--midi", "8 in, 8 out, Loopback",
+        "--port", str(port), "--no-websockets", "--parent-pid", str(os.getpid()),
     ]
     if is_new:
         cmd.append("--new")
@@ -101,6 +104,14 @@ def wait_wraps(mcp, target_wraps, timeout=15.0):
     return wraps
 
 
+def reg_pos(r):
+    return r.get("positionSamples", r.get("startSample", r.get("startSamples", r.get("position", r.get("start", -1)))))
+
+
+def reg_len(r):
+    return r.get("lengthSamples", r.get("lengthSample", r.get("length", -1)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default="hypnomix/engine/engine-dev")
@@ -134,17 +145,41 @@ def main():
         check("default_record_mode_layered", gm.get("recordMode") == "layered", str(gm))
         ts = mcp.call("transport_get_state")
         check("transport_state_has_record_mode", ts.get("recordMode") == "layered", str(ts))
+        check("transport_state_has_punch_flags", ts.get("punchIn") is False and ts.get("punchOut") is False, str(ts))
 
         # 2. Refusal for unknown mode
         bad = mcp.call_raw("transport_set_record_mode", {"mode": "overwrite_all"})
         check("refuse_unknown_record_mode", "error" in bad)
 
-        # 3. Switch mode, save, reopen, verify persistence
+        # 3. Switch mode, create MidiSrc for MIDI loopback test, save, wire MidiSrc->loopback, reopen, verify persistence
         mcp.call("transport_set_record_mode", {"mode": "sound_on_sound"})
         check("set_sound_on_sound", mcp.call("transport_get_record_mode").get("recordMode") == "sound_on_sound")
+        mcp.call("tracks_add", {"type": "midi", "name": "MidiSrc", "count": 1})
+        mcp.call("tracks_add", {"type": "midi", "name": "LoopMidi", "count": 1})
+        tl_m = mcp.call("tracks_list", {"includeHidden": True})
+        msrc_id = next((str(t["id"]) for t in tl_m.get("tracks", []) if t.get("name") == "MidiSrc"), "")
+        mid = next((str(t["id"]) for t in tl_m.get("tracks", []) if t.get("name") == "LoopMidi"), "")
+        check("create_midi_track", bool(mid) and bool(msrc_id), f"src={msrc_id} dst={mid}")
+        if msrc_id:
+            mcp.call("midi_note_import_json_to_new_region_samples", {
+                "trackId": msrc_id,
+                "startSample": 48000,
+                "endSample": 96000,
+                "name": "SrcNotes",
+                "midi": {"midi_events": [{"bar": 1, "b": 1, "n": 60, "v": 100, "l": 0.5}]},
+            })
         mcp.call("session_save")
         stop_engine(proc)
         proc = None
+
+        # Wire MidiSrc/midi_out 1 -> system:midi_playback_dummy_1 in the saved session XML
+        ardour_file = os.path.join(sess_dir, "Demo.ardour")
+        xml = open(ardour_file).read()
+        xml = xml.replace(
+            '<Port name="MidiSrc/midi_out 1" type="midi" direction="Output"/>',
+            '<Port name="MidiSrc/midi_out 1" type="midi" direction="Output"><Connection other="system:midi_playback_dummy_1"/></Port>',
+        )
+        open(ardour_file, "w").write(xml)
 
         proc = start_engine(exe, args.port, home, sess_dir, "Demo", False, log_path)
         mcp = McpClient(args.port)
@@ -154,59 +189,90 @@ def main():
         mcp.call("transport_set_record_mode", {"mode": "layered"})
         check("set_layered_back", mcp.call("transport_get_record_mode").get("recordMode") == "layered")
 
-        # 5. Record 3 full passes over [48000, 96000] (locate first, then loop toggle; count wraps)
+        loop_start = 48000
+        loop_end = 96000
+        loop_len = loop_end - loop_start
+
+        # 5a. Audio track: 3 full passes over [48000, 96000] + single undo
         mcp.call("tracks_add", {"type": "audio", "name": "LoopAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
         tl = mcp.call("tracks_list", {"includeHidden": True})
         tid = next((str(t["id"]) for t in tl.get("tracks", []) if t.get("name") == "LoopAudio"), "")
         check("create_audio_track", bool(tid), tid)
         if tid:
-            loop_start = 48000
-            loop_end = 96000
             mcp.call("transport_loop_location_samples", {"startSample": loop_start, "endSample": loop_end})
             mcp.call("transport_locate_sample", {"sample": loop_start})
             mcp.call("track_set_rec_enable", {"id": tid, "value": True})
             mcp.call("transport_set_record_enable", {"enabled": True})
             mcp.call("transport_loop_toggle", {"enabled": True})
             wraps = wait_wraps(mcp, 3)
+            time.sleep(0.15)
             mcp.call("transport_stop")
             mcp.call("transport_set_record_enable", {"enabled": False})
             mcp.call("track_set_rec_enable", {"id": tid, "value": False})
             mcp.call("transport_loop_toggle", {"enabled": False})
             time.sleep(0.3)
 
-            def reg_pos(r):
-                return r.get("positionSamples", r.get("startSample", r.get("startSamples", r.get("position", r.get("start", -1)))))
-            def reg_len(r):
-                return r.get("lengthSamples", r.get("lengthSample", r.get("length", -1)))
-
             takes_res = mcp.call("take_list", {"track_id": tid, "include_regions": True})
             takes = takes_res.get("takes", [])
-            # First 3 takes are full passes (position=48000, length=48000); a 4th partial pass may occur after wrap 3
-            full_takes = [t for t in takes if t.get("regions") and
-                          abs(reg_pos(t["regions"][0]) - loop_start) <= 1024 and
-                          abs(reg_len(t["regions"][0]) - (loop_end - loop_start)) <= 1024]
-            summary = [(t.get("name", t.get("index")), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes]
-            check("loop_record_3_full_takes_trimmed_to_loop",
-                  wraps == 3 and len(takes) in (3, 4) and len(full_takes) == 3,
-                  f"wraps={wraps} takes={summary}")
+            summary = [(t.get("name"), t.get("active"), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes]
+            exact_ok = (
+                wraps == 3
+                and len(takes) == 3
+                and all(len(t.get("regions", [])) == 1 and reg_pos(t["regions"][0]) == loop_start and reg_len(t["regions"][0]) == loop_len for t in takes)
+            )
+            check("audio_loop_3_exact_takes", exact_ok, f"wraps={wraps} takes={summary}")
+            active_flags = [t.get("active") for t in takes]
+            check("audio_loop_newest_take_active", active_flags == [False, False, True], f"active={active_flags}")
 
-            comp_regs = mcp.call("track_get_regions", {"id": tid}).get("regions", [])
-            check("loop_record_comp_has_all_passes", len(comp_regs) == len(takes), f"comp_regs={len(comp_regs)} takes={len(takes)}")
+            # Single undo must remove all take playlists and clear the comp
+            mcp.call("session_undo")
+            time.sleep(0.2)
+            takes_after_undo = mcp.call("take_list", {"track_id": tid, "include_regions": True}).get("takes", [])
+            regs_after_undo = mcp.call("track_get_regions", {"id": tid}).get("regions", [])
+            check("audio_loop_single_undo_clears_takes_and_comp",
+                  len(takes_after_undo) == 0 and len(regs_after_undo) == 0,
+                  f"takes={len(takes_after_undo)} regs={len(regs_after_undo)}")
 
-        # 5b. End loop recording by turning loop OFF before transport_stop (unset_play_loop path)
+        # 5b. MIDI track: 3 full passes over [48000, 96000] (fed by MidiSrc via Dummy loopback)
+        tl_m = mcp.call("tracks_list", {"includeHidden": True})
+        mid = next((str(t["id"]) for t in tl_m.get("tracks", []) if t.get("name") == "LoopMidi"), "")
+        if mid:
+            mcp.call("midi_track_connect_input", {"track_id": mid, "port": "system:midi_capture_dummy_1", "exclusive": True})
+            mcp.call("transport_loop_location_samples", {"startSample": loop_start, "endSample": loop_end})
+            mcp.call("transport_locate_sample", {"sample": loop_start})
+            mcp.call("track_set_rec_enable", {"id": mid, "value": True})
+            mcp.call("transport_set_record_enable", {"enabled": True})
+            mcp.call("transport_loop_toggle", {"enabled": True})
+            wraps_m = wait_wraps(mcp, 3)
+            time.sleep(0.15)
+            mcp.call("transport_stop")
+            mcp.call("transport_set_record_enable", {"enabled": False})
+            mcp.call("track_set_rec_enable", {"id": mid, "value": False})
+            mcp.call("transport_loop_toggle", {"enabled": False})
+            time.sleep(0.3)
+
+            takes_m = mcp.call("take_list", {"track_id": mid, "include_regions": True}).get("takes", [])
+            summary_m = [(t.get("name"), t.get("active"), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes_m]
+            exact_m = (
+                wraps_m == 3
+                and len(takes_m) == 3
+                and all(len(t.get("regions", [])) == 1 and reg_pos(t["regions"][0]) == loop_start and reg_len(t["regions"][0]) == loop_len for t in takes_m)
+            )
+            check("midi_loop_3_exact_takes", exact_m, f"wraps={wraps_m} takes={summary_m}")
+            active_m = [t.get("active") for t in takes_m]
+            check("midi_loop_newest_take_active", active_m == [False, False, True], f"active={active_m}")
+
+        # 5c. End loop recording by turning loop OFF before transport_stop (unset_play_loop path)
         mcp.call("tracks_add", {"type": "audio", "name": "LoopOffAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
         tl_off = mcp.call("tracks_list", {"includeHidden": True})
         tid_off = next((str(t["id"]) for t in tl_off.get("tracks", []) if t.get("name") == "LoopOffAudio"), "")
         if tid_off:
-            loop_start = 48000
-            loop_end = 96000
             mcp.call("transport_loop_location_samples", {"startSample": loop_start, "endSample": loop_end})
             mcp.call("transport_locate_sample", {"sample": loop_start})
             mcp.call("track_set_rec_enable", {"id": tid_off, "value": True})
             mcp.call("transport_set_record_enable", {"enabled": True})
             mcp.call("transport_loop_toggle", {"enabled": True})
             wraps2 = wait_wraps(mcp, 2)
-            # Turn loop OFF while still recording, then stop
             mcp.call("transport_loop_toggle", {"enabled": False})
             time.sleep(0.15)
             mcp.call("transport_stop")
@@ -215,35 +281,95 @@ def main():
             time.sleep(0.3)
 
             takes_off = mcp.call("take_list", {"track_id": tid_off, "include_regions": True}).get("takes", [])
-            summary_off = [(t.get("name", t.get("index")), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes_off]
-            check("loop_off_before_stop_still_splits_takes",
-                  wraps2 == 2 and len(takes_off) >= 2,
-                  f"wraps={wraps2} takes={summary_off}")
+            summary_off = [(t.get("name"), t.get("active"), [(reg_pos(r), reg_len(r)) for r in t.get("regions", [])]) for t in takes_off]
+            exact_off = (
+                wraps2 == 2
+                and len(takes_off) == 2
+                and all(len(t.get("regions", [])) == 1 and reg_pos(t["regions"][0]) == loop_start and reg_len(t["regions"][0]) == loop_len for t in takes_off)
+            )
+            check("loop_off_before_stop_2_exact_takes", exact_off, f"wraps={wraps2} takes={summary_off}")
 
-        # 6. Punch in/out with loop recording off: verify region covers [24000, 72000]
+        # 5d. Regression: non-loop multi-punch with loop range set (loop OFF) must NOT split into loop takes or trim
+        mcp.call("tracks_add", {"type": "audio", "name": "MultiPunchAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
+        tl_mp = mcp.call("tracks_list", {"includeHidden": True})
+        mpid = next((str(t["id"]) for t in tl_mp.get("tracks", []) if t.get("name") == "MultiPunchAudio"), "")
+        if mpid:
+            mcp.call("transport_loop_location_samples", {"startSample": 24000, "endSample": 120000})
+            mcp.call("transport_loop_toggle", {"enabled": False})
+            mcp.call("transport_locate_sample", {"sample": 0})
+            mcp.call("track_set_rec_enable", {"id": mpid, "value": True})
+            mcp.call("transport_play")
+            time.sleep(0.2)
+            mcp.call("transport_set_record_enable", {"enabled": True})
+            time.sleep(0.6)
+            mcp.call("transport_set_record_enable", {"enabled": False})
+            time.sleep(0.2)
+            mcp.call("transport_set_record_enable", {"enabled": True})
+            time.sleep(0.5)
+            mcp.call("transport_set_record_enable", {"enabled": False})
+            mcp.call("transport_stop")
+            mcp.call("track_set_rec_enable", {"id": mpid, "value": False})
+            time.sleep(0.3)
+
+            mp_takes = mcp.call("take_list", {"track_id": mpid, "include_regions": True}).get("takes", [])
+            mp_regs = sorted(mcp.call("track_get_regions", {"id": mpid}).get("regions", []), key=reg_pos)
+            mp_ok = (len(mp_takes) == 1 and len(mp_regs) == 2 and reg_pos(mp_regs[0]) < 24000)
+            check("non_loop_multi_punch_untouched", mp_ok,
+                  f"takes={len(mp_takes)} regs={[(reg_pos(r), reg_len(r)) for r in mp_regs]}")
+
+        # 6. Real auto-punch with loop off: exact [24000, 72000]
         mcp.call("tracks_add", {"type": "audio", "name": "PunchAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
         tl2 = mcp.call("tracks_list", {"includeHidden": True})
         ptid = next((str(t["id"]) for t in tl2.get("tracks", []) if t.get("name") == "PunchAudio"), "")
         if ptid:
             mcp.call("markers_set_auto_punch_samples", {"startSample": 24000, "endSample": 72000})
+            mcp.call("transport_set_punch", {"punchIn": True, "punchOut": True})
             mcp.call("transport_locate_sample", {"sample": 0})
             mcp.call("track_set_rec_enable", {"id": ptid, "value": True})
             mcp.call("transport_set_record_enable", {"enabled": True})
             mcp.call("transport_play")
-            time.sleep(2.0)
+            # Wait until transport passes 84000 (past punch-out at 72000)
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                if mcp.call("transport_get_state").get("sample", 0) >= 84000:
+                    break
+                time.sleep(0.05)
             mcp.call("transport_stop")
             mcp.call("transport_set_record_enable", {"enabled": False})
             mcp.call("track_set_rec_enable", {"id": ptid, "value": False})
+            mcp.call("transport_set_punch", {"punchIn": False, "punchOut": False})
             time.sleep(0.3)
             pregs = mcp.call("track_get_regions", {"id": ptid}).get("regions", [])
-            p_ok = False
-            if len(pregs) == 1:
-                ps = reg_pos(pregs[0])
-                pl = reg_len(pregs[0])
-                # Region must cover the punch range [24000, 72000]
-                p_ok = (ps >= 0 and ps <= 24000 + 2048 and (ps + pl) >= 72000 - 2048)
-            check("punch_record_covers_punch_range", p_ok,
+            p_ok = (len(pregs) == 1 and reg_pos(pregs[0]) == 24000 and reg_len(pregs[0]) == 48000)
+            check("punch_record_exact_range", p_ok,
                   f"pregs={[(reg_pos(r), reg_len(r)) for r in pregs]}")
+
+        # 7. non_layered mode replaces underlying region instead of stacking
+        mcp.call("tracks_add", {"type": "audio", "name": "NonLayeredAudio", "count": 1, "inputChannels": 2, "outputChannels": 2})
+        tl3 = mcp.call("tracks_list", {"includeHidden": True})
+        nlid = next((str(t["id"]) for t in tl3.get("tracks", []) if t.get("name") == "NonLayeredAudio"), "")
+        if nlid:
+            mcp.call("transport_set_record_mode", {"mode": "non_layered"})
+            mcp.call("markers_set_auto_punch_samples", {"startSample": 0, "endSample": 48000})
+            mcp.call("transport_set_punch", {"punchIn": True, "punchOut": True})
+            for _ in range(2):
+                mcp.call("transport_locate_sample", {"sample": 0})
+                mcp.call("track_set_rec_enable", {"id": nlid, "value": True})
+                mcp.call("transport_set_record_enable", {"enabled": True})
+                mcp.call("transport_play")
+                deadline = time.time() + 10.0
+                while time.time() < deadline:
+                    if mcp.call("transport_get_state").get("sample", 0) >= 56000:
+                        break
+                    time.sleep(0.05)
+                mcp.call("transport_stop")
+                mcp.call("transport_set_record_enable", {"enabled": False})
+                mcp.call("track_set_rec_enable", {"id": nlid, "value": False})
+                time.sleep(0.2)
+            mcp.call("transport_set_punch", {"punchIn": False, "punchOut": False})
+            nl_regs = mcp.call("track_get_regions", {"id": nlid}).get("regions", [])
+            check("non_layered_replaces_not_stacks", len(nl_regs) == 1,
+                  f"nl_regs={[(reg_pos(r), reg_len(r)) for r in nl_regs]}")
 
     finally:
         stop_engine(proc)

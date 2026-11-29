@@ -894,6 +894,7 @@ struct CaptureInfo {
 	samplepos_t   start;
 	samplecnt_t   samples;
 	samplecnt_t   loop_offset;
+	bool          looped = false;
 	XrunPositions xruns;
 };
 

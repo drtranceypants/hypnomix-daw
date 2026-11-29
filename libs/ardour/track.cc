@@ -1143,6 +1143,7 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 
 	const samplepos_t preroll_off = _session.preroll_record_trim_len ();
 	const timepos_t cstart (timepos_t (capture_info.front()->start).beats());
+	std::vector<std::shared_ptr<Region> > captured;
 
 	int cnt = 0;
 	for (ci = capture_info.begin(); ci != capture_info.end(); ++ci, ++cnt) {
@@ -1222,10 +1223,50 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 			midi_region->set_meter (Temporal::TempoMap::use()->meter_at (p));
 			pl->add_region (midi_region, p, 1, rmode == RecNonLayered);
 		}
+		captured.push_back (midi_region);
+	}
+
+	Location* loop_loc = _session.locations ()->auto_loop_location ();
+	bool is_loop_capture = false;
+	if (loop_loc && captured.size () > 1) {
+		for (auto const* cinfo : capture_info) {
+			if (cinfo && (cinfo->looped || cinfo->loop_offset > 0)) {
+				is_loop_capture = true;
+				break;
+			}
+		}
+	}
+	if (is_loop_capture) {
+		const timepos_t   ls       = loop_loc->start ();
+		const timepos_t   le       = loop_loc->end ();
+		const samplecnt_t loop_len = loop_loc->length_samples ();
+		for (auto const& r : captured) {
+			if (!r) {
+				continue;
+			}
+			if (r->position () < ls && r->nt_last () > ls) {
+				r->trim_front (ls);
+			}
+			if (r->nt_last () > le && r->position () < le) {
+				r->trim_end (le);
+			}
+		}
+		if (captured.size () > 1 && captured.back () && captured.back ()->length_samples () < loop_len / 2) {
+			pl->remove_region (captured.back ());
+			captured.pop_back ();
+		}
 	}
 
 	pl->thaw ();
 	_session.add_command (new StatefulDiffCommand (pl));
+
+	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
+		if (is_loop_capture) {
+			TakeComp::record_loop_takes (_session, self, captured);
+		} else {
+			TakeComp::record_take (_session, self, captured);
+		}
+	}
 }
 
 void
@@ -1337,43 +1378,46 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 		buffer_position += (*ci)->samples;
 	}
 
+	Location* loop_loc = _session.locations ()->auto_loop_location ();
+	bool is_loop_capture = false;
+	if (loop_loc && captured.size () > 1) {
+		for (auto const* cinfo : capture_info) {
+			if (cinfo && (cinfo->looped || cinfo->loop_offset > 0)) {
+				is_loop_capture = true;
+				break;
+			}
+		}
+	}
+	if (is_loop_capture) {
+		const timepos_t   ls       = loop_loc->start ();
+		const timepos_t   le       = loop_loc->end ();
+		const samplecnt_t loop_len = loop_loc->length_samples ();
+		for (auto const& r : captured) {
+			if (!r) {
+				continue;
+			}
+			if (r->position () < ls && r->nt_last () > ls) {
+				r->trim_front (ls);
+			}
+			if (r->nt_last () > le && r->position () < le) {
+				r->trim_end (le);
+			}
+		}
+		if (captured.size () > 1 && captured.back () && captured.back ()->length_samples () < loop_len / 2) {
+			pl->remove_region (captured.back ());
+			captured.pop_back ();
+		}
+	}
+
 	pl->thaw ();
 	pl->set_capture_insertion_in_progress (false);
 	_session.add_command (new StatefulDiffCommand (pl));
 
-	/* Hypnomix: each loop pass becomes its own take playlist (the comp keeps the newest on top).
-	 * Decide from the captured regions vs the auto-loop range rather than _session.get_play_loop(),
-	 * because request_stop(..., clear_state=true) and turning loop off clear play_loop before
-	 * non_realtime_stop calls use_captured_sources. */
+	/* Hypnomix: each loop pass becomes its own take playlist, with the newest full pass active
+	 * and the whole recording (comp + take playlists) undoable in a single undo step. */
 	if (std::shared_ptr<Track> self = std::dynamic_pointer_cast<Track> (shared_from_this ())) {
-		Location* loop_loc = _session.locations ()->auto_loop_location ();
-		bool is_loop_capture = false;
-		if (loop_loc && captured.size () > 1) {
-			const timepos_t ls = loop_loc->start ();
-			const timepos_t le = loop_loc->end ();
-			size_t in_loop = 0;
-			for (auto const& r : captured) {
-				if (r && r->position () < le && r->nt_last () > ls) {
-					++in_loop;
-				}
-			}
-			is_loop_capture = (in_loop > 1);
-		}
 		if (is_loop_capture) {
-			const timepos_t ls = loop_loc->start ();
-			const timepos_t le = loop_loc->end ();
-			for (auto const& r : captured) {
-				if (r) {
-					if (r->position () < ls && r->nt_last () > ls) {
-						r->trim_front (ls);
-					}
-					if (r->nt_last () > le && r->position () < le) {
-						r->trim_end (le);
-					}
-				}
-				std::vector<std::shared_ptr<Region> > one { r };
-				TakeComp::record_take (_session, self, one);
-			}
+			TakeComp::record_loop_takes (_session, self, captured);
 		} else {
 			TakeComp::record_take (_session, self, captured);
 		}
