@@ -129,14 +129,16 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DSFIZZ_LV2=ON \
-            -DSFIZZ_VST=OFF \
-            -DSFIZZ_AU=OFF \
+            -DPLUGIN_LV2=ON \
+            -DPLUGIN_LV2_UI=OFF \
+            -DPLUGIN_VST3=OFF \
+            -DPLUGIN_AU=OFF \
+            -DPLUGIN_PUREDATA=OFF \
             -DSFIZZ_JACK=OFF \
             -DSFIZZ_RENDER=OFF \
             -DSFIZZ_TESTS=OFF
-          cmake --build /tmp/lv2-build/sfizz-ui/build -j"$(sysctl -n hw.ncpu)" --target sfizz_lv2
-          cp -R /tmp/lv2-build/sfizz-ui/build/plugins/sfizz.lv2 "$EXTRA_LV2_DIR/"
+          cmake --build /tmp/lv2-build/sfizz-ui/build -j"$(sysctl -n hw.ncpu)"
+          find /tmp/lv2-build/sfizz-ui/build -name 'sfizz.lv2' -type d -exec cp -R {} "$EXTRA_LV2_DIR/" \;
 
           ls -la "$EXTRA_LV2_DIR"
 
