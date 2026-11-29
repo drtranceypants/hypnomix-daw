@@ -53,7 +53,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Access Soundcard/Microphone input for recording</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Discover and sync tempo and beat phase with Ableton Link peers on the local network</string>
+	<string>Discover Ableton Link peers on the local network and follow their tempo and start/stop</string>
 	@ENV@
 </dict>
 </plist>
