@@ -146,6 +146,16 @@ def get_notes(eng, region_id):
     return r.get("notes", [])
 
 
+def wait_transport_sample(eng, target_sample, timeout=25.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        st = eng.call("transport_get_state")
+        pos = st.get("positionSamples", st.get("playheadSample", 0))
+        if pos >= target_sample:
+            return
+        time.sleep(0.1)
+
+
 def run_tests(a, scratch):
     home = os.path.join(scratch, "home")
     log = os.path.join(scratch, "engine.log")
@@ -315,7 +325,7 @@ def run_tests(a, scratch):
 
         eng.call("transport_locate_sample", {"sample": 0})
         eng.call("transport_play")
-        time.sleep(7.0)
+        wait_transport_sample(eng, 13 * 24000)  # 4 beats lead + 8 beats phrase + 1 beat margin
         eng.call("transport_stop")
         time.sleep(0.3)
 
@@ -346,7 +356,7 @@ def run_tests(a, scratch):
         eng.call("midi_capture_clear", {"track_id": rec})
         eng.call("transport_locate_sample", {"sample": 0})
         eng.call("transport_play")
-        time.sleep(6.0)
+        wait_transport_sample(eng, 11 * 24000)  # 4 beats lead + 6 beats held note + 1 beat margin
         eng.call("transport_stop")
         time.sleep(0.3)
         cap3 = eng.call("midi_capture", {"track_id": rec})

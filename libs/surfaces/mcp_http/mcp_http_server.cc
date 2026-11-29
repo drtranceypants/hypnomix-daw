@@ -5183,7 +5183,14 @@ hx_export_forget ()
 		}
 		j.second->session = 0;
 		j.second->manager.reset ();
+		for (auto& si : j.second->stems) {
+			si.route.reset ();
+		}
+		j.second->stems.clear ();
+		j.second->saved_solos.clear ();
+		j.second->saved_master_plugins.clear ();
 	}
+	hx_export_jobs.clear ();
 	hx_export_active.reset ();
 }
 
