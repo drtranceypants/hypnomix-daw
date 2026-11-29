@@ -267,6 +267,8 @@ def make_kit(app, kit):
 
     (kbin / "hypnomix-engine").write_text(LAUNCHER)
     (kbin / "hypnomix-engine").chmod(0o755)
+    if "@executable_path/../lib" not in rpaths(klib / "hypnomix-engine"):
+        run("install_name_tool", "-add_rpath", "@executable_path/../lib", str(klib / "hypnomix-engine"))
     sign_all(kit)
     problems += check_kit(kit, quiet=True)
     size = sum(p.stat().st_size for p in kit.rglob("*") if p.is_file() and not p.is_symlink())
