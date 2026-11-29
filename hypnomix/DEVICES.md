@@ -14,6 +14,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's EQ Eight low cut / high cut (12, 48 dB/oct) | ReaEQ high/low pass | **ACE EQ** (`libs/plugins/a-eq.lv2`): High Pass and Low Pass bands, 12 / 24 / 48 dB/oct, appended ports | done, tested offline and in the engine |
 | Live's Glue Compressor (Range, release Auto, Dry/Wet) | ReaComp | **ACE Compressor** (`libs/plugins/a-comp.lv2`, mono and stereo): Range, Auto Release, Mix, appended ports | done, tested offline and in the engine |
 | Live's Saturator (Soft Sine, Analog Clip, Hard Clip, Dry/Wet) | JS saturation | **Hypnomix Saturator** LV2 `urn:hypnomix:saturator` (`libs/plugins/hx-saturator.lv2`), 4x oversampled | done, tested offline and in the engine |
+| Live's Reverb | ReaVerbate / Dragonfly | **Dragonfly Reverb** LV2 (Hall, Room, Plate, Early Reflections), headless DSP-only bundle (`hypnomix/build_dragonfly.sh`) | done, tested in the engine |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -165,6 +166,16 @@ Match target (Lua action): one round per press while the loudest part plays: Mai
 master fader against Target LUFS; Drive moves by the difference (at most 6 dB), on target within 0.4 LU; it refuses
 a second press within 3 s of a change. Tested headless: -18.3 → -14.0 LUFS in one move. The MCP script does the
 REAPER-style automatic version (plays, 8 s gated per round, 4 rounds).
+
+## Dragonfly Reverb (LV2, bundled via `hypnomix/build_dragonfly.sh`)
+
+The stock ACE Reverb has only two controls (Blend, Room Size). The engine kit bundles **Dragonfly Reverb** `3.2.10`
+(GPL-3.0, built from source with DPF) as four headless macOS arm64 LV2 DSP-only bundles (no UI binary, no other
+formats): **Dragonfly Hall Reverb**, **Dragonfly Room Reverb**, **Dragonfly Plate Reverb**, and **Dragonfly Early
+Reflections**. `hypnomix/build_dragonfly.sh <kit>` builds them with `-ffile-prefix-map` and installs the `.lv2`
+bundles plus `DRAGONFLY-LICENSE.txt` into `<kit>/lib/LV2/`; `hypnomix/fix_bundle.py` packages and signs them with the
+kit's hardened runtime. See `hypnomix/THIRD_PARTY.md` for licence and source-offer details, and
+`hypnomix/tests/dragonfly_test.py` for the engine smoke test (list, load, controls, click-to-tail bounce).
 
 ## Not covered yet, and where it belongs
 

@@ -68,6 +68,12 @@ run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engin
 run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypnomix/engine/engine-dev --port 5160 --scratch "$SCR/plugin-isolation"
 # macOS kit hardened runtime + disable-library-validation entitlement (r24-eng-mac-plugin-entitlement)
 run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
+# Bundled Dragonfly Reverb LV2 plug-ins (r26-eng-dragonfly-bundle): skipped when bundles aren't built
+if test -d build/libs/LV2/DragonflyHallReverb.lv2; then
+	run dragonfly "$PY" hypnomix/tests/dragonfly_test.py --engine hypnomix/engine/engine-dev --port 5162 --scratch "$SCR/dragonfly"
+else
+	summary+=("SKIP dragonfly (no build/libs/LV2/DragonflyHallReverb.lv2: run hypnomix/build_dragonfly.sh)")
+fi
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

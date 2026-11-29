@@ -87,7 +87,16 @@ def machos(root):
 
 
 KIT_ENTITLEMENTS = Path(__file__).resolve().parent / "engine" / "kit.entitlements"
-KIT_ENTITLED_BINARIES = {"hypnomix-engine", "ardour-vst-scanner", "ardour-vst3-scanner", "ardour-au-scanner"}
+KIT_ENTITLED_BINARIES = {
+    "hypnomix-engine",
+    "ardour-vst-scanner",
+    "ardour-vst3-scanner",
+    "ardour-au-scanner",
+    "DragonflyHallReverb_dsp.dylib",
+    "DragonflyRoomReverb_dsp.dylib",
+    "DragonflyPlateReverb_dsp.dylib",
+    "DragonflyEarlyReflections_dsp.dylib",
+}
 
 
 def sign_all(root, identity="-", use_kit_entitlements=False):
@@ -236,6 +245,17 @@ def make_kit(app, kit):
     for d in KIT_MODULE_DIRS:
         if (lib / d).is_dir():
             shutil.copytree(lib / d, klib / d, symlinks=True)
+    # Include Dragonfly Reverb LV2 bundles + licence from build/libs/LV2 if not already in the app bundle
+    build_lv2 = Path(__file__).resolve().parent.parent / "build" / "libs" / "LV2"
+    if build_lv2.is_dir():
+        (klib / "LV2").mkdir(parents=True, exist_ok=True)
+        for p in sorted(build_lv2.glob("Dragonfly*.lv2")):
+            dst = klib / "LV2" / p.name
+            if not dst.exists():
+                shutil.copytree(p, dst, symlinks=True)
+        lic = build_lv2 / "DRAGONFLY-LICENSE.txt"
+        if lic.is_file() and not (klib / "LV2" / lic.name).exists():
+            shutil.copy2(lic, klib / "LV2" / lic.name)
     for n in KIT_EXTRA_LIBS:
         if (lib / n).exists():
             shutil.copy2(lib / n, klib / n)
