@@ -3124,7 +3124,7 @@ R"mcp({
     {
       "name": "midi_note_edit",
       "title": "Edit MIDI Notes",
-      "description": "Edit or delete MIDI notes by noteId in a MIDI region.",
+      "description": "Add, edit, or delete MIDI notes in a MIDI region in a single undo step. Existing notes are targeted by noteId; set add: true with note, start (or startBeats), length (or lengthBeats), and optional velocity/channel to insert new notes atomically alongside edits or deletes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3139,6 +3139,9 @@ R"mcp({
               "properties": {
                 "noteId": {
                   "type": "integer"
+                },
+                "add": {
+                  "type": "boolean"
                 },
                 "delete": {
                   "type": "boolean"
@@ -3164,6 +3167,10 @@ R"mcp({
                   "minimum": 1,
                   "maximum": 16
                 },
+                "start": {
+                  "type": "number",
+                  "minimum": 0
+                },
                 "startBeats": {
                   "type": "number",
                   "minimum": 0
@@ -3171,14 +3178,15 @@ R"mcp({
                 "deltaBeats": {
                   "type": "number"
                 },
+                "length": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
                 "lengthBeats": {
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
               },
-              "required": [
-                "noteId"
-              ],
               "additionalProperties": false
             }
           }

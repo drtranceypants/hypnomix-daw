@@ -165,7 +165,7 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `midi_region/add`
 - `midi_note/add`
 - `midi_note/list`
-- `midi_note/edit`
+- `midi_note/edit` (supports `add: true` entries with `note`, `start`/`startBeats`, `length`/`lengthBeats`, optional `velocity`/`channel` alongside edit/delete entries in one atomic `NoteDiffCommand` undo step)
 - `midi_note/get_json`
 - `midi_note/import_json`
 
