@@ -26,6 +26,7 @@ hypnomix's Max for Live devices (and their REAPER ports) and what replaces each 
 | Live's Chord, Scale, Arpeggiator | MIDI JSFX | **HypnoMix Chord** (`share/scripts/hx_chord.lua`), **HypnoMix Scale** (`share/scripts/hx_scale.lua`), and shipped Lua arpeggiators (`simple_arp.lua`, `barlow_arp.lua`, `raptor_arp.lua`) | done, tested |
 | De-essing (split-band sibilance control) | JS de-esser | **HypnoMix De-esser** LV2 `urn:hypnomix:deess` (`libs/plugins/hx-deess.lv2`), zero-latency split-band | done, tested offline and in the engine |
 | Live's Simpler (one-shot / classic) | ReaSamplOmatic5000 | **HypnoMix Sampler** LV2 `urn:hypnomix:sampler` (`libs/plugins/hx-sampler.lv2`), 8 fixed voices, worker-decoded `atom:Path` | done, tested offline and in the engine |
+| Live's Simpler / Sampler (SFZ sample playback) | (none) | **HypnoMix Studio: sfizz** LV2 (`http://sfztools.github.io/sfizz`, pinned submodule `third_party/sfizz-ui` `1.2.3`, with LV2 editor UI) | built & tested on macOS arm64 |
 | HypnomixMain: Save chain | FXChains/hypnomix | (not yet) | see below |
 | HypnomixMain: Record and review before export | bridge records + renders | (not yet) | see below |
 | Hypnomix (Review device, `app/device.py`) | `review.py` + A/B panel | the Hypnomix panel (`gtk2_ardour/hypnomix_panel.cc`) and the stage-2 web UI's Review view | partly: see below |
@@ -374,6 +375,14 @@ Align (runs `hypnomix alignset` through the app), Write set (timing as region ed
 Ardour writer for alignset's result in the toolkit, where Live gets warp markers), Open set, and Place (rendered
 pitch/formant files on new tracks under the originals, originals muted: MCP has the region and track tools but
 no import tool on this branch). Belongs in the web UI's Align view, with the panel as the in-Ardour surface.
+
+## sfizz (SFZ sample player)
+
+HypnoMix Studio bundles **sfizz** as an LV2 plug-in with its LV2 editor window (`sfizz.lv2`, `PLUGIN_LV2=ON`, `PLUGIN_LV2_UI=ON`) built from the pinned upstream git submodule (`third_party/sfizz-ui` at tag `1.2.3`, wrapping `library/` at `sfztools/sfizz` `1.2.3`) via `hypnomix/build_sfizz.sh` and installed into the engine kit's `lib/LV2/`. No sample libraries or SFZ files are bundled; users point it at their own SFZ folders.
+
+- **Licence check:** `hypnomix/build_sfizz.sh` runs `hypnomix/check_sfizz_licences.py` before building, checking all licence files, licence headers, and Faust-derived code against the permissive allow-list and stopping the build if any non-permissive or unreadable licence is found. Third-party notices live in `hypnomix/THIRD_PARTY.md`.
+- **Controls & SFZ file chooser:** Controls are exposed as LV2 control ports via HypnoMix Studio's generic parameter panel (`plugin_get_description`, `plugin_set_parameter_by_index_value`). Setting the SFZ file path (an LV2 patch property) and the in-app SFZ file chooser are follow-ups (the file-property MCP tool is owned by `r16-eng-instrument-track`).
+- **Test:** `hypnomix/tests/sfizz_plugin_test.py` (wired into `hypnomix/tests/run_all.sh`, skipped when `sfizz.lv2` is not built) generates a tiny sine WAV + SFZ in a scratch folder, loads `sfizz.lv2` on a MIDI track in session `Demo`, checks its control ports, and verifies silent bounce without an SFZ.
 
 ## Tests
 
