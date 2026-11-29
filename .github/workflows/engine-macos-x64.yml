@@ -189,7 +189,17 @@ jobs:
           set -euo pipefail
           KIT="$PWD/tools/osx_packaging/HypnomixEngine-x86_64"
           ENGINE="$KIT/bin/hypnomix-engine" hypnomix/tests/engine_smoke.sh
-          ENGINE="$KIT/bin/hypnomix-engine" hypnomix/tests/mcp_tools_smoke.sh
+          # mcp_tools_smoke.sh talks to a running engine on port 4820
+          MCP_SESS="$(mktemp -d)/McpSmoke"
+          "$KIT/bin/hypnomix-engine" --backend "None (Dummy)" --port 4820 --no-websockets --new "$MCP_SESS" > /tmp/mcp-eng.out 2> /tmp/mcp-eng.err &
+          ENG_PID=$!
+          trap 'kill -TERM "$ENG_PID" 2>/dev/null || true; wait "$ENG_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            grep -q "HYPNOMIX-ENGINE READY" /tmp/mcp-eng.out && break
+            sleep 0.5
+          done
+          grep -q "HYPNOMIX-ENGINE READY" /tmp/mcp-eng.out
+          hypnomix/tests/mcp_tools_smoke.sh
 
       - name: Record kit size and SHA-256
         run: |
