@@ -56,11 +56,11 @@ else
 	summary+=("SKIP groups (no session at $GSRC: set GROUPS_SOURCE to a session with Bass and Drums tracks)")
 fi
 run meters "$PY" hypnomix/tests/meters_test.py --engine hypnomix/engine/engine-dev --port 4935 --scratch "$SCR/meters"
-run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Demo"
+run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Demo" --source "$GSRC"
 run cue_capture "$PY" hypnomix/tests/cue_capture_test.py --engine hypnomix/engine/engine-dev --port 5025 --scratch "$SCR/cue-capture"
 run scene_tools "$PY" hypnomix/tests/scene_tools_test.py --engine hypnomix/engine/engine-dev --port 5023 --scratch "$SCR/scene-tools"
 run region_source "$PY" hypnomix/tests/region_source_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/regionsource/Demo"
-run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Demo"
+run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Demo" --source "$GSRC"
 # MPE loopback: known MPE defects are expected failures; passes when every scenario matches (hypnomix/MPE.md)
 run mpe_loopback "$PY" hypnomix/tests/mpe_loopback.py --engine hypnomix/engine/engine-dev --port 4945 --scratch "$SCR/mpe"
 # MIDI input ports, flags, track connections and the per-note monitor on the Dummy MIDI loopback (the CoreMIDI
