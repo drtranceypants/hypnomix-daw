@@ -159,22 +159,21 @@ jobs:
               [ -f "$dll" ] && cp -n "$dll" "$KIT/bin/" || true
             done
           done
-          cat > "$KIT/bin/hypnomix-engine.cmd" <<'CMD'
-@echo off
-setlocal
-set "KIT=%~dp0.."
-set "PATH=%KIT%\bin;%PATH%"
-set "ARDOUR_DATA_PATH=%KIT%\share"
-set "ARDOUR_CONFIG_PATH=%KIT%\share"
-set "ARDOUR_INSTANT_XML_PATH=%KIT%\share"
-set "ARDOUR_DLL_PATH=%KIT%\lib;%KIT%\bin"
-set "ARDOUR_BACKEND_PATH=%KIT%\lib\backends"
-set "ARDOUR_SURFACES_PATH=%KIT%\lib\surfaces"
-set "ARDOUR_PANNER_PATH=%KIT%\lib\panners"
-set "VAMP_PATH=%KIT%\lib\vamp"
-set "LV2_PATH=%KIT%\lib\LV2"
-"%KIT%\bin\hypnomix-engine.exe" %*
-CMD
+          printf '%s\r\n' \
+            '@echo off' \
+            'setlocal' \
+            'set "KIT=%~dp0.."' \
+            'set "PATH=%KIT%\bin;%PATH%"' \
+            'set "ARDOUR_DATA_PATH=%KIT%\share"' \
+            'set "ARDOUR_CONFIG_PATH=%KIT%\share"' \
+            'set "ARDOUR_INSTANT_XML_PATH=%KIT%\share"' \
+            'set "ARDOUR_DLL_PATH=%KIT%\lib;%KIT%\bin"' \
+            'set "ARDOUR_BACKEND_PATH=%KIT%\lib\backends"' \
+            'set "ARDOUR_SURFACES_PATH=%KIT%\lib\surfaces"' \
+            'set "ARDOUR_PANNER_PATH=%KIT%\lib\panners"' \
+            'set "VAMP_PATH=%KIT%\lib\vamp"' \
+            'set "LV2_PATH=%KIT%\lib\LV2"' \
+            '"%KIT%\bin\hypnomix-engine.exe" %*' > "$KIT/bin/hypnomix-engine.cmd"
           (cd tools/x-win && zip -qr "$PWD/../../HypnomixEngine-windows-x86_64.zip" HypnomixEngine)
           sha256sum HypnomixEngine-windows-x86_64.zip | tee HypnomixEngine-windows-x86_64.zip.sha256
           ls -lh HypnomixEngine-windows-x86_64.zip
