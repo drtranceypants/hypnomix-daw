@@ -35,6 +35,10 @@ jobs:
       run:
         shell: msys2 {0}
 
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4.2.2
@@ -46,6 +50,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
+          cache: true
           install: >-
             git
             zip
@@ -86,6 +91,22 @@ jobs:
             mingw-w64-ucrt-x86_64-libsamplerate
             mingw-w64-ucrt-x86_64-cppunit
 
+      - name: Install ccache and compute compiler cache key
+        id: ccache-key
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-ccache || echo "::warning::ccache install failed; building without compiler cache"
+          echo "gcc=$(/ucrt64/bin/gcc -dumpfullversion)" >> "$(cygpath -u "$GITHUB_OUTPUT")"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-
+            ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-
+
       - name: Ensure version tag 9.9 and normalize UCRT64 .pc files
         run: |
           set -euo pipefail
@@ -115,6 +136,15 @@ jobs:
           export RANLIB="$(cygpath -m /ucrt64/bin/ranlib.exe)"
           export STRIP="$(cygpath -m /ucrt64/bin/strip.exe)"
           export WINRC="$(cygpath -m /ucrt64/bin/windres.exe)"
+          if [ -x /ucrt64/bin/ccache.exe ]; then
+            CCACHE_BIN="$(cygpath -u "$GITHUB_WORKSPACE")/.ccache-bin"
+            mkdir -p "$CCACHE_BIN"
+            cp -f /ucrt64/bin/ccache.exe "$CCACHE_BIN/gcc.exe"
+            cp -f /ucrt64/bin/ccache.exe "$CCACHE_BIN/g++.exe"
+            export CC="$(cygpath -m "$CCACHE_BIN/gcc.exe")"
+            export CXX="$(cygpath -m "$CCACHE_BIN/g++.exe")"
+            ccache -z || true
+          fi
           UCRT_WIN="$(cygpath -m /ucrt64)"
           export PKG_CONFIG_PATH="${UCRT_WIN}/lib/pkgconfig;${UCRT_WIN}/share/pkgconfig"
           export CPPFLAGS="-I${UCRT_WIN}/include"
@@ -177,6 +207,17 @@ jobs:
           (cd tools/x-win && zip -qr "$PWD/../../HypnomixEngine-windows-x86_64.zip" HypnomixEngine)
           sha256sum HypnomixEngine-windows-x86_64.zip | tee HypnomixEngine-windows-x86_64.zip.sha256
           ls -lh HypnomixEngine-windows-x86_64.zip
+
+      - name: Show ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache -s || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run engine_smoke.py against the Windows x86-64 kit (Dummy backend)
         shell: pwsh
