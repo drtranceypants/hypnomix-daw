@@ -9,6 +9,7 @@ exit with the code for that cause and log one line saying why and where the copy
 
   3   audio device lost / backend halted   (HYPNOMIX_ENGINE_TEST_TRIGGER "halt <reason>": the backend's halted
   4   the device's sample rate changed      callback, as CoreAudio calls it)
+  70  an uncaught exception, on the main loop ("throw") or another thread ("throw-thread")
   75  the plug-in watchdog (a plug-in hung the audio thread; HYPNOMIX_PLUGIN_WATCHDOG_TEST_* make a-delay hang)
 
 The next start of the session must load the copy; a save must remove it; SIGTERM must still exit 0 and write
@@ -193,6 +194,10 @@ try:
                    {"trigger": "halt Audio device was disconnected or shut down."})
     self_exit_case("rate-change", sess, "KeepAfterRate", 4, "sample rate changed",
                    {"trigger": "halt Sample Rate Changed."})
+    self_exit_case("exception-main-loop", sess, "KeepAfterThrow", 70, "uncaught exception on the main loop",
+                   {"trigger": "throw"})
+    self_exit_case("exception-thread", sess, "KeepAfterThreadThrow", 70, "uncaught exception on a worker thread",
+                   {"trigger": "throw-thread"})
     self_exit_case("plugin-hang", sess, "KeepAfterHang", 75, "a plug-in hung the audio thread",
                    {"plugin": "urn:ardour:a-delay",
                     "env": {"HYPNOMIX_PLUGIN_WATCHDOG_MS": "60000", "HYPNOMIX_PLUGIN_HANG_MS": "800",

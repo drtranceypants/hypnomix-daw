@@ -47,6 +47,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -153,6 +154,7 @@ enum SelfExitCode {
 	EXIT_AUDIO_HALTED = 3,  /* the audio device was lost or the backend halted */
 	EXIT_RATE_CHANGED = 4,  /* the device's sample rate changed under the running session */
 	EXIT_FATAL_LOG    = 9,  /* Ardour logged a fatal error */
+	EXIT_EXCEPTION    = 70, /* an uncaught exception, on the main loop or any other thread (EX_SOFTWARE) */
 	EXIT_PLUGIN_HANG  = 75, /* the plug-in watchdog: a plug-in hung the audio thread (libs/ardour/plugin_manager.cc) */
 };
 
@@ -383,9 +385,45 @@ on_plugin_hang (const char* plugin_id)
 	recover_and_exit (EXIT_PLUGIN_HANG, string ("a plug-in hung the audio thread (") + (plugin_id ? plugin_id : "") + ")");
 }
 
+/* exception guard: an exception nobody caught ends the engine with a recovery copy and exit 70 instead of
+ * an abort. On the main loop, glibmm hands it to on_main_loop_exception (inside its catch block); on any
+ * other thread (e.g. the MCP service thread) it reaches std::terminate. */
+static string
+current_exception_text ()
+{
+	try {
+		throw;
+	} catch (std::exception const& e) {
+		return e.what ();
+	} catch (Glib::Exception const& e) {
+		return e.what ();
+	} catch (...) {
+		return "an exception that is not a std::exception";
+	}
+}
+
+static void
+on_main_loop_exception ()
+{
+	recover_and_exit (EXIT_EXCEPTION, "uncaught exception on the main loop: " + current_exception_text ());
+}
+
+static void
+on_terminate ()
+{
+	const bool main = pthread_equal (pthread_self (), main_thread);
+	string     what = "std::terminate was called";
+	if (std::current_exception ()) {
+		what = "uncaught exception on " + string (main ? "the main thread" : "a worker thread") + ": " + current_exception_text ();
+	}
+	recover_and_exit (EXIT_EXCEPTION, what);
+	abort (); /* main () is already shutting down: fail as before */
+}
+
 /* HYPNOMIX_ENGINE_TEST_TRIGGER=<file>: tests write one line to <file> to drive a path that needs real
  * hardware or a bug ("halt <reason>": the backend stops, then halts, as CoreAudio does on a device
- * loss or a rate change). The file is removed once read. */
+ * loss or a rate change; "throw": an exception on the main loop; "throw-thread": one on another thread).
+ * The file is removed once read. */
 static void
 check_test_trigger ()
 {
@@ -412,6 +450,10 @@ check_test_trigger ()
 			}
 			AudioEngine::instance ()->halted_callback (reason.c_str ());
 		}).detach ();
+	} else if (cmd == "throw") {
+		throw std::runtime_error ("test exception on the main loop");
+	} else if (cmd == "throw-thread") {
+		std::thread ([] () { throw std::runtime_error ("test exception on a worker thread"); }).detach ();
 	}
 }
 
@@ -902,6 +944,8 @@ main (int argc, char* argv[])
 {
 	setvbuf (stdout, 0, _IOLBF, 0);
 	main_thread = pthread_self ();
+	std::set_terminate (&on_terminate);
+	Glib::add_exception_handler (sigc::ptr_fun (&on_main_loop_exception));
 
 	Options o;
 	parse_options (argc, argv, o);
@@ -1103,7 +1147,11 @@ main (int argc, char* argv[])
 		return true;
 	}, 100);
 
-	ui->run_main ();
+	try {
+		ui->run_main ();
+	} catch (...) {
+		on_main_loop_exception ();
+	}
 	main_loop_running.store (false);
 
 	/* from here main () ends the engine; a self-exit already writing its recovery copy ends it first */
