@@ -227,25 +227,9 @@ def main():
         r1_undone = next((r for r in regs_after_undo if str(r.get("regionId") or r.get("id")) == r1_id), None)
         check("region_rename_undo", r1_undone is not None and r1_undone["name"] == r1_orig_name, r1_undone)
 
-        # 2. region/consolidate: refuse empty range, bounce before, consolidate, bounce after, compare, undo
-        err_empty = mcp.error("region/consolidate", {"track_id": track_id, "start_sample": 0, "end_sample": 24000})
-        check("consolidate_refuse_empty", bool(err_empty), err_empty)
-
+        # 2. region/consolidate is covered by consolidate_test.py (the r22 tool replaced this branch's version);
+        #    only the "before" bounce is kept as the reference for the delay checks below.
         before = bounce_track(mcp, track_id, 48000, 96000, bounces_dir, "before")
-        cons = mcp.call("region/consolidate", {
-            "track_id": track_id, "start_sample": 48000, "end_sample": 96000, "name": "LeadConsolidated"
-        })
-        check("consolidate_reply", cons.get("name") == "LeadConsolidated" and cons.get("undoable") is True, cons)
-        regs_cons = mcp.call("track/get_regions", {"id": track_id}).get("regions", [])
-        check("consolidate_one_region", len(regs_cons) == 1 and regs_cons[0]["name"] == "LeadConsolidated", regs_cons)
-
-        after = bounce_track(mcp, track_id, 48000, 96000, bounces_dir, "after")
-        diff = max_abs_diff(before, after)
-        check("consolidate_matches_originals", diff <= 1e-6, f"max_abs_diff={diff}")
-
-        mcp.call("session/undo")
-        regs_undone = mcp.call("track/get_regions", {"id": track_id}).get("regions", [])
-        check("consolidate_undo_restores_two", len(regs_undone) == 2, regs_undone)
 
         # 3. track/set_delay: refusals, +10 ms (+480 samples), -10 ms (-480 samples)
         check("delay_refuse_high", bool(mcp.error("track/set_delay", {"track_id": track_id, "ms": 1001})))
