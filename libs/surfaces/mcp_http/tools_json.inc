@@ -12726,6 +12726,38 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "session_autosave",
+      "description": "Write the session's current state to its recovery (.pending) file without saving: the session stays unsaved, keeps its snapshot name and the main session file is not touched. With path, the recovery file is also copied there. Safe while playing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Optional absolute file path to copy the recovery file to (never the session's own .ardour file)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "pendingPath": { "type": "string" },
+          "snapshotName": { "type": "string" },
+          "dirty": { "type": "boolean" },
+          "wasDirty": { "type": "boolean" },
+          "bytes": { "type": "integer" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

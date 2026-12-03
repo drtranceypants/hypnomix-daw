@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <fstream>
 #include <cctype>
 #include <chrono>
 #include <climits>
@@ -26646,6 +26647,105 @@ dispatch_midi_region_tool_call (ARDOUR::Session& session, const std::string& too
 	return false;
 }
 
+/* ==== Hypnomix engine tools: session_session_autosave ==== */
+
+/* session_autosave {path?}: write the session's current state to Ardour's own recovery file (<snapshot>.pending)
+ * with a pending save. The session stays dirty, keeps its snapshot name and the main .ardour file is not touched.
+ * With `path` the recovery file is also copied there (absolute path; never the session's own .ardour file). */
+static std::string
+hx_session_autosave (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "path" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string dest;
+	hxsf_arg_str (root, "path", dest);
+	if (!dest.empty () && !Glib::path_is_absolute (dest)) {
+		return jsonrpc_error (id, -32602, "path must be an absolute file path");
+	}
+	if (dest.size () > 1024 || dest.find ('\0') != std::string::npos) {
+		return jsonrpc_error (id, -32602, "path is not a usable file path");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, id, dest] () -> std::string {
+		const std::string snap    = sess->snap_name ();
+		const std::string pending = Glib::build_filename (sess->path (), ARDOUR::legalize_for_path (snap + ARDOUR::pending_suffix));
+		const std::string main_f  = Glib::build_filename (sess->path (), ARDOUR::legalize_for_path (snap + ARDOUR::statefile_suffix));
+
+		if (!dest.empty ()) {
+			char* d = g_canonicalize_filename (dest.c_str (), NULL);
+			char* m = g_canonicalize_filename (main_f.c_str (), NULL);
+			const bool same = d && m && strcmp (d, m) == 0;
+			g_free (d);
+			g_free (m);
+			if (same) {
+				return jsonrpc_error (id, -32602, "path is the session's own file; autosave never writes it");
+			}
+		}
+
+		const bool was_dirty = sess->dirty ();
+		const int  rc        = sess->save_state ("", true);
+		if (rc != 0) {
+			return jsonrpc_error (id, -32000, rc == 1 ? "Autosave could not run now (the session is read-only or a save is already in progress); try again" : "Autosave failed");
+		}
+		if (!Glib::file_test (pending, Glib::FILE_TEST_IS_REGULAR)) {
+			return jsonrpc_error (id, -32000, "Autosave did not produce a recovery file");
+		}
+
+		std::string written = pending;
+		if (!dest.empty ()) {
+			std::string data;
+			try {
+				data = Glib::file_get_contents (pending);
+			} catch (Glib::Error const& e) {
+				return jsonrpc_error (id, -32000, std::string ("Could not read the recovery file: ") + e.what ());
+			}
+			const std::string tmp = dest + ".tmp";
+			{
+				std::ofstream out (tmp.c_str (), std::ios::binary | std::ios::trunc);
+				out.write (data.data (), (std::streamsize)data.size ());
+				out.close ();
+				if (!out) {
+					::g_remove (tmp.c_str ());
+					return jsonrpc_error (id, -32000, "Could not write " + dest);
+				}
+			}
+			if (::g_rename (tmp.c_str (), dest.c_str ()) != 0) {
+				::g_remove (tmp.c_str ());
+				return jsonrpc_error (id, -32000, "Could not write " + dest);
+			}
+			written = dest;
+		}
+
+		GStatBuf st;
+		const int64_t bytes = (g_stat (written.c_str (), &st) == 0) ? (int64_t)st.st_size : 0;
+		std::ostringstream ss;
+		ss << "{\"path\":\"" << json_escape (written) << "\""
+		   << ",\"pendingPath\":\"" << json_escape (pending) << "\""
+		   << ",\"snapshotName\":\"" << json_escape (sess->snap_name ()) << "\""
+		   << ",\"dirty\":" << (sess->dirty () ? "true" : "false")
+		   << ",\"wasDirty\":" << (was_dirty ? "true" : "false")
+		   << ",\"bytes\":" << bytes
+		   << ",\"undoable\":false}";
+		return hx_result (id, "Autosaved " + written, ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "session/autosave" || tool_name == "session_autosave") {
+		response = hx_guarded (id, [&] () { return hx_session_autosave (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix engine tools ---- */
+
 std::string
 MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 {
@@ -26934,6 +27034,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_midi_cc_tool_response; /* Hypnomix: MIDI CC, bend, pressure */
 		if (dispatch_hx_midi_cc_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_cc_tool_response)) {
 			return hx_midi_cc_tool_response;
+		}
+
+		std::string hx_engine_tool_response; /* Hypnomix: autosave */
+		if (dispatch_hx_engine_tool_call (_session, _event_loop, tool_name, root, id, hx_engine_tool_response)) {
+			return hx_engine_tool_response;
 		}
 
 		std::string midi_region_tool_response;
