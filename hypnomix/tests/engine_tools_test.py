@@ -8,6 +8,7 @@ Checks, on a new Demo session:
              touch the main .ardour file; with path it also writes a copy there; refuses the session's own file and a
              relative path; works while the transport is rolling
   gain       track_set_gain by id and by name, clamps to the fader's range, refuses a missing track and a bad number
+  health     engine_get_latency carries dsp_load (0..100) and xruns (integer, never goes down)
 Exit status: number of failed checks.
 """
 import argparse
@@ -184,6 +185,15 @@ def main():
         check("gain: unknown track refused", "not found" in m.error("track_set_gain", {"id": "99999999", "db": 0}).lower())
         check("gain: non-number refused", "number" in m.error("track_set_gain", {"id": str(tid), "db": "loud"}))
         check("gain: missing db refused", "Missing db" in m.error("track_set_gain", {"id": str(tid)}))
+
+        # ---------------------------------------------------------------- health fields
+        l1 = m.call("engine_get_latency")
+        check("health: dsp_load is a percentage", isinstance(l1.get("dsp_load"), (int, float)) and 0 <= l1["dsp_load"] <= 100, l1.get("dsp_load"))
+        check("health: xruns is an integer", isinstance(l1.get("xruns"), int) and l1["xruns"] >= 0, l1.get("xruns"))
+        check("health: existing fields kept", all(k in l1 for k in ("sample_rate", "buffer_size", "backend", "io_latency_ms")), list(l1))
+        time.sleep(0.5)
+        l2 = m.call("engine_get_latency")
+        check("health: xruns never goes down", l2.get("xruns", -1) >= l1.get("xruns", 0))
 
     finally:
         stop(eng)

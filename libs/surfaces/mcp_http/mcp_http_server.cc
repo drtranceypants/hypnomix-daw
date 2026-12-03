@@ -516,6 +516,23 @@ jsonrpc_error (const std::string& id, int code, const std::string& message)
 	return ss.str ();
 }
 
+/* Xruns since the engine started. AudioEngine::Xrun is emitted from the process thread, so the slot only does an
+ * atomic add: no lock, no allocation. */
+static std::atomic<uint64_t> hx_xrun_total (0);
+
+static void
+hx_xrun_count_start ()
+{
+	static PBD::ScopedConnection xrun_conn;
+	static bool                  connected = false;
+	ARDOUR::AudioEngine*         ae        = ARDOUR::AudioEngine::instance ();
+	if (connected || !ae) {
+		return;
+	}
+	connected = true;
+	ae->Xrun.connect_same_thread (xrun_conn, [] () { hx_xrun_total.fetch_add (1, std::memory_order_relaxed); });
+}
+
 static std::string
 transport_state_string (ARDOUR::Session& session)
 {
@@ -12725,6 +12742,8 @@ hx_lat_engine_get (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 		   << ",\"worst_route_latency_ms\":" << hx_lat_samples_to_ms ((double)worst_route, sr)
 		   << ",\"io_latency_samples\":" << io_lat
 		   << ",\"io_latency_ms\":" << hx_lat_samples_to_ms ((double)io_lat, sr)
+		   << ",\"dsp_load\":" << (ae ? ae->get_dsp_load () : 0.0f) /* percent of the cycle budget, 0..100 */
+		   << ",\"xruns\":" << hx_xrun_total.load (std::memory_order_relaxed) /* since the engine started */
 		   << "}";
 		return hx_result (id, "Engine latency and buffer info", ss.str ());
 	});
@@ -20653,6 +20672,7 @@ MCPHttpServer::MCPHttpServer (ARDOUR::Session& session, uint16_t port, int debug
 	, _running (false)
 {
 	hx_plugin_editor_set_event_loop (event_loop);
+	hx_xrun_count_start ();
 	memset (_protocols, 0, sizeof (_protocols));
 	memset (&_info, 0, sizeof (_info));
 }

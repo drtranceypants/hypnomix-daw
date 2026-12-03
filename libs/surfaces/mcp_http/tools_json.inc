@@ -8182,6 +8182,14 @@ R"mcp({
           },
           "io_latency_ms": {
             "type": "number"
+          },
+          "dsp_load": {
+            "type": "number",
+            "description": "Audio engine DSP load, percent of the cycle budget (0 to 100)."
+          },
+          "xruns": {
+            "type": "integer",
+            "description": "Xruns since the engine started."
           }
         },
         "additionalProperties": true
