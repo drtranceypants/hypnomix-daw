@@ -158,6 +158,8 @@ run region_edits "$PY" hypnomix/tests/region_edits_test.py --engine hypnomix/eng
 run ripple_time "$PY" hypnomix/tests/ripple_time_test.py --engine hypnomix/engine/engine-dev --port 5017 --scratch "$SCR/ripple-time"
 # Plug-in presets over MCP: plugin_list_presets, plugin_load_preset, plugin_save_preset, overwrite, refusals, reopen
 run plugin_presets "$PY" hypnomix/tests/plugin_presets_test.py --engine hypnomix/engine/engine-dev --port 5001 --scratch "$SCR/plugin-presets"
+# MIDI CC, pitch bend and pressure over MCP: midi_cc_list, midi_cc_write, midi_cc_clear, MPE isolation, undo, reopen
+run midi_cc "$PY" hypnomix/tests/midi_cc_test.py --engine hypnomix/engine/engine-dev --port 5013 --scratch "$SCR/midi-cc"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

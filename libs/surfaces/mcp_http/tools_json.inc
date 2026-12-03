@@ -12332,6 +12332,318 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": false
       }
+    },
+    {
+      "name": "midi_cc_list",
+      "description": "List MIDI CC, pitch bend, channel pressure, and poly pressure controller curves in a MIDI region's model. Natural units: CC/pressure/poly_pressure 0..127; pitch bend -8192..8191 (center 0).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "MIDI region ID."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "description": "Optional filter: MIDI channels 1..16."
+          },
+          "controllers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 127
+            },
+            "description": "Optional filter: CC numbers 0..127 (applies to kind cc)."
+          },
+          "include_bend": {
+            "type": "boolean",
+            "description": "Include pitch bend lists (default true)."
+          },
+          "include_pressure": {
+            "type": "boolean",
+            "description": "Include channel pressure and poly pressure lists (default true)."
+          },
+          "start_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional start of region-relative beat range."
+          },
+          "end_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional end of region-relative beat range."
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "controller": {
+                  "type": "integer"
+                },
+                "interpolation": {
+                  "type": "string"
+                },
+                "points": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "beat": {
+                        "type": "number"
+                      },
+                      "value": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_cc_write",
+      "description": "Write MIDI CC, pitch bend, channel pressure, or poly pressure points into a MIDI region as one undo step. Natural units: CC/pressure/poly_pressure 0..127; pitch bend -8192..8191 (center 0). Leaves other channels untouched.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "MIDI region ID."
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "description": "MIDI channel 1..16."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cc",
+              "bend",
+              "pressure",
+              "poly_pressure"
+            ],
+            "description": "Controller kind."
+          },
+          "controller": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "CC number 0..127 (required when kind is cc)."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "beat": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "beat",
+                "value"
+              ]
+            },
+            "description": "Region-relative {beat, value} points."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replace-range",
+              "replace-all"
+            ],
+            "description": "replace-range (default) keeps points outside start_beats..end_beats; replace-all replaces the whole list."
+          },
+          "start_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional start of replaced beat range (mode replace-range)."
+          },
+          "end_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional end of replaced beat range (mode replace-range)."
+          },
+          "discrete": {
+            "type": "boolean",
+            "description": "Optional: set list interpolation to discrete (true) or linear (false); omit to preserve existing interpolation."
+          }
+        },
+        "required": [
+          "region_id",
+          "channel",
+          "kind",
+          "points"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "controller": {
+            "type": "integer"
+          },
+          "interpolation": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pointCount": {
+            "type": "integer"
+          },
+          "written": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_cc_clear",
+      "description": "Clear MIDI CC, pitch bend, channel pressure, or poly pressure points in a MIDI region (all points or within start_beats..end_beats) as one undo step.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region_id": {
+            "type": "string",
+            "description": "MIDI region ID."
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "description": "MIDI channel 1..16."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cc",
+              "bend",
+              "pressure",
+              "poly_pressure"
+            ],
+            "description": "Controller kind."
+          },
+          "controller": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "CC number 0..127 (required when kind is cc)."
+          },
+          "start_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional start of cleared beat range (omit both bounds to clear all)."
+          },
+          "end_beats": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional end of cleared beat range."
+          }
+        },
+        "required": [
+          "region_id",
+          "channel",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "regionId": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "controller": {
+            "type": "integer"
+          },
+          "pointCount": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

@@ -91,6 +91,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `count-in-bars`), and `clickEnabled` / `clickGainDb` / `clickRecordOnly` / `clickEmphasis` / `countInBars` on
   `transport_get_state`. Test `hypnomix/tests/click_test.py`.
 
+- **MIDI CC, pitch bend and pressure over MCP** (branch `neon/r11-midi-cc`): `midi_cc_list`, `midi_cc_write`
+  (`replace-range` / `replace-all`, optional `discrete`, natural units 0..127 and bend -8192..8191, one undo step via
+  `MidiAutomationListBinder`, leaves other channels / MPE member channels untouched), `midi_cc_clear` (one undo step).
+  Test `hypnomix/tests/midi_cc_test.py`; `libs/surfaces/mcp_http/README.md`.
+
 - **Session Save As and templates over MCP** (branch `neon/r11-session-templates`): `session_save_as`,
   `session_save_template`, `session_list_templates` (with relative template paths only), and documented
   `hypnomix-engine --new --template <name|path>` session creation from a saved template. Test

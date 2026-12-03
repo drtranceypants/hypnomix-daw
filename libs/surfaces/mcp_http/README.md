@@ -514,6 +514,20 @@ Gap survey section 3 (Delete time / Insert time). Own block in `mcp_http_server.
 | `session_insert_time {at_sample \| at_bar, length_samples \| length_bars, tracks?, move_markers?, move_tempo?, move_automation?, split?}` | inserts time at the given sample or bar, optionally splitting intersected regions (`split`, default `true`), shifting regions, automation (`move_automation`, default `true`), unlocked markers/ranges (`move_markers`, default `true`), and the tempo map (`move_tempo`, default `true`); `tracks` limits region and automation shifts to a subset of track IDs or names (default all). Locked markers and regions stay put | yes: one undo step (including tempo map) |
 | `session_delete_time {start \| start_sample \| start_bar, end \| end_sample \| end_bar, tracks?, move_markers?, move_tempo?, move_automation?, split?}` | removes the time range and closes the gap across regions, automation, unlocked markers/ranges, and the tempo map; same options as `session_insert_time`. Locked markers and regions stay put | yes: one undo step (including tempo map) |
 
+## Hypnomix MIDI CC
+
+Own block in `mcp_http_server.cc` (`dispatch_hx_midi_cc_tool_call`). Test: `hypnomix/tests/midi_cc_test.py`.
+
+Natural units: `cc`, `pressure` (channel pressure), and `poly_pressure` use `0..127`; `bend` (pitch bend) uses
+`-8192..8191` (center `0`, stored internally as `0..16383` with center `8192`). Beats are region-relative. `poly_pressure`
+has no note number: the engine keys it by channel only, so it is written as note 0.
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_cc_list {region_id, channels?, controllers?, include_bend?, include_pressure?, start_beats?, end_beats?}` | lists non-empty controller curves in the region's `MidiModel` (`channel`, `kind`: `cc`/`bend`/`pressure`/`poly_pressure`, `controller` for `cc`, `interpolation`: `discrete`/`linear`, `points: [{beat, value}]`) | read only |
+| `midi_cc_write {region_id, channel, kind, controller?, points, mode?, start_beats?, end_beats?, discrete?}` | writes points (`replace-range` default keeps points outside `start_beats..end_beats`; `replace-all` replaces the whole list). Optional `discrete` sets interpolation (`true` = Discrete, `false` = Linear); omit to preserve existing interpolation (e.g. MPE Discrete lists). Leaves other channels untouched | yes: one undo step (`MidiAutomationListBinder` + `MementoCommand<AutomationList>`) |
+| `midi_cc_clear {region_id, channel, kind, controller?, start_beats?, end_beats?}` | clears all points or points within `start_beats..end_beats` on that controller list | yes: one undo step |
+
 ## Hypnomix devices: EQ cuts, glue controls, saturator
 
 No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,
