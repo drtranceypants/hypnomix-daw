@@ -18,18 +18,28 @@ def build(bld):
             hx_meters.cc
             hx_link.cc
     '''
-    if sys.platform == 'darwin':
-        obj.source += ' hx_plugin_editor_mac.mm'
-        obj.framework = ['Cocoa', 'CoreAudioKit', 'AudioToolbox', 'AudioUnit']
-        obj.use_darwin = 'libappleutility'
+    is_windows = (bld.env['build_target'] in ('mingw', 'msvc') or sys.platform == 'win32')
+    is_darwin  = (not is_windows and sys.platform == 'darwin')
+
     obj.defines      = [ 'PACKAGE="ardour_mcp_http"' ]
-    obj.defines     += [ 'ARDOURSURFACE_DLL_EXPORTS' ]
-    obj.defines     += [ 'LINK_PLATFORM_MACOSX=1', 'ASIO_STANDALONE=1' ]
+    obj.defines     += [ 'ARDOURSURFACE_DLL_EXPORTS', 'ASIO_STANDALONE=1' ]
+    if is_darwin:
+        obj.source    += ' hx_plugin_editor_mac.mm'
+        obj.framework  = ['Cocoa', 'CoreAudioKit', 'AudioToolbox', 'AudioUnit']
+        obj.use_darwin = 'libappleutility'
+        obj.defines   += [ 'LINK_PLATFORM_MACOSX=1' ]
+    elif is_windows:
+        obj.source    += ' hx_plugin_editor_stub.cc'
+        obj.defines   += [ 'LINK_PLATFORM_WINDOWS=1', '_WIN32_WINNT=0x0601', 'WINVER=0x0601' ]
+        obj.lib        = ['ws2_32', 'iphlpapi']
+    else:
+        obj.source    += ' hx_plugin_editor_stub.cc'
+        obj.defines   += [ 'LINK_PLATFORM_LINUX=1' ]
     obj.includes     = ['.', './mcp_http', '../..', '../../vst3', '../../third-party/ableton-link/include', '../../third-party/asio/include']
     obj.name         = 'libardour_mcp_http'
     obj.target       = 'ardour_mcp_http'
     obj.uselib       = 'OSX GLIBMM GIOMM PANGOMM XML WEBSOCKETS OPENSSL LV2'
     obj.use          = 'libardour libardour_cp libgtkmm2ext libpbd libytkmm'
-    if sys.platform == 'darwin':
+    if is_darwin:
         obj.use     += ' libappleutility'
     obj.install_path = os.path.join(bld.env['LIBDIR'], 'surfaces')
