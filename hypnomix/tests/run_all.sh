@@ -156,6 +156,8 @@ run mcp_fuzz "$PY" hypnomix/tests/mcp_fuzz_test.py --engine hypnomix/engine/engi
 run region_edits "$PY" hypnomix/tests/region_edits_test.py --engine hypnomix/engine/engine-dev --port 5019 --scratch "$SCR/region-edits"
 # Insert time / delete time over MCP: session_insert_time, session_delete_time, split, tracks subset, undo, reopen
 run ripple_time "$PY" hypnomix/tests/ripple_time_test.py --engine hypnomix/engine/engine-dev --port 5017 --scratch "$SCR/ripple-time"
+# Plug-in presets over MCP: plugin_list_presets, plugin_load_preset, plugin_save_preset, overwrite, refusals, reopen
+run plugin_presets "$PY" hypnomix/tests/plugin_presets_test.py --engine hypnomix/engine/engine-dev --port 5001 --scratch "$SCR/plugin-presets"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

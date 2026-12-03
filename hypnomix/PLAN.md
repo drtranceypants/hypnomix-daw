@@ -410,6 +410,11 @@ the same updater and the same virus-scanned release process. The full download c
   monitor thread blocklist the plug-in and end the engine with exit code 75; the next start skips it. The audio thread
   only claims a preallocated slot (no locks, no allocation). Test: `hypnomix/tests/plugin_isolation_test.py`.
 - Track freeze over MCP (`LIVE_GAPS` #23): `track_freeze_state`, `track_freeze`, `track_unfreeze` (`hypnomix/tests/freeze_test.py`).
+- Plug-in presets (branch `neon/r10-plugin-presets`): added `plugin_list_presets`, `plugin_load_preset`, and
+  `plugin_save_preset` in a new `Hypnomix presets` block (`libs/surfaces/mcp_http/mcp_http_server.cc`,
+  `tools_json.inc`, `README.md`), using `ARDOUR::Plugin`'s preset API (`get_presets`, `preset_by_uri`,
+  `preset_by_label`, `save_preset`) and `PluginInsert::load_preset`. Preset loads are not recorded as undo steps
+  by the engine. Test: `hypnomix/tests/plugin_presets_test.py` (port 5001, wired into `run_all.sh`).
 - Before the fork is ever published: commit a8f9995d13 carries a 58 MB DMG (untracked since); purge it from
   history (git filter-repo) first. No home paths or paid product names in our own files (checked with hypnomix's
   `banned_in`); upstream Ardour lines are left as they are.

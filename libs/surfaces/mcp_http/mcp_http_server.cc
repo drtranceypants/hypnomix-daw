@@ -19533,6 +19533,287 @@ dispatch_hx_time_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 
 /* ---- end of Hypnomix time ---- */
 
+/* ==== Hypnomix presets: plugin_list_presets, plugin_load_preset, plugin_save_preset. One block with its own
+ * dispatcher (dispatch_hx_presets_tool_call). Uses ARDOUR::Plugin's preset API (get_presets, preset_by_uri,
+ * preset_by_label, save_preset) and PluginInsert::load_preset as the GUI's plugin_ui does. Preset loads are not
+ * recorded as undo steps by the engine. ==== */
+
+static std::shared_ptr<ARDOUR::PluginInsert>
+hx_find_plugin_insert (const std::shared_ptr<ARDOUR::Route>& route, const std::string& processor_id, std::string& err)
+{
+	std::shared_ptr<ARDOUR::Processor> by_id;
+	route->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+		if (by_id) {
+			return;
+		}
+		std::shared_ptr<ARDOUR::Processor> p = wp.lock ();
+		if (p && p->id ().to_s () == processor_id) {
+			by_id = p;
+		}
+	});
+
+	if (by_id) {
+		std::shared_ptr<ARDOUR::PluginInsert> ins = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (by_id);
+		if (!ins) {
+			err = "Processor is not a plug-in: " + processor_id;
+		}
+		return ins;
+	}
+
+	bool all_digits = !processor_id.empty ();
+	for (char c : processor_id) {
+		if (c < '0' || c > '9') {
+			all_digits = false;
+			break;
+		}
+	}
+	if (all_digits) {
+		try {
+			unsigned long idx = std::stoul (processor_id);
+			if (idx <= 1024) {
+				std::shared_ptr<ARDOUR::Processor> p = route->nth_plugin ((uint32_t)idx);
+				if (p) {
+					std::shared_ptr<ARDOUR::PluginInsert> ins = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+					if (ins) {
+						return ins;
+					}
+				}
+			}
+		} catch (...) {
+		}
+	}
+
+	err = "Plug-in processor not found: " + processor_id;
+	return std::shared_ptr<ARDOUR::PluginInsert> ();
+}
+
+static std::string
+hx_preset_record_json (const ARDOUR::Plugin::PresetRecord& pr, bool is_loaded)
+{
+	std::ostringstream ss;
+	ss << "{\"name\":\"" << json_escape (pr.label) << "\""
+	   << ",\"uri\":\"" << json_escape (pr.uri) << "\""
+	   << ",\"id\":\"" << json_escape (pr.uri) << "\""
+	   << ",\"user\":" << (pr.user ? "true" : "false")
+	   << ",\"kind\":\"" << (pr.user ? "user" : "factory") << "\""
+	   << ",\"loaded\":" << (is_loaded ? "true" : "false") << "}";
+	return ss.str ();
+}
+
+static std::string
+hx_plugin_list_presets (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"track_id", "processor_id"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string track_id     = root.get<std::string> ("params.arguments.track_id", "");
+	const std::string processor_id = root.get<std::string> ("params.arguments.processor_id", "");
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (processor_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing processor_id");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, track_id, processor_id] () -> std::string {
+		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track or bus not found: " + track_id);
+		}
+		std::string                           err;
+		std::shared_ptr<ARDOUR::PluginInsert> ins = hx_find_plugin_insert (route, processor_id, err);
+		if (!ins) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Plugin> plugin = ins->plugin (0);
+		if (!plugin) {
+			return jsonrpc_error (id, -32000, "Plug-in instance unavailable");
+		}
+
+		const std::vector<ARDOUR::Plugin::PresetRecord> presets  = plugin->get_presets ();
+		const ARDOUR::Plugin::PresetRecord              last     = plugin->last_preset ();
+		const bool                                      modified = plugin->parameter_changed_since_last_preset ();
+		const bool                                      has_last = !last.uri.empty () || !last.label.empty ();
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"processorId\":\"" << json_escape (ins->id ().to_s ()) << "\""
+		   << ",\"pluginName\":\"" << json_escape (ins->name ()) << "\""
+		   << ",\"count\":" << presets.size () << ",\"loaded\":";
+		if (has_last) {
+			ss << "{\"name\":\"" << json_escape (last.label) << "\""
+			   << ",\"uri\":\"" << json_escape (last.uri) << "\""
+			   << ",\"id\":\"" << json_escape (last.uri) << "\""
+			   << ",\"user\":" << (last.user ? "true" : "false")
+			   << ",\"kind\":\"" << (last.user ? "user" : "factory") << "\""
+			   << ",\"modified\":" << (modified ? "true" : "false") << "}";
+		} else {
+			ss << "null";
+		}
+		ss << ",\"presets\":[";
+		bool first = true;
+		for (const ARDOUR::Plugin::PresetRecord& pr : presets) {
+			const bool is_loaded = has_last && ((!last.uri.empty () && pr.uri == last.uri) || (last.uri.empty () && pr.label == last.label));
+			ss << (first ? "" : ",") << hx_preset_record_json (pr, is_loaded);
+			first = false;
+		}
+		ss << "]}";
+		return hx_result (id, string_compose ("%1 presets for %2", presets.size (), ins->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_plugin_load_preset (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"track_id", "processor_id", "preset"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string track_id     = root.get<std::string> ("params.arguments.track_id", "");
+	const std::string processor_id = root.get<std::string> ("params.arguments.processor_id", "");
+	const std::string preset_arg   = root.get<std::string> ("params.arguments.preset", "");
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (processor_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing processor_id");
+	}
+	if (preset_arg.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing preset");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, track_id, processor_id, preset_arg] () -> std::string {
+		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track or bus not found: " + track_id);
+		}
+		std::string                           err;
+		std::shared_ptr<ARDOUR::PluginInsert> ins = hx_find_plugin_insert (route, processor_id, err);
+		if (!ins) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Plugin> plugin = ins->plugin (0);
+		if (!plugin) {
+			return jsonrpc_error (id, -32000, "Plug-in instance unavailable");
+		}
+
+		const ARDOUR::Plugin::PresetRecord* found = plugin->preset_by_uri (preset_arg);
+		if (!found) {
+			found = plugin->preset_by_label (preset_arg);
+		}
+		if (!found) {
+			return jsonrpc_error (id, -32602, "Preset not found: " + preset_arg);
+		}
+
+		const ARDOUR::Plugin::PresetRecord target = *found;
+		if (!ins->load_preset (target)) {
+			return jsonrpc_error (id, -32000, "Failed to load preset: " + target.label);
+		}
+
+		std::ostringstream ss;
+		ss << "{\"loaded\":true"
+		   << ",\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"processorId\":\"" << json_escape (ins->id ().to_s ()) << "\""
+		   << ",\"pluginName\":\"" << json_escape (ins->name ()) << "\""
+		   << ",\"name\":\"" << json_escape (target.label) << "\""
+		   << ",\"uri\":\"" << json_escape (target.uri) << "\""
+		   << ",\"id\":\"" << json_escape (target.uri) << "\""
+		   << ",\"user\":" << (target.user ? "true" : "false")
+		   << ",\"kind\":\"" << (target.user ? "user" : "factory") << "\""
+		   << ",\"undoable\":false}";
+		return hx_result (id, string_compose ("Loaded preset \"%1\" on %2 (not recorded as an undo step)", target.label, ins->name ()), ss.str ());
+	});
+}
+
+static std::string
+hx_plugin_save_preset (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {"track_id", "processor_id", "name", "overwrite"}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string track_id     = root.get<std::string> ("params.arguments.track_id", "");
+	const std::string processor_id = root.get<std::string> ("params.arguments.processor_id", "");
+	const std::string name         = root.get<std::string> ("params.arguments.name", "");
+	const bool        overwrite    = root.get<bool> ("params.arguments.overwrite", false);
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (processor_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing processor_id");
+	}
+	if (name.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing preset name");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, track_id, processor_id, name, overwrite] () -> std::string {
+		const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track or bus not found: " + track_id);
+		}
+		std::string                           err;
+		std::shared_ptr<ARDOUR::PluginInsert> ins = hx_find_plugin_insert (route, processor_id, err);
+		if (!ins) {
+			return jsonrpc_error (id, -32602, err);
+		}
+		std::shared_ptr<ARDOUR::Plugin> plugin = ins->plugin (0);
+		if (!plugin) {
+			return jsonrpc_error (id, -32000, "Plug-in instance unavailable");
+		}
+
+		const ARDOUR::Plugin::PresetRecord* existing    = plugin->preset_by_label (name);
+		const bool                          existed     = (existing != 0);
+		if (existing) {
+			if (!existing->user) {
+				return jsonrpc_error (id, -32602, "Cannot overwrite factory preset: " + name);
+			}
+			if (!overwrite) {
+				return jsonrpc_error (id, -32602, "Preset already exists (pass overwrite=true to replace): " + name);
+			}
+		}
+
+		const ARDOUR::Plugin::PresetRecord saved = plugin->save_preset (name);
+		if (saved.uri.empty ()) {
+			return jsonrpc_error (id, -32000, "Failed to save preset (plug-in may not support saving presets): " + name);
+		}
+		plugin->Plugin::load_preset (saved);
+
+		std::ostringstream ss;
+		ss << "{\"saved\":true"
+		   << ",\"overwritten\":" << (existed ? "true" : "false")
+		   << ",\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"processorId\":\"" << json_escape (ins->id ().to_s ()) << "\""
+		   << ",\"pluginName\":\"" << json_escape (ins->name ()) << "\""
+		   << ",\"name\":\"" << json_escape (saved.label) << "\""
+		   << ",\"uri\":\"" << json_escape (saved.uri) << "\""
+		   << ",\"id\":\"" << json_escape (saved.uri) << "\""
+		   << ",\"user\":true"
+		   << ",\"kind\":\"user\"}";
+		return hx_result (id, string_compose ("Saved user preset \"%1\" for %2", saved.label, ins->name ()), ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_presets_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "plugin/list_presets") {
+		response = hx_guarded (id, [&] () { return hx_plugin_list_presets (session, loop, root, id); });
+	} else if (tool_name == "plugin/load_preset") {
+		response = hx_guarded (id, [&] () { return hx_plugin_load_preset (session, loop, root, id); });
+	} else if (tool_name == "plugin/save_preset") {
+		response = hx_guarded (id, [&] () { return hx_plugin_save_preset (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix presets ---- */
+
 
 } // namespace
 
@@ -25532,6 +25813,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_time_tool_response; /* Hypnomix: insert/delete time */
 		if (dispatch_hx_time_tool_call (_session, _event_loop, tool_name, root, id, hx_time_tool_response)) {
 			return hx_time_tool_response;
+		}
+
+		std::string hx_presets_tool_response; /* Hypnomix: plug-in presets */
+		if (dispatch_hx_presets_tool_call (_session, _event_loop, tool_name, root, id, hx_presets_tool_response)) {
+			return hx_presets_tool_response;
 		}
 
 		std::string midi_region_tool_response;
