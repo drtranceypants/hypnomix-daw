@@ -207,27 +207,53 @@ if bad:
 print("ok   - engine_addon.py kit_problems() parity checks passed")
 PY
 
-	# 2. PE64 DLL closure check via objdump
+	# 2. PE64 DLL closure check via Python + objdump (one objdump call per PE file)
 	if command -v objdump >/dev/null 2>&1; then
-		local missing=0
-		while IFS= read -r -d '' pe; do
-			while IFS= read -r dll; do
-				[ -z "$dll" ] && continue
-				if is_windows_system_dll "$dll"; then
-					continue
-				fi
-				# Case-insensitive lookup in kit/bin
-				if ! find "$kit/bin" -maxdepth 1 -iname "$dll" -type f | grep -q .; then
-					echo "FAIL - missing DLL '$dll' required by ${pe#$kit/}" >&2
-					missing=$((missing + 1))
-				fi
-			done < <(objdump -p "$pe" 2>/dev/null | awk '/DLL Name:/ {print $3}')
-		done < <(find "$kit/bin" "$kit/lib" -type f \( -name '*.exe' -o -name '*.dll' \) -print0)
-		if [ "$missing" -gt 0 ]; then
-			fails=$((fails + 1))
-		else
-			echo "ok   - PE64 DLL closure complete (0 unresolved non-system DLLs)"
-		fi
+		python3 - "$kit" <<'PY' || fails=$((fails + 1))
+import fnmatch, os, re, subprocess, sys
+from pathlib import Path
+
+kit = Path(sys.argv[1])
+kbin = kit / "bin"
+SYS_DLLS = {
+    "advapi32.dll", "avrt.dll", "bcrypt.dll", "bcryptprimitives.dll", "cfgmgr32.dll",
+    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "dbghelp.dll", "dnsapi.dll",
+    "dsound.dll", "dwmapi.dll", "dwrite.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll",
+    "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "ksuser.dll", "mmdevapi.dll",
+    "mpr.dll", "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
+    "ole32.dll", "oleaut32.dll", "opengl32.dll", "powrprof.dll", "propsys.dll",
+    "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll",
+    "shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll",
+    "uxtheme.dll", "version.dll", "winhttp.dll", "wininet.dll", "winmm.dll",
+    "winspool.drv", "wldap32.dll", "ws2_32.dll", "wsock32.dll", "xmllite.dll",
+}
+
+def is_sys(name: str) -> bool:
+    lo = name.lower()
+    return lo in SYS_DLLS or fnmatch.fnmatch(lo, "api-ms-win-*.dll") or fnmatch.fnmatch(lo, "ext-ms-win-*.dll")
+
+have = {p.name.lower() for p in kbin.iterdir() if p.is_file()}
+dll_re = re.compile(r"DLL Name:\s+(\S+)")
+missing = []
+pe_count = 0
+for root in (kbin, kit / "lib"):
+    if not root.is_dir():
+        continue
+    for p in root.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in (".exe", ".dll"):
+            continue
+        pe_count += 1
+        out = subprocess.run(["objdump", "-p", str(p)], capture_output=True, text=True, errors="replace").stdout
+        for dll in dll_re.findall(out):
+            if not is_sys(dll) and dll.lower() not in have:
+                missing.append((dll, p.relative_to(kit).as_posix()))
+
+if missing:
+    for dll, rel in missing[:30]:
+        print(f"FAIL - missing DLL '{dll}' required by {rel}", file=sys.stderr)
+    sys.exit(1)
+print(f"ok   - PE64 DLL closure complete ({pe_count} PE files checked, 0 unresolved non-system DLLs)")
+PY
 	fi
 
 	if [ "$fails" -gt 0 ]; then
@@ -385,33 +411,72 @@ for f in "$TOP"/share/*; do
 	fi
 done
 
-# 8. Resolve complete transitive PE64 DLL closure into bin/ via objdump
+# 8. Resolve complete transitive PE64 DLL closure into bin/ via Python + objdump
 echo "==> Resolving transitive PE64 DLL closure from /ucrt64/bin"
-changed=1
-while [ "$changed" -eq 1 ]; do
-	changed=0
-	while IFS= read -r -d '' pe; do
-		while IFS= read -r dll; do
-			[ -z "$dll" ] && continue
-			if is_windows_system_dll "$dll"; then
-				continue
-			fi
-			if find "$KBIN" -maxdepth 1 -iname "$dll" -type f | grep -q .; then
-				continue
-			fi
-			if [ -f "/ucrt64/bin/$dll" ]; then
-				cp -pL "/ucrt64/bin/$dll" "$KBIN/$dll"
-				changed=1
-			else
-				cand="$(find /ucrt64/bin "$BUILD_DIR/libs" -maxdepth 3 -iname "$dll" -type f 2>/dev/null | head -n 1 || true)"
-				if [ -n "$cand" ]; then
-					cp -pL "$cand" "$KBIN/$(basename "$cand")"
-					changed=1
-				fi
-			fi
-		done < <(objdump -p "$pe" 2>/dev/null | awk '/DLL Name:/ {print $3}')
-	done < <(find "$KBIN" "$KLIB" -type f \( -name '*.exe' -o -name '*.dll' \) -print0)
-done
+python3 - "$KBIN" "$KLIB" "$BUILD_DIR/libs" <<'PY'
+import fnmatch, re, shutil, subprocess, sys
+from pathlib import Path
+
+kbin = Path(sys.argv[1])
+klib = Path(sys.argv[2])
+build_libs = Path(sys.argv[3])
+
+SYS_DLLS = {
+    "advapi32.dll", "avrt.dll", "bcrypt.dll", "bcryptprimitives.dll", "cfgmgr32.dll",
+    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "dbghelp.dll", "dnsapi.dll",
+    "dsound.dll", "dwmapi.dll", "dwrite.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll",
+    "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "ksuser.dll", "mmdevapi.dll",
+    "mpr.dll", "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
+    "ole32.dll", "oleaut32.dll", "opengl32.dll", "powrprof.dll", "propsys.dll",
+    "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll",
+    "shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll",
+    "uxtheme.dll", "version.dll", "winhttp.dll", "wininet.dll", "winmm.dll",
+    "winspool.drv", "wldap32.dll", "ws2_32.dll", "wsock32.dll", "xmllite.dll",
+}
+
+def is_sys(name: str) -> bool:
+    lo = name.lower()
+    return lo in SYS_DLLS or fnmatch.fnmatch(lo, "api-ms-win-*.dll") or fnmatch.fnmatch(lo, "ext-ms-win-*.dll")
+
+# Index available DLLs once
+sources: dict[str, Path] = {}
+for root in (Path("/ucrt64/bin"), build_libs):
+    if not root.is_dir():
+        continue
+    for p in root.rglob("*.dll"):
+        if p.is_file():
+            sources.setdefault(p.name.lower(), p)
+
+have = {p.name.lower() for p in kbin.iterdir() if p.is_file()}
+queue = [
+    p for root in (kbin, klib) if root.is_dir()
+    for p in root.rglob("*")
+    if p.is_file() and p.suffix.lower() in (".exe", ".dll")
+]
+visited: set[Path] = set()
+dll_re = re.compile(r"DLL Name:\s+(\S+)")
+copied = 0
+
+while queue:
+    pe = queue.pop()
+    if pe in visited:
+        continue
+    visited.add(pe)
+    out = subprocess.run(["objdump", "-p", str(pe)], capture_output=True, text=True, errors="replace").stdout
+    for dll in dll_re.findall(out):
+        lo = dll.lower()
+        if is_sys(dll) or lo in have:
+            continue
+        src = sources.get(lo)
+        if src is not None:
+            dst = kbin / src.name
+            shutil.copy2(src, dst, follow_symlinks=True)
+            have.add(lo)
+            queue.append(dst)
+            copied += 1
+
+print(f"Copied {copied} transitive DLL(s) into {kbin} ({len(visited)} PE files scanned)")
+PY
 
 # 9. Convenience Windows launcher script (bin/hypnomix-engine.cmd)
 printf '%s\r\n' \
