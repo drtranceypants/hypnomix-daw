@@ -69,12 +69,16 @@ DiskReader::DiskReader (Session& s, Track& t, string const& str, Temporal::TimeD
 	, _have_locate_chase (false)
 	, _need_loop_wrap_reset (false)
 	, _loop_state_seq (0)
+	, _live_total (0)
+	, _last_wrap_cycle (-1)
 {
 	file_sample[DataType::AUDIO] = 0;
 	file_sample[DataType::MIDI]  = 0;
 	_pending_overwrite.store (OverwriteReason (0));
 	memset (&_loop_state, 0, sizeof (_loop_state));
 	_loop_state.valid = false;
+	memset (_live_notes, 0, sizeof (_live_notes));
+	memset (_live_count, 0, sizeof (_live_count));
 }
 
 DiskReader::~DiskReader ()
@@ -343,6 +347,16 @@ DiskReader::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 
 	if (!check_active ()) {
 		return;
+	}
+
+	/* HypnoMix: notes held on the monitored input, so a loop wrap leaves those channels alone. Every
+	 * cycle, rolling or not (bufs hold this cycle's input here), so no note-off is missed while stopped. */
+	if (bufs.count ().n_midi ()) {
+		if (ms & MonitoringInput) {
+			track_live_input (bufs.get_midi (0));
+		} else {
+			reset_live_input ();
+		}
 	}
 
 	const gain_t target_gain = ((speed == 0.0) || ((ms & MonitoringDisk) == 0)) ? 0.0 : 1.0;
@@ -1649,12 +1663,76 @@ DiskReader::update_loop_start_state ()
 }
 
 void
-DiskReader::emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset)
+DiskReader::track_live_input (MidiBuffer const& in)
+{
+	/* process thread: bounded by the input events of this cycle */
+	for (MidiBuffer::const_iterator i = in.begin (); i != in.end (); ++i) {
+		const Evoral::Event<MidiBuffer::TimeType> ev (*i, false);
+		if (ev.size () < 3) {
+			continue;
+		}
+		uint8_t const* b    = ev.buffer ();
+		const uint8_t  type = b[0] & 0xF0;
+		const uint8_t  ch   = b[0] & 0x0F;
+		const uint8_t  note = b[1] & 0x7F;
+		if (type == MIDI_CMD_NOTE_ON && b[2] > 0) {
+			if (_live_notes[ch][note] < 255 && _live_notes[ch][note]++ == 0) {
+				++_live_count[ch];
+				++_live_total;
+			}
+		} else if (type == MIDI_CMD_NOTE_OFF || type == MIDI_CMD_NOTE_ON) {
+			if (_live_notes[ch][note] && --_live_notes[ch][note] == 0) {
+				--_live_count[ch];
+				--_live_total;
+			}
+		} else if (type == MIDI_CMD_CONTROL && (b[1] == MIDI_CTL_ALL_NOTES_OFF || b[1] == MIDI_CTL_ALL_SOUNDS_OFF)) {
+			if (_live_count[ch]) {
+				memset (_live_notes[ch], 0, sizeof (_live_notes[ch]));
+				_live_total -= _live_count[ch];
+				_live_count[ch] = 0;
+			}
+		}
+	}
+}
+
+void
+DiskReader::reset_live_input ()
+{
+	if (_live_total) {
+		memset (_live_notes, 0, sizeof (_live_notes));
+		memset (_live_count, 0, sizeof (_live_count));
+		_live_total = 0;
+	}
+}
+
+void
+DiskReader::emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset, bool full)
 {
 	/* process thread: fixed work, no allocation, no locks. */
 
-	/* Resolve active notes from the ending pass at the wrap point. */
+	/* Resolve active notes from the ending pass at the wrap point. Only the
+	 * clip's own notes: _tracker sees disk data, never monitored input. */
 	_tracker.resolve_notes (dst, offset);
+
+	if (!full) {
+		/* a further wrap in the same cycle (loop shorter than a cycle): the
+		 * burst and the restore already went out at this cycle's first wrap;
+		 * repeating them per wrap would be unbounded for a tiny loop */
+		return;
+	}
+
+	/* The session also splits an engine cycle at each loop end (its AutoLoop
+	 * event), calling us once per piece: still one burst and restore per
+	 * engine cycle, however short the loop. */
+	const samplepos_t cycle = AudioEngine::instance ()->sample_time_at_cycle_start ();
+	if (cycle == _last_wrap_cycle) {
+		return;
+	}
+	_last_wrap_cycle = cycle;
+
+	/* Channels holding a note that arrives live on the monitored input are
+	 * left alone: no all-notes-off (it would cut the live note) and no
+	 * controller restore (it would overwrite the player's expression). */
 
 	/* Send sustain-off and all-notes-off before any controller restore or
 	 * new-pass note-on (same-time ranking puts controllers ahead of note-ons
@@ -1662,6 +1740,9 @@ DiskReader::emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t
 	 * CC 123 cannot cut the first note of the new pass. */
 	if (Config->get_midi_panic_when_looping ()) {
 		for (uint8_t channel = 0; channel <= 0xF; ++channel) {
+			if (_live_count[channel]) {
+				continue;
+			}
 			uint8_t ev[3] = { uint8_t (MIDI_CMD_CONTROL | channel), MIDI_CTL_SUSTAIN, 0 };
 			dst.write (offset, Evoral::MIDI_EVENT, 3, ev);
 			ev[1] = MIDI_CTL_ALL_NOTES_OFF;
@@ -1689,6 +1770,9 @@ DiskReader::emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t
 
 	uint8_t buf[3];
 	for (uint8_t chn = 0; chn < 16; ++chn) {
+		if (_live_count[chn]) {
+			continue;
+		}
 		for (uint8_t ctl = 0; ctl < 128; ++ctl) {
 			if ((st.control[chn][ctl] & 0x80) == 0) {
 				buf[0] = MIDI_CMD_CONTROL | chn;
@@ -1793,9 +1877,12 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 
 			DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("LOOP read, loop is %1..%2 range is %3..%4 nf %5\n", loc->start (), loc->end (), start_sample, end_sample, nframes));
 
+			bool full_wrap = true; /* one burst + restore per cycle at most */
+
 			if (_need_loop_wrap_reset) {
-				emit_loop_wrap (*target, loc->start_sample (), loop_end, 0);
+				emit_loop_wrap (*target, loc->start_sample (), loop_end, 0, true);
 				_need_loop_wrap_reset = false;
+				full_wrap = false;
 			}
 
 			do {
@@ -1834,7 +1921,8 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 						 * emit the reset burst, and restore controller state for loop_start
 						 * at the wrap offset before reading the new pass. */
 						DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("read crosses loop end, resolve @ %1\n", offset));
-						emit_loop_wrap (*target, loc->start_sample (), loop_end, offset);
+						emit_loop_wrap (*target, loc->start_sample (), loop_end, offset, full_wrap);
+						full_wrap = false;
 					} else {
 						/* Loop end landed on the cycle boundary; emit at offset 0 of the next cycle. */
 						_need_loop_wrap_reset = true;
@@ -1844,6 +1932,13 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 			} while (cnt);
 
 		} else {
+			/* loop turned off right after a wrap that landed on the cycle boundary:
+			 * the playhead already jumped back, so still end the ending pass's notes
+			 * (no burst or restore: there is no loop start to restore any more) */
+			if (_need_loop_wrap_reset) {
+				_tracker.resolve_notes (*target, 0);
+				_need_loop_wrap_reset = false;
+			}
 			DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("playback buffer read, from %1 to %2 (%3)\n", start_sample, end_sample, nframes));
 			if (_midi_catchup && _need_midi_catchup) {
 				MidiStateTracker mst;
