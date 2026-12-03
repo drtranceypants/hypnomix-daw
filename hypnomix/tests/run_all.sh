@@ -143,6 +143,8 @@ fi
 run midi_clock "$PY" hypnomix/tests/midi_clock_test.py --engine hypnomix/engine/engine-dev --port 5172 --scratch "$SCR/midi-clock"
 # Two-instance Ableton Link sync over MCP on ports 5173/5174
 run link "$PY" hypnomix/tests/link_test.py --engine hypnomix/engine/engine-dev --port-a 5173 --port-b 5174 --scratch "$SCR/link"
+# Metronome click and count-in over MCP: transport_set_click, transport_set_count_in, transport_get_state
+run click "$PY" hypnomix/tests/click_test.py --engine hypnomix/engine/engine-dev --port 5015 --scratch "$SCR/click"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

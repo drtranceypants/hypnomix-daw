@@ -481,6 +481,15 @@ Freeze and unfreeze audio tracks over MCP (`LIVE_GAPS` #23):
 | `track_freeze {track_id, wait_ms?}` | freezes an audio track by rendering it (session start to end) through its plug-ins into a frozen playlist and deactivating those plug-ins; on a track with a send, insert or sidechain it stops at the first one (`stoppedAtSend`); refuses buses, master, MIDI tracks, already-frozen tracks, empty tracks, or while recording. Waits up to `wait_ms` (default 30000) and returns `"Freeze still running (poll track_freeze_state)"` if still rendering | no (not an undo step; use `track_unfreeze` to restore) |
 | `track_unfreeze {track_id}` | restores the original playlist and reactivates the frozen plug-ins; refuses tracks that are not frozen or while recording | no (not an undo step) |
 
+## Hypnomix click and count-in
+
+| Tool | What it does | Persistence |
+|---|---|---|
+| `transport_set_click {enabled?, gain_db?, record_only?, emphasis?}` | Configures the HypnoMix metronome click (`gain_db` in `-40..+6` dB). Omitted fields stay unchanged. The click output connects to the first two physical outputs by default. | Engine-wide RC config (`clicking`, `click-gain`, `click-record-only`, `use-click-emphasis`), not saved with the session; the headless engine does not write its RC file on session save, so the app should send these again after opening a session. The click gain processor and click IO routing are written to the user config's `session_port.rc` on session save (not the session file). |
+| `transport_set_count_in {bars}` | Sets recording count-in length (`0`, `1`, `2`, or `4` bars; `0` disables count-in). | Saved per session (`count-in`, `count-in-bars`). |
+
+`transport_get_state` also includes `clickEnabled`, `clickGainDb`, `clickRecordOnly`, `clickEmphasis`, and `countInBars` alongside its existing fields.
+
 ## Hypnomix devices: EQ cuts, glue controls, saturator
 
 No new tools: these plug-ins are driven with `plugin_list_available`, `plugin_add_by_plugin_id`,

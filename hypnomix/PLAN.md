@@ -85,6 +85,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `libs/plugins/hx-phaser.lv2`: 2–12 all-pass stage phaser + 0.1–10 ms flanger, stereo offset, tempo sync). Zero
   latency, smoothed controls; offline test `hypnomix/tests/test_modulation_plugins.py`.
 
+- **Metronome click and count-in over MCP** (branch `neon/r11-metronome-countin`): `transport_set_click` (`enabled`,
+  `gain_db` -40..+6, `record_only`, `emphasis`), `transport_set_count_in` (`bars` 0/1/2/4, saved per session via
+  `count-in-bars`), and `clickEnabled` / `clickGainDb` / `clickRecordOnly` / `clickEmphasis` / `countInBars` on
+  `transport_get_state`. Test `hypnomix/tests/click_test.py`.
+
 - **Named serial racks** (branch `neon/r16-racks-serial`, LIVE_GAPS #18 / RACKS_MAP step 2): `<HypnomixRacks>` in
   route extra XML; MCP `rack_create` (contiguous plug-ins only), `rack_list` (reconciles member order after
   `plugin_reorder`/`plugin_remove`), `rack_set` (rename, collapse, bypass all members as one undo step via

@@ -11461,6 +11461,84 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "transport_set_click",
+      "title": "Set Metronome Click",
+      "description": "Configure the HypnoMix metronome click: enable or disable it, set its level in dB (-40 to +6), limit it to recording only, or toggle downbeat emphasis. Omitted fields are left unchanged.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Turn the metronome click on or off"
+          },
+          "gain_db": {
+            "type": "number",
+            "minimum": -40,
+            "maximum": 6,
+            "description": "Click output gain in dB (-40 to +6)"
+          },
+          "record_only": {
+            "type": "boolean",
+            "description": "Play the click only while recording"
+          },
+          "emphasis": {
+            "type": "boolean",
+            "description": "Emphasize the first beat of each bar"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "clickEnabled": { "type": "boolean" },
+          "clickGainDb": { "type": "number" },
+          "clickRecordOnly": { "type": "boolean" },
+          "clickEmphasis": { "type": "boolean" },
+          "countInBars": { "type": "integer" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "transport_set_count_in",
+      "title": "Set Recording Count-In",
+      "description": "Set the recording count-in length in bars (0 to disable, or 1, 2, or 4 bars). Saved with the session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bars": {
+            "type": "integer",
+            "enum": [0, 1, 2, 4],
+            "description": "Number of count-in bars before recording starts (0, 1, 2, or 4)"
+          }
+        },
+        "required": ["bars"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "clickEnabled": { "type": "boolean" },
+          "clickGainDb": { "type": "number" },
+          "clickRecordOnly": { "type": "boolean" },
+          "clickEmphasis": { "type": "boolean" },
+          "countInBars": { "type": "integer" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }
