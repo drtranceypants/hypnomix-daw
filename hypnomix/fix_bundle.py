@@ -128,6 +128,15 @@ def fix_app(app, check):
         new = 0
         for f in machos(app):
             oid = own_id(f)
+            if oid and (any(oid.startswith(pfx) for pfx in DEP_PREFIXES) or "/build/libs/" in oid or "/Users/" in oid):
+                if check:
+                    missing.add(f"LC_ID_DYLIB {oid} (in {f.relative_to(app)})")
+                else:
+                    r = run("install_name_tool", "-id", f"@executable_path/../lib/{f.name}", str(f))
+                    if r.returncode != 0:
+                        run("install_name_tool", "-id", f"@rpath/{f.name}", str(f))
+                    oid = own_id(f)
+                    changed += 1
             for d in deps(f):
                 if d == oid:
                     continue
