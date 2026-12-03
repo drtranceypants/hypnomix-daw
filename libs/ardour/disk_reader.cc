@@ -1765,8 +1765,12 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 			 * controllers ahead of note-ons, and events at the playhead are written
 			 * after these, so they still win.
 			 */
-			_locate_tracker.flush_non_notes (*target, 0, true);
+			/* Only when a note is held at the playhead (as before the merge): chasing
+			 * controllers on every locate would send stale CCs at each roll start
+			 * (MIDI learn would bind the replayed CC, not the next one played).
+			 */
 			if (_locate_tracker.on()) {
+				_locate_tracker.flush_non_notes (*target, 0, true);
 				_locate_tracker.flush_notes (*target, 0, true);
 			}
 			_have_locate_chase.store (false);
