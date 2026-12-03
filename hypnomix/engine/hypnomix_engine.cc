@@ -67,6 +67,7 @@
 #include "pbd/failed_constructor.h"
 #include "pbd/receiver.h"
 #include "pbd/transmitter.h"
+#include "pbd/undo.h"
 #include "pbd/xml++.h"
 
 #include "ardour/audiofilesource.h"
@@ -77,6 +78,7 @@
 #include "ardour/automation_watch.h"
 #include "ardour/control_protocol_manager.h"
 #include "ardour/filename_extensions.h"
+#include "ardour/location.h"
 #include "ardour/revision.h"
 #include "ardour/session.h"
 #include "ardour/template_utils.h"
@@ -464,6 +466,32 @@ on_terminate ()
 	}
 	recover_and_exit (EXIT_EXCEPTION, what);
 	abort (); /* main () is already shutting down: fail as before */
+}
+
+/* HYPNOMIX_ENGINE_CHECK_THREADS=1 (tests): the session's own signals for edits (routes added, undo history,
+ * markers, state saved) must fire on the main thread, which owns the session; one stderr line per signal
+ * that fires elsewhere (e.g. a tool that changes the session on the MCP service thread). */
+static void
+thread_check (const char* what)
+{
+	if (!pthread_equal (pthread_self (), main_thread)) {
+		std::cerr << "[ERROR]: thread check: " << what << " fired off the main thread" << std::endl;
+	}
+}
+
+static void
+watch_session_threads (Session* s, PBD::ScopedConnectionList& con)
+{
+	const char* on = getenv ("HYPNOMIX_ENGINE_CHECK_THREADS");
+	if (!on || !*on || !strcmp (on, "0")) {
+		return;
+	}
+	s->RouteAdded.connect_same_thread (con, [] (RouteList&) { thread_check ("Session::RouteAdded"); });
+	s->StateSaved.connect_same_thread (con, [] (std::string) { thread_check ("Session::StateSaved"); });
+	s->history ().Changed.connect_same_thread (con, [] () { thread_check ("UndoHistory::Changed"); });
+	s->locations ()->added.connect_same_thread (con, [] (Location*) { thread_check ("Locations::added"); });
+	s->locations ()->removed.connect_same_thread (con, [] (Location*) { thread_check ("Locations::removed"); });
+	std::cerr << "[INFO]: thread check on" << std::endl;
 }
 
 /* HYPNOMIX_ENGINE_TEST_TRIGGER=<file>: tests write one line to <file> to drive a path that needs real
@@ -1119,6 +1147,7 @@ main (int argc, char* argv[])
 	PBD::ScopedConnectionList con;
 	BasicUI::AccessAction.connect_same_thread (con, std::bind (&on_access_action, std::placeholders::_1, std::placeholders::_2));
 	AudioEngine::instance ()->Halted.connect_same_thread (con, std::bind (&on_engine_halted, std::placeholders::_1));
+	watch_session_threads (s, con);
 
 	signal (SIGINT, on_signal);
 	signal (SIGTERM, on_signal);

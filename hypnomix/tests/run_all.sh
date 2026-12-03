@@ -74,6 +74,20 @@ run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/en
 # MPE loop wrap: reset burst before the new pass, controller state at loop start restored, no stale
 # expression carried across the wrap; offline bounce starting mid-note chases the held note
 run mpe_loop_wrap "$PY" hypnomix/tests/mpe_loop_wrap_test.py --engine hypnomix/engine/engine-dev --port 4952 --scratch "$SCR/mpe-loop-wrap"
+# the loop edited while rolling (MPE and plain MIDI track: no stuck or doubled notes, restores from one loop range,
+# a loop shorter than a cycle, looping off mid-pass), and live input held across the wrap (deferred and mid-cycle)
+run mpe_loop_edit "$PY" hypnomix/tests/mpe_loop_edit_test.py --engine hypnomix/engine/engine-dev --port 5180 --scratch "$SCR/mpe-loop-edit"
+# loop wrap and stop through an installed third-party VST3 synth (Surge XT, else Vital, else Equator2)
+# (the test looks in the real user's VST3 folder, not the test HOME)
+RHOME=$(eval echo "~$(id -un)")
+if test -d "$RHOME/Library/Audio/Plug-Ins/VST3/Surge XT.vst3" || test -d "/Library/Audio/Plug-Ins/VST3/Surge XT.vst3" \
+	|| test -d /Library/Audio/Plug-Ins/VST3/Vital.vst3 || test -d /Library/Audio/Plug-Ins/VST3/Equator2.vst3; then
+	run mpe_synth_wrap "$PY" hypnomix/tests/mpe_synth_wrap_test.py --engine hypnomix/engine/engine-dev --port 5185 --scratch "$SCR/mpe-synth-wrap"
+else
+	summary+=("SKIP mpe_synth_wrap (no Surge XT, Vital or Equator2 VST3 installed)")
+fi
+# note edits on an MPE clip (delete, move, carry expression) heard on playback
+run mpe_note_edit "$PY" hypnomix/tests/mpe_note_edit_test.py --engine hypnomix/engine/engine-dev --port 4951 --scratch "$SCR/mpe-note-edit"
 # Generic MIDI surface vs MPE: verify bend, pressure and CC 74 on channels 2-16 are not swallowed
 run mpe_surface "$PY" hypnomix/tests/mpe_surface_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/mpe-surface"
 # MIDI region start under Discrete lists: split / trimmed region starts with controller values in force
@@ -127,6 +141,7 @@ run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypn
 # The engine ending by itself (device lost, rate change, plug-in hang, uncaught exception) keeps unsaved work in
 # <snapshot>.pending and exits with a code per cause; fatal signals print one crash line
 run engine_recovery "$PY" hypnomix/tests/engine_recovery_test.py --engine hypnomix/engine/engine-dev --port 5197 --scratch "$SCR/engine-recovery"
+run main_thread_edits "$PY" hypnomix/tests/main_thread_edits_test.py --engine hypnomix/engine/engine-dev --port 5198 --scratch "$SCR/main-thread-edits"
 # macOS kit hardened runtime + disable-library-validation entitlement (r24-eng-mac-plugin-entitlement)
 run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
 # Track freeze over MCP (LIVE_GAPS #23): track_freeze_state, track_freeze, track_unfreeze, persist, refusals

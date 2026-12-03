@@ -192,7 +192,7 @@ While it is on:
   It is a hint: an instrument may still need its own MPE switch.
 
 Not covered: clips launched from cue slots (the trigger box) do not go through the playback filter; loop wraps send
-no burst (only real locates do); at session start the burst is sent more than once (restore, the initial locate),
+no MPE setup burst (only real locates do; a wrap sends its own reset, see "Loop wraps"); at session start the burst is sent more than once (restore, the initial locate),
 which is harmless.
 
 Known problem (found by the independent check, not fixed): the transport-start burst is sent by the process thread
@@ -401,6 +401,63 @@ All of A1 and B1 to B4 are merged on branch `mpe` (from `mpe-harness`: `mpe-orde
 The Python-side steps (A2 to A8: Discrete fix command, scan checks, presets, docs, import, generated parts,
 instrument matrix) live in the HypnoMix package, not in this fork.
 
+## Loop wraps (branch `neon/r26-eng-mpe-loop-wrap`, landed on `claude/eng-040-mpe-loop-wrap`)
+
+At each loop wrap the disk reader (`DiskReader::emit_loop_wrap`, process thread) ends the clip's sounding notes,
+sends sustain off and all notes off per channel (when `midi-panic-when-looping` is on) and then restores the
+controller state in force at loop start (CCs except channel-mode and RPN/NRPN machinery, program, channel pressure,
+bend); on an MPE track the zone's channels start every pass at bend 8192, pressure 0, CC 74 64 unless the clip set
+them before loop start, and bend or pressure the pass moves on a channel with no earlier value go back to neutral.
+
+- **No work on the process thread beyond a fixed copy.** The butler builds the loop-start snapshot
+  (`update_loop_start_state`, on seek and on every buffer overwrite, including the one a loop range change
+  queues) and publishes it under a sequence lock: it makes the counter odd, copies, makes it even. The process
+  thread copies the snapshot to the stack, then re-reads the counter: if it was odd or changed, the copy is
+  dropped (no restore this wrap, notes are still ended), so a half-written snapshot is never sent. The snapshot
+  carries its loop start and end; if they no longer match the loop (the butler has not rebuilt it yet) it is not
+  used either. One writer (the butler; an export's start runs while the butler is idle).
+- **Bounded per cycle.** The session splits a cycle at each loop end (its AutoLoop event), so the disk reader
+  usually sees its read end exactly at loop end and sends the wrap at the start of the next piece (the
+  "deferred" wrap). Notes are ended at every wrap; the burst and the restore go out at most once per engine
+  cycle (a loop shorter than a cycle would otherwise send them several times per cycle).
+- **Live input.** On a track monitoring its input (input, or record-armed in auto while rolling: disk and
+  input), the disk reader counts notes held on the input, per channel, every cycle. A wrap leaves a channel
+  that holds a live note alone: no all notes off (it would cut the note) and no controller restore (it would
+  overwrite the player's bend, pressure and slide). The clip's own notes on that channel are still ended
+  (note-offs for exactly those notes). Upstream's locate panic (MidiPort: sustain off and all notes off on
+  every channel at a real locate, for example when the loop is moved away from the playhead) still cuts live
+  notes; only wraps are covered.
+- **Looping turned off** right after a wrap that fell on a cycle boundary still ends the ending pass's notes.
+
+Tests: `hypnomix/tests/mpe_loop_wrap_test.py` (burst order, restore, stale expression, export chase),
+`mpe_loop_edit_test.py` (the loop edited while rolling on an MPE and a plain MIDI track: end earlier before and
+after the playhead, start later, shorter than a cycle, looping off mid-pass; live input from the Dummy MIDI
+generator held across wraps, steady and with the loop end moved), `mpe_synth_wrap_test.py` (Surge XT, else Vital,
+else Equator2, as a VST3 on an MPE track: sound while the note plays, silence after each wrap and after stop,
+offline bounce; only that bundle is scanned, through `HYPNOMIX_VST3_PATH`). Not covered by a test: a wrap in the
+middle of a disk read (only when the disk reader reads ahead of the session, with playback latency); Surge XT's
+own MPE switch (the engine sends the MPE Configuration Message; Surge shows no MPE parameter to read back).
+
+### Checking with a real MPE controller (about five minutes)
+
+Nothing here was tested with hardware. A controller's CoreMIDI port appears as a backend MIDI input port;
+`midi_track_connect_input` connects the track to it, the per-note monitor taps that port, and on a track that
+monitors its input the notes reach the instrument in the same cycle as the clip.
+
+1. Plug in the controller, start HypnoMix Studio, and connect a new MIDI track's input to it
+   (`midi_ports_list`, `midi_track_connect_input`). Turn on MPE for the track with the controller's zone and bend
+   range (`track_set_mpe`) and load Surge XT or Vital. Play a few notes: each finger bends on its own.
+2. Record two bars: hold one note across the bar line at the end of bar 2 and bend it. Stop.
+3. Loop those two bars so the loop ends while that note sounds, and play. At every loop end the held note
+   stops, nothing hangs, and each pass starts at the same pitch and brightness (no bend left over).
+4. While it loops, drag the loop end earlier, then later, then move the loop start. No note hangs, no note
+   sounds twice, and the first pass after each change starts clean.
+5. Arm the track (auto monitoring), let the loop run, and hold a key on the controller across a loop end
+   while pressing and bending it. The live note keeps sounding through the wrap and its bend and pressure do not
+   jump back.
+6. Turn the loop off while it plays, then stop. Everything falls silent within a second, and
+   `midi_monitor_get` shows no active notes on the track's input after you let go.
+
 ## Open problems (known, not fixed)
 
 - **Transport-start burst after the clip's first events.** In the first rolling cycle the setup burst reaches
@@ -418,7 +475,7 @@ instrument matrix) live in the HypnoMix package, not in this fork.
   calls (upstream's single-writer assumption, now with one more writer). Not seen to corrupt anything.
 - **Looser argument checks than the schemas.** The server's JSON parser keeps every value as a string, so a
   number given as a string ("5") or a boolean as "true" is accepted by `track_set_mpe` (and by other tools).
-- **Not covered:** cue-slot clips bypass the playback filter; loop wraps send no burst and do not chase non-note state; a capture latency longer
+- **Not covered:** cue-slot clips bypass the playback filter; a capture latency longer
   than one cycle; punch and loop recording with the record-start window; the record-start window was not
   exercised on the Dummy backend in these runs (no capture latency appeared).
 - **Linear lists** still glide (A2 fixes existing clips; new takes are Discrete). With Linear lists `dense16`
