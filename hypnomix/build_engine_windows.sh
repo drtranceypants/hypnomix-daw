@@ -137,11 +137,13 @@ else:
     if not text.strip() or not all(t.search(text) for t in notice_tests):
         bad.append("SOURCE.txt missing or fails notice checks")
 
-    home_pats = (
+    home_pats = [
         re.compile(rb"/Users/(?!Shared/)[A-Za-z0-9._-]+/"),
         re.compile(rb"[A-Za-z]:[/\\]Users[/\\](?!Public[/\\])[A-Za-z0-9._-]+[/\\]"),
-        re.compile(rb"/home/[A-Za-z0-9._-]+/"),
-    )
+    ]
+    h = str(Path.home())
+    if h and h != "/":
+        home_pats.append(re.compile(re.escape(h.encode())))
     symlinks = []
     odd_names = []
     home_hits = []
@@ -217,15 +219,17 @@ kit = Path(sys.argv[1])
 kbin = kit / "bin"
 SYS_DLLS = {
     "advapi32.dll", "avrt.dll", "bcrypt.dll", "bcryptprimitives.dll", "cfgmgr32.dll",
-    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "dbghelp.dll", "dnsapi.dll",
-    "dsound.dll", "dwmapi.dll", "dwrite.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll",
-    "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "ksuser.dll", "mmdevapi.dll",
-    "mpr.dll", "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
-    "ole32.dll", "oleaut32.dll", "opengl32.dll", "powrprof.dll", "propsys.dll",
-    "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll",
-    "shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll",
-    "uxtheme.dll", "version.dll", "winhttp.dll", "wininet.dll", "winmm.dll",
-    "winspool.drv", "wldap32.dll", "ws2_32.dll", "wsock32.dll", "xmllite.dll",
+    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "cryptbase.dll", "d2d1.dll",
+    "d3d11.dll", "dbghelp.dll", "dnsapi.dll", "dsound.dll", "dwmapi.dll", "dwrite.dll",
+    "dxgi.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll",
+    "kernelbase.dll", "ksuser.dll", "mmdevapi.dll", "mpr.dll", "msimg32.dll",
+    "msvcrt.dll", "mswsock.dll", "ncrypt.dll", "netapi32.dll", "normaliz.dll",
+    "ntdll.dll", "ole32.dll", "oleacc.dll", "oleaut32.dll", "opengl32.dll", "pdh.dll",
+    "powrprof.dll", "propsys.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll",
+    "setupapi.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll",
+    "userenv.dll", "usp10.dll", "uxtheme.dll", "version.dll", "winhttp.dll",
+    "wininet.dll", "winmm.dll", "winspool.drv", "wintrust.dll", "wldap32.dll",
+    "ws2_32.dll", "wsock32.dll", "xmllite.dll",
 }
 
 def is_sys(name: str) -> bool:
@@ -412,26 +416,33 @@ for f in "$TOP"/share/*; do
 done
 
 # 8. Resolve complete transitive PE64 DLL closure into bin/ via Python + objdump
-echo "==> Resolving transitive PE64 DLL closure from /ucrt64/bin"
-python3 - "$KBIN" "$KLIB" "$BUILD_DIR/libs" <<'PY'
+UCRT_BIN_WIN="${UCRT_WIN}/bin"
+echo "==> Resolving transitive PE64 DLL closure from ${UCRT_BIN_WIN}"
+python3 - "$KBIN" "$KLIB" "$BUILD_DIR/libs" "$UCRT_BIN_WIN" <<'PY'
 import fnmatch, re, shutil, subprocess, sys
 from pathlib import Path
 
 kbin = Path(sys.argv[1])
 klib = Path(sys.argv[2])
 build_libs = Path(sys.argv[3])
+ucrt_bin = Path(sys.argv[4])
+
+if not ucrt_bin.is_dir():
+    sys.exit(f"ERROR: UCRT64 bin directory not found: {ucrt_bin}")
 
 SYS_DLLS = {
     "advapi32.dll", "avrt.dll", "bcrypt.dll", "bcryptprimitives.dll", "cfgmgr32.dll",
-    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "dbghelp.dll", "dnsapi.dll",
-    "dsound.dll", "dwmapi.dll", "dwrite.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll",
-    "iphlpapi.dll", "kernel32.dll", "kernelbase.dll", "ksuser.dll", "mmdevapi.dll",
-    "mpr.dll", "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
-    "ole32.dll", "oleaut32.dll", "opengl32.dll", "powrprof.dll", "propsys.dll",
-    "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll",
-    "shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll",
-    "uxtheme.dll", "version.dll", "winhttp.dll", "wininet.dll", "winmm.dll",
-    "winspool.drv", "wldap32.dll", "ws2_32.dll", "wsock32.dll", "xmllite.dll",
+    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "cryptbase.dll", "d2d1.dll",
+    "d3d11.dll", "dbghelp.dll", "dnsapi.dll", "dsound.dll", "dwmapi.dll", "dwrite.dll",
+    "dxgi.dll", "gdi32.dll", "gdiplus.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll",
+    "kernelbase.dll", "ksuser.dll", "mmdevapi.dll", "mpr.dll", "msimg32.dll",
+    "msvcrt.dll", "mswsock.dll", "ncrypt.dll", "netapi32.dll", "normaliz.dll",
+    "ntdll.dll", "ole32.dll", "oleacc.dll", "oleaut32.dll", "opengl32.dll", "pdh.dll",
+    "powrprof.dll", "propsys.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll",
+    "setupapi.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll",
+    "userenv.dll", "usp10.dll", "uxtheme.dll", "version.dll", "winhttp.dll",
+    "wininet.dll", "winmm.dll", "winspool.drv", "wintrust.dll", "wldap32.dll",
+    "ws2_32.dll", "wsock32.dll", "xmllite.dll",
 }
 
 def is_sys(name: str) -> bool:
@@ -440,12 +451,16 @@ def is_sys(name: str) -> bool:
 
 # Index available DLLs once
 sources: dict[str, Path] = {}
-for root in (Path("/ucrt64/bin"), build_libs):
-    if not root.is_dir():
-        continue
-    for p in root.rglob("*.dll"):
+for p in ucrt_bin.glob("*.dll"):
+    if p.is_file():
+        sources.setdefault(p.name.lower(), p)
+ucrt_count = len(sources)
+if build_libs.is_dir():
+    for p in build_libs.rglob("*.dll"):
         if p.is_file():
             sources.setdefault(p.name.lower(), p)
+if ucrt_count == 0:
+    sys.exit(f"ERROR: No DLLs found in UCRT64 bin directory: {ucrt_bin}")
 
 have = {p.name.lower() for p in kbin.iterdir() if p.is_file()}
 queue = [
