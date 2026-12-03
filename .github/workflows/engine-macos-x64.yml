@@ -56,7 +56,7 @@ jobs:
   build-and-test-macos-x64:
     name: Build & Smoke-Test macOS x86-64 Engine Kit (Intel)
     runs-on: macos-15-intel
-    timeout-minutes: 240
+    timeout-minutes: 300
 
     steps:
       - name: Checkout engine source
@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v1
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v2
 
       - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
         if: steps.cache-macports.outputs.cache-hit != 'true'
@@ -119,7 +119,7 @@ jobs:
           buildfromsource always
           EOF
           sudo tee -a /opt/local/etc/macports/variants.conf >/dev/null <<'EOF'
-          -x11 +quartz
+          -x11 +quartz -gfortran
           EOF
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
           sudo port -N selfupdate
@@ -136,8 +136,8 @@ jobs:
             libxml2 \
             libarchive \
             libsndfile \
-            fftw-3 \
-            fftw-3-single \
+            fftw-3 -gfortran \
+            fftw-3-single -gfortran \
             rubberband \
             lilv \
             sratom \
