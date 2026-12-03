@@ -26969,6 +26969,9 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 
 	if (method == "tools/call") {
 		std::string tool_name = canonical_tool_name (root.get<std::string> ("params.name", ""));
+		/* Hypnomix: no tool handler may take the engine down. Anything thrown by a handler becomes a JSON-RPC
+		 * error that names the tool (a missing or badly typed argument stays -32602, as it always was). */
+		try {
 		if (tool_name == "hello_world") {
 			std::string caller = root.get<std::string> ("params.arguments.name", "");
 			std::string text   = "Hello from Ardour";
@@ -27205,6 +27208,15 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		}
 
 		return jsonrpc_error (id, -32602, "Unknown tool name");
+		} catch (pt::ptree_error const& e) {
+			return jsonrpc_error (id, -32602, "Invalid params for " + tool_name + ": " + e.what ());
+		} catch (std::exception const& e) {
+			PBD::error << "MCPHttp: tool " << tool_name << " threw: " << e.what () << endmsg;
+			return jsonrpc_error (id, -32603, "Internal error in tool " + tool_name + ": " + e.what ());
+		} catch (...) {
+			PBD::error << "MCPHttp: tool " << tool_name << " threw an unknown exception" << endmsg;
+			return jsonrpc_error (id, -32603, "Internal error in tool " + tool_name);
+		}
 	}
 
 	return jsonrpc_error (id, -32601, "Method not found");

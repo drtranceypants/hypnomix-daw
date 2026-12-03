@@ -9,6 +9,8 @@ Checks, on a new Demo session:
              relative path; works while the transport is rolling
   gain       track_set_gain by id and by name, clamps to the fader's range, refuses a missing track and a bad number
   health     engine_get_latency carries dsp_load (0..100) and xruns (integer, never goes down)
+  barrier    a handler that throws (a badly typed argument) answers with a JSON-RPC error that has the request id and
+             names the tool
 Exit status: number of failed checks.
 """
 import argparse
@@ -195,6 +197,12 @@ def main():
         l2 = m.call("engine_get_latency")
         check("health: xruns never goes down", l2.get("xruns", -1) >= l1.get("xruns", 0))
 
+        # ---------------------------------------------------------------- error barrier
+        res = m.raw("transport_set_record_enable", {})   # its handler reads a required argument that is missing: it throws
+        err = res.get("error") or {}
+        check("barrier: a throwing handler answers with a JSON-RPC error carrying the request id", res.get("id") == m.n and err.get("code") in (-32602, -32603), res)
+        check("barrier: the message names the tool", "record_enable" in err.get("message", ""), err)
+        check("barrier: engine alive afterwards", "sampleRate" in m.call("session_get_info"))
     finally:
         stop(eng)
         if not a.keep:
