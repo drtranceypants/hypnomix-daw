@@ -199,6 +199,61 @@ def fuzz_session(mcp, label, scratch_dir, deleted_id=None):
     check(f"{label}: all replies valid JSON-RPC", len(bad_replies) == 0, "; ".join(bad_replies[:5]))
 
 
+# Tools that take a NEW name, with the argument that carries it, any other arguments they need (dummy values that
+# pass up to the name check), and whether the name becomes a file name (then path separators are refused too).
+NAME_TOOLS = [
+    ("track_add_midi", "name", {}, False),
+    ("tracks_add", "name", {"type": "audio"}, False),
+    ("buses_add", "name", {}, False),
+    ("track_rename", "newName", {"id": "1"}, False),
+    ("session_rename", "newName", {}, True),
+    ("session_save", "snapshotName", {}, True),
+    ("session_save_as", "new_name", {}, True),
+    ("session_save_template", "name", {}, True),
+    ("markers_add", "name", {}, False),
+    ("markers_add_range_samples", "name", {"startSample": 0, "endSample": 100}, False),
+    ("markers_rename_by_name", "newName", {"name": "x"}, False),
+    ("region_rename", "name", {"region_id": "1"}, False),
+    ("midi_region_add_samples", "name", {"trackId": "1"}, False),
+]
+
+
+def name_checks(mcp, label):
+    """One shared name check: an over-long, control-character or (for file names) path-separator name is refused
+    with a plain error naming the problem, and the engine stays up (a 10,240-character track_add_midi name used
+    to segfault it)."""
+    bad = [("10240 chars", "A" * 10240, "too long"), ("256 bytes", "B" * 256, "too long"),
+           ("newline", "bad\nname", "control"), ("tab", "bad\tname", "control"), ("DEL", "bad\x7fname", "control")]
+    for tool, key, extra, is_file in NAME_TOOLS:
+        cases = list(bad)
+        if is_file:
+            cases += [("slash", "a/b", "separator|/"), ("backslash", "a\\b", "separator|backslash")]
+        for what, value, word in cases:
+            args = dict(extra)
+            args[key] = value
+            try:
+                res = mcp.call_raw(tool, args, timeout=11.0)
+            except Exception as e:
+                check(f"{label}: {tool} {what} answered", False, e)
+                return
+            err = res.get("error") or {}
+            msg = err.get("message", "")
+            if not msg and (res.get("result") or {}).get("isError"):
+                msg = json.dumps(res["result"].get("content"))
+            check(f"{label}: {tool} refuses a name with {what}", any(w in msg for w in word.split("|")), str(res)[:200])
+            if not mcp.alive():
+                check(f"{label}: engine alive after {tool} {what}", False, "engine stopped answering")
+                return
+    for tool, key, extra, is_file in NAME_TOOLS:
+        args = dict(extra)
+        args[key] = ""
+        if tool in ("track_rename", "session_rename", "session_save_as", "session_save_template", "markers_rename_by_name", "region_rename"):
+            res = mcp.call_raw(tool, args, timeout=11.0)
+            msg = (res.get("error") or {}).get("message", "")
+            check(f"{label}: {tool} refuses an empty name", "empty" in msg or "Missing" in msg or "required" in msg, str(res)[:200])
+    check(f"{label}: engine alive after the name checks", mcp.alive())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default=str(TOP / "hypnomix/engine/engine-dev"))
@@ -242,6 +297,7 @@ def main():
                 mcp.call_raw("track_delete", {"id": deleted_id})
             except Exception:
                 pass
+        name_checks(mcp, "populated_demo")
         fuzz_session(mcp, "populated_demo", scratch, deleted_id=deleted_id)
     finally:
         stop_engine(eng)

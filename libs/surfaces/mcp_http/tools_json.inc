@@ -8182,6 +8182,14 @@ R"mcp({
           },
           "io_latency_ms": {
             "type": "number"
+          },
+          "dsp_load": {
+            "type": "number",
+            "description": "Audio engine DSP load, percent of the cycle budget (0 to 100)."
+          },
+          "xruns": {
+            "type": "integer",
+            "description": "Xruns since the engine started."
           }
         },
         "additionalProperties": true
@@ -12718,6 +12726,72 @@ R"mcp({
           "undoable": {
             "type": "boolean"
           }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_autosave",
+      "description": "Write the session's current state to its recovery (.pending) file without saving: the session stays unsaved, keeps its snapshot name and the main session file is not touched. With path, the recovery file is also copied there. Safe while playing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Optional absolute file path to copy the recovery file to (never the session's own .ardour file)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "pendingPath": { "type": "string" },
+          "snapshotName": { "type": "string" },
+          "dirty": { "type": "boolean" },
+          "wasDirty": { "type": "boolean" },
+          "bytes": { "type": "integer" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_set_gain",
+      "description": "Set a track's fader in dB. A value outside the fader's range is clamped to it (use track_set_fader_db for an error instead).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Track id (or use name)." },
+          "track_id": { "type": "string" },
+          "trackId": { "type": "string" },
+          "name": { "type": "string", "description": "Track name, when no id is given." },
+          "db": { "type": "number", "description": "Gain in dB." },
+          "gain_db": { "type": "number" }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": { "type": "string" },
+          "name": { "type": "string" },
+          "requestedDb": { "type": "number" },
+          "db": { "type": "number" },
+          "clamped": { "type": "boolean" },
+          "fader": { "type": "object" },
+          "undoable": { "type": "boolean" }
         },
         "additionalProperties": true
       },

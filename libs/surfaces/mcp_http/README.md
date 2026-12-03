@@ -52,13 +52,16 @@ The server applies port changes immediately after committing the setting.
 - `session/export_mix`, `export/status` (Hypnomix)
 - `session/list_snapshots` (Hypnomix)
 - `session/get_card`, `session/set_card` (Hypnomix: the song card)
-- `engine/get_latency`, `track/get_latency` (Hypnomix: read-only latency and buffer info in samples and ms; `session/get_info` also includes `buffer_size`)
+- `engine/get_latency`, `track/get_latency` (Hypnomix: read-only latency and buffer info in samples and ms; `session/get_info` also includes `buffer_size`); `engine/get_latency` also reports `dsp_load` (percent of the cycle budget, 0 to 100) and `xruns` (since the engine started)
+- `session/autosave {path?}` (Hypnomix: writes the session's current state to its recovery file `<snapshot>.pending` with Ardour's pending save, so the session stays unsaved, keeps its snapshot name and the main `.ardour` file is not touched; with `path` the file is also copied there. Returns `{path, pendingPath, snapshotName, dirty, wasDirty, bytes}`. Safe while playing)
+- `track/set_gain {id|name, db}` (Hypnomix: the track's fader in dB, clamped to the fader's range; `clamped` says when it was)
 - `session/save_as`, `session/save_template`, `session/list_templates` (Hypnomix: Save As and session templates)
 
 ### Session Save As and Templates (Hypnomix)
 
 - `session_save_as(new_name, folder?, copy_media? = true, switch_to? = true)` saves a copy of the open session into `<folder>/<new_name>` (defaulting `folder` to the current session's parent directory), refusing if the target folder already exists. When `copy_media` is true, the audio inside the session folder is copied into the new folder (as the Save As dialog's default, files referenced from outside the session folder stay where they are; MIDI is always copied); when it is false, the copy uses the original session's audio in place; when `switch_to` is true, the open session switches to the new copy.
 - `session_save_template(name, description?, overwrite? = false)` saves the open session as a user session template under the user template directory, refusing an existing name unless `overwrite: true`.
+- Every tool that takes a new name (tracks, buses, sessions, snapshots, markers, regions, templates) refuses an empty one (where a name is required), one over 255 bytes, or one with control characters, and refuses `/` and `\` where the name becomes a file name (sessions, snapshots, templates). A tool handler that throws answers with a JSON-RPC error that names the tool; it never ends the engine.
 - `session_list_templates()` lists the user's saved session templates (`name`, `description`, and `path` relative to the user template folder; full home paths are never returned).
 - **Creating a new session from a template**: handled at engine launch by `hypnomix-engine` (or `hypnomix/engine/engine-dev` in a dev tree) with `--new --template <name|path>` (short flags `-n -t <name|path>`). Passing the relative template `name` (or `path` from `session_list_templates`) resolves inside the user template directory automatically, e.g.:
   ```bash
