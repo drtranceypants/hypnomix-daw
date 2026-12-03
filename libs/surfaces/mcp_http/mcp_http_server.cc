@@ -27010,29 +27010,50 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 			    std::string ("{\"content\":[{\"type\":\"text\",\"text\":\"") + json_escape (text) + "\"}]}");
 		}
 
-		std::string track_tool_response;
-		if (dispatch_track_tool_call (_session, tool_name, root, id, track_tool_response)) {
-			return track_tool_response;
-		}
-
-		std::string session_tool_response;
-		if (dispatch_session_tool_call (_session, tool_name, root, id, session_tool_response)) {
-			return session_tool_response;
+		/* Hypnomix: the upstream tool groups (track, session, markers, tracks, midi_region) change the session;
+		 * run them on the session's event loop (the engine's main thread), like the hx_ tools, never on this
+		 * service thread. Read-only names stay here so polls are not held up by a busy loop. Captures are by
+		 * value: after a timeout a started call may still finish on the loop after this frame is gone
+		 * (hx_run_on_ui only drops calls that have not started). */
+		{
+			static const std::set<std::string> upstream_reads = {
+				"track/get_info", "track/get_fader", "track/get_regions", "session/get_info", "markers/list",
+				"tracks/list", "midi_note/list", "midi_note/get_json", "region/get_info",
+			};
+			auto upstream = [] (ARDOUR::Session& s, const std::string& name, pt::ptree& r, const std::string& rid, std::string& out) {
+				try {
+					return dispatch_track_tool_call (s, name, r, rid, out) || dispatch_session_tool_call (s, name, r, rid, out)
+					       || dispatch_markers_tool_call (s, name, r, rid, out) || dispatch_tracks_tool_call (s, name, r, rid, out)
+					       || dispatch_midi_region_tool_call (s, name, r, rid, out);
+				} catch (pt::ptree_error const& e) { /* the same answer as the barrier below gives on this thread */
+					out = jsonrpc_error (rid, -32602, "Invalid params for " + name + ": " + e.what ());
+					return true;
+				}
+			};
+			if (upstream_reads.count (tool_name)) {
+				std::string out;
+				if (upstream (_session, tool_name, root, id, out)) {
+					return out;
+				}
+			} else {
+				std::shared_ptr<std::atomic<bool>> handled (new std::atomic<bool> (false));
+				ARDOUR::Session*                   sp  = &_session;
+				const std::string                  out = hx_run_on_ui (_event_loop, id, 30000, [sp, handled, tool_name, root, id, upstream] () mutable -> std::string {
+					std::string o;
+					if (upstream (*sp, tool_name, root, id, o)) {
+						handled->store (true);
+					}
+					return o;
+				});
+				if (handled->load () || !out.empty ()) { /* a reply, a timeout (-32001) or an exception (-32603) */
+					return out;
+				}
+			}
 		}
 
 		std::string transport_tool_response;
 		if (dispatch_transport_tool_call (_session, _event_loop, tool_name, root, id, transport_tool_response)) {
 			return transport_tool_response;
-		}
-
-		std::string markers_tool_response;
-		if (dispatch_markers_tool_call (_session, tool_name, root, id, markers_tool_response)) {
-			return markers_tool_response;
-		}
-
-		std::string tracks_tool_response;
-		if (dispatch_tracks_tool_call (_session, tool_name, root, id, tracks_tool_response)) {
-			return tracks_tool_response;
 		}
 
 		std::string plugin_tool_response;
@@ -27225,11 +27246,6 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_engine_tool_response; /* Hypnomix: autosave, track gain */
 		if (dispatch_hx_engine_tool_call (_session, _event_loop, tool_name, root, id, hx_engine_tool_response)) {
 			return hx_engine_tool_response;
-		}
-
-		std::string midi_region_tool_response;
-		if (dispatch_midi_region_tool_call (_session, tool_name, root, id, midi_region_tool_response)) {
-			return midi_region_tool_response;
 		}
 
 		return jsonrpc_error (id, -32602, "Unknown tool name");
