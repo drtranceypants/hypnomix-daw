@@ -95,9 +95,9 @@ jobs:
           uname -a
           test "$(uname -m)" = "x86_64"
 
-      - name: Cache MacPorts x86-64 dependency prefix
+      - name: Restore MacPorts x86-64 dependency prefix
         id: cache-macports
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /opt/local
           key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v2
@@ -152,6 +152,13 @@ jobs:
             libogg \
             libvorbis \
             libsamplerate
+
+      - name: Save MacPorts x86-64 dependency prefix
+        if: steps.cache-macports.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/local
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v2
 
       - name: Ensure ccache/cmake and compute cache keys
         id: cache-keys

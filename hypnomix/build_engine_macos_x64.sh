@@ -270,15 +270,26 @@ fi
 run_cmd ./waf build -j "$JOBS"
 
 # 2. Package app bundle and extract the self-contained HypnomixEngine kit
-# Note: osx_build may fail on GUI-only MacPorts dylibs (e.g. librsvg headerpad) after
-# staging the bundle; fix_bundle.py --engine-kit extracts only the headless engine closure.
-run_cmd bash -c "cd '$REPO_ROOT/tools/osx_packaging' && (./osx_build --hypnomix --public || true)"
+# Pass --nodmg so osx_build leaves the staged .app bundle in place instead of
+# packing it into a DMG and deleting it.
+run_cmd bash -c "cd '$REPO_ROOT/tools/osx_packaging' && (./osx_build --hypnomix --public --nodmg || true)"
 
-APP_BUNDLE="$REPO_ROOT/tools/osx_packaging/Hypnomix.app"
-if [ ! -d "$APP_BUNDLE" ] && [ -d "$REPO_ROOT/tools/osx_packaging/Ardour9.app" ]; then
-  APP_BUNDLE="$REPO_ROOT/tools/osx_packaging/Ardour9.app"
+APP_BUNDLE=""
+for candidate in \
+  "$REPO_ROOT/tools/osx_packaging/Hypnomix.app" \
+  "$REPO_ROOT/tools/osx_packaging/Ardour9.app" \
+  "$REPO_ROOT/tools/osx_packaging"/*/Hypnomix.app \
+  "$REPO_ROOT/tools/osx_packaging"/*/Ardour9.app; do
+  if [ -d "$candidate/Contents" ]; then
+    APP_BUNDLE="$candidate"
+    break
+  fi
+done
+if [ -z "$APP_BUNDLE" ] && [ "$DRY_RUN" -eq 0 ]; then
+  echo "ERROR: could not find packaged .app bundle under $REPO_ROOT/tools/osx_packaging" >&2
+  exit 1
 fi
-run_cmd python3 "$REPO_ROOT/hypnomix/fix_bundle.py" "$APP_BUNDLE" --engine-kit "$OUTPUT_DIR"
+run_cmd python3 "$REPO_ROOT/hypnomix/fix_bundle.py" "${APP_BUNDLE:-$REPO_ROOT/tools/osx_packaging/Hypnomix.app}" --engine-kit "$OUTPUT_DIR"
 
 # 3. Copy any externally built x86_64 LV2 bundles (dragonfly, sfizz) into kit lib/LV2
 if [ -n "$EXTRA_LV2_DIR" ] && [ -d "$EXTRA_LV2_DIR" ]; then
