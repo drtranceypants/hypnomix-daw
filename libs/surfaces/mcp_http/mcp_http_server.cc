@@ -31,7 +31,11 @@
 #include <cairo.h>
 #include <cairomm/context.h>
 #include <cairomm/surface.h>
+#ifdef _WIN32
+#include <pangomm/wrap_init.h>
+#else
 #include <pangomm/init.h>
+#endif
 #include <pangomm/layout.h>
 #include <pango/pangocairo.h>
 
@@ -14656,7 +14660,11 @@ hx_bind_lua_cairo (lua_State* L)
 {
 	/* The headless engine has no gtkmm, so pangomm's wrappers are not registered yet: without this,
 	 * Glib::wrap (PangoLayout*) returns null and a script using Cairo.PangoLayout crashes the engine. */
+#ifdef _WIN32
+	static const bool pangomm_ready = (Glib::init (), Pango::wrap_init (), true);
+#else
 	static const bool pangomm_ready = (Pango::init (), true);
+#endif
 	(void) pangomm_ready;
 
 	luabridge::getGlobalNamespace (L)
