@@ -24214,6 +24214,22 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		return jsonrpc_error (id, -32602, "Provide at least one item in edits or add");
 	}
 
+	bool track_mpe_on = false;
+	if (const std::shared_ptr<ARDOUR::Playlist> pl = midi_region->playlist ()) {
+		const std::shared_ptr<ARDOUR::RouteList const> routes = _session.get_routes ();
+		if (routes) {
+			for (const auto& route : *routes) {
+				const std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route);
+				if (mt && mt->playlist () == pl) {
+					track_mpe_on = mt->mpe ().on ();
+					break;
+				}
+			}
+		}
+	}
+	const std::optional<bool> carry_expr_opt   = get_optional_std<bool> (root, "params.arguments.carry_expression");
+	const bool                carry_expression = carry_expr_opt ? *carry_expr_opt : track_mpe_on;
+
 	struct PlannedNoteEdit {
 		Evoral::event_id_t                             note_id;
 		std::shared_ptr<Evoral::Note<Temporal::Beats>> note;
@@ -24465,6 +24481,20 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 			}
 		}
 
+		if (!invalid_edit && carry_expression && channel != (int)note->channel ()) {
+			const Temporal::Beats new_end = start_source + length_source;
+			for (const auto& other : model->notes ()) {
+				if (!other || other->id () == note_id) {
+					continue;
+				}
+				if ((int)other->channel () == channel && other->time () < new_end && other->end_time () > start_source) {
+					invalid_edit   = true;
+					invalid_reason = "target channel already has a sounding note during that span";
+					break;
+				}
+			}
+		}
+
 		if (invalid_edit) {
 			std::ostringstream w;
 			w << "Edit " << edit_index << " for noteId " << note_id << " skipped: " << invalid_reason;
@@ -24557,8 +24587,113 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		}
 	}
 
+	size_t expr_moved_count   = 0;
+	size_t expr_deleted_count = 0;
+
 	const size_t queued_count = planned.size () + planned_adds.size ();
 	if (queued_count > 0) {
+		struct ExprSpan {
+			Temporal::Beats old_start;
+			Temporal::Beats old_end;
+			bool            include_end;
+			bool            remove;
+			Temporal::Beats new_start;
+			uint8_t         new_channel;
+		};
+
+		const std::pair<uint32_t, uint32_t> expr_types[3] = {
+			{ ARDOUR::MidiPitchBenderAutomation, 0 },
+			{ ARDOUR::MidiChannelPressureAutomation, 0 },
+			{ ARDOUR::MidiCCAutomation, 74 },
+		};
+
+		std::map<Evoral::Parameter, std::vector<ExprSpan>>                          expr_spans;
+		std::map<Evoral::Parameter, std::vector<std::pair<Temporal::Beats, double>>> expr_remaining;
+		std::map<Evoral::Parameter, std::vector<std::pair<Temporal::Beats, double>>> expr_to_add;
+		std::set<Evoral::Parameter>                                                 expr_modified;
+
+		if (carry_expression) {
+			for (size_t i = 0; i < planned.size (); ++i) {
+				const PlannedNoteEdit& e = planned[i];
+				if (!e.remove && !e.change_start && !e.change_channel) {
+					continue;
+				}
+				const Temporal::Beats old_start = e.note->time ();
+				const Temporal::Beats old_end   = e.note->end_time ();
+				const uint8_t         old_ch    = e.note->channel ();
+
+				bool include_end = true;
+				for (const auto& other : model->notes ()) {
+					if (other && other->id () != e.note_id && other->channel () == old_ch && other->time () == old_end) {
+						include_end = false;
+						break;
+					}
+				}
+
+				ExprSpan sp;
+				sp.old_start   = old_start;
+				sp.old_end     = old_end;
+				sp.include_end = include_end;
+				sp.remove      = e.remove;
+				sp.new_start   = e.start_value;
+				sp.new_channel = e.channel_value;
+
+				for (const auto& et : expr_types) {
+					Evoral::Parameter src_param (et.first, old_ch, et.second);
+					expr_spans[src_param].push_back (sp);
+				}
+			}
+
+			for (const auto& kv : expr_spans) {
+				const Evoral::Parameter&         src_param = kv.first;
+				const std::vector<ExprSpan>&     spans     = kv.second;
+				std::shared_ptr<Evoral::Control> ctl       = model->control (src_param, false);
+				if (!ctl || !ctl->list ()) {
+					continue;
+				}
+				std::shared_ptr<ARDOUR::AutomationList> al = std::dynamic_pointer_cast<ARDOUR::AutomationList> (ctl->list ());
+				if (!al || al->empty ()) {
+					continue;
+				}
+
+				std::vector<std::pair<Temporal::Beats, double>> kept;
+				bool                                            any_removed = false;
+
+				for (auto it = al->begin (); it != al->end (); ++it) {
+					const Temporal::Beats t = (*it)->when.beats ();
+					const double          v = (*it)->value;
+
+					const ExprSpan* matched = nullptr;
+					for (const auto& sp : spans) {
+						if (t >= sp.old_start && (t < sp.old_end || (sp.include_end && t == sp.old_end))) {
+							matched = &sp;
+							break;
+						}
+					}
+
+					if (!matched) {
+						kept.emplace_back (t, v);
+					} else {
+						any_removed = true;
+						if (matched->remove) {
+							++expr_deleted_count;
+						} else {
+							const Temporal::Beats new_t = matched->new_start + (t - matched->old_start);
+							Evoral::Parameter     dst_param (src_param.type (), matched->new_channel, src_param.id ());
+							expr_to_add[dst_param].emplace_back (new_t, v);
+							expr_modified.insert (dst_param);
+							++expr_moved_count;
+						}
+					}
+				}
+
+				if (any_removed) {
+					expr_remaining[src_param] = std::move (kept);
+					expr_modified.insert (src_param);
+				}
+			}
+		}
+
 		ARDOUR::MidiModel::NoteDiffCommand* cmd = model->new_note_diff_command ("edit midi notes");
 		for (size_t i = 0; i < planned.size (); ++i) {
 			const PlannedNoteEdit& e = planned[i];
@@ -24589,7 +24724,55 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		for (size_t i = 0; i < planned_adds.size (); ++i) {
 			cmd->add (planned_adds[i]);
 		}
-		model->apply_diff_command_as_commit (_session, cmd);
+
+		if (expr_modified.empty ()) {
+			model->apply_diff_command_as_commit (_session, cmd);
+		} else {
+			_session.begin_reversible_command ("edit midi notes");
+			model->apply_diff_command_as_subcommand (_session, cmd);
+
+			for (const Evoral::Parameter& param : expr_modified) {
+				std::shared_ptr<Evoral::Control>        ctl = model->control (param, true);
+				std::shared_ptr<ARDOUR::AutomationList> al  = ctl ? std::dynamic_pointer_cast<ARDOUR::AutomationList> (ctl->list ()) : std::shared_ptr<ARDOUR::AutomationList> ();
+				if (!al) {
+					continue;
+				}
+
+				std::vector<std::pair<Temporal::Beats, double>> final_pts;
+				auto                                            rem_it = expr_remaining.find (param);
+				if (rem_it != expr_remaining.end ()) {
+					final_pts = rem_it->second;
+				} else {
+					for (auto it = al->begin (); it != al->end (); ++it) {
+						final_pts.emplace_back ((*it)->when.beats (), (*it)->value);
+					}
+				}
+
+				auto add_it = expr_to_add.find (param);
+				if (add_it != expr_to_add.end ()) {
+					final_pts.insert (final_pts.end (), add_it->second.begin (), add_it->second.end ());
+				}
+
+				std::stable_sort (final_pts.begin (), final_pts.end (),
+				                  [] (const std::pair<Temporal::Beats, double>& a, const std::pair<Temporal::Beats, double>& b) {
+					                  return a.first < b.first;
+				                  });
+
+				XMLNode& before = al->get_state ();
+				al->freeze ();
+				al->clear ();
+				for (const auto& pt : final_pts) {
+					al->fast_simple_add (Temporal::timepos_t (pt.first), pt.second);
+				}
+				al->thaw ();
+				XMLNode& after = al->get_state ();
+				_session.add_command (new MementoCommand<ARDOUR::AutomationList> (*al.get (), &before, &after));
+			}
+
+			_session.commit_reversible_command ();
+			model->set_edited (true);
+			model->ContentsChanged (); /* EMIT SIGNAL */
+		}
 	}
 
 	size_t                          added_count    = 0;
@@ -24694,6 +24877,9 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	           << ",\"notFound\":" << not_found_ids.size ()
 	           << ",\"invalid\":" << invalid_count
 	           << ",\"rejected\":" << rejected_count
+	           << ",\"carryExpression\":" << (carry_expression ? "true" : "false")
+	           << ",\"expressionPointsMoved\":" << expr_moved_count
+	           << ",\"expressionPointsDeleted\":" << expr_deleted_count
 	           << "}"
 	           << ",\"added\":[";
 	for (size_t i = 0; i < added_notes_json.size (); ++i) {

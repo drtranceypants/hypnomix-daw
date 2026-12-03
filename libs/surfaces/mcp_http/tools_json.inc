@@ -3131,6 +3131,10 @@ R"mcp({
           "regionId": {
             "type": "string"
           },
+          "carry_expression": {
+            "type": "boolean",
+            "description": "Move or delete pitch bend, channel pressure, and CC 74 (slide) points on the note's channel within the note's span together with the note. Defaults to true when the track has MPE enabled, false otherwise."
+          },
           "edits": {
             "type": "array",
             "items": {
