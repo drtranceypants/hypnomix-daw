@@ -26647,7 +26647,7 @@ dispatch_midi_region_tool_call (ARDOUR::Session& session, const std::string& too
 	return false;
 }
 
-/* ==== Hypnomix engine tools: session_session_autosave ==== */
+/* ==== Hypnomix engine tools: session_autosave, track_set_gain, and the xrun counter behind engine_get_latency ==== */
 
 /* session_autosave {path?}: write the session's current state to Ardour's own recovery file (<snapshot>.pending)
  * with a pending save. The session stays dirty, keeps its snapshot name and the main .ardour file is not touched.
@@ -26733,11 +26733,87 @@ hx_session_autosave (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::p
 	});
 }
 
+/* track_set_gain {id|track_id|trackId|name, db|gain_db}: the track's fader in dB, clamped to the fader's range. */
+static std::string
+hx_track_set_gain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "id", "track_id", "trackId", "name", "db", "gain_db" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::string rid  = hx_arg_string (root, { "id", "track_id", "trackId" }).value_or ("");
+	const std::string rnm  = hx_arg_string (root, { "name" }).value_or ("");
+	if (rid.empty () && rnm.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing id (or name) of the track");
+	}
+	const std::optional<std::string> db_s = hx_arg_string (root, { "db", "gain_db" });
+	if (!db_s || db_s->empty ()) {
+		return jsonrpc_error (id, -32602, "Missing db");
+	}
+	double db = 0.0;
+	try {
+		size_t used = 0;
+		db          = std::stod (*db_s, &used);
+		if (used != db_s->size ()) {
+			throw std::invalid_argument ("trailing");
+		}
+	} catch (...) {
+		return jsonrpc_error (id, -32602, "db must be a number");
+	}
+	if (std::isnan (db)) {
+		return jsonrpc_error (id, -32602, "db must be a number");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, rid, rnm, db] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route;
+		if (!rid.empty ()) {
+			route = route_by_mcp_id (*sess, rid);
+		}
+		if (!route && !rnm.empty ()) {
+			route = sess->route_by_name (rnm);
+		}
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found");
+		}
+		std::shared_ptr<ARDOUR::AutomationControl> gain = route->gain_control ();
+		if (!gain) {
+			return jsonrpc_error (id, -32602, "Track has no gain control");
+		}
+		if (std::string err = hx_control_automation_block_error (*sess, gain, "Fader", id); !err.empty ()) {
+			return err;
+		}
+		/* same mapping as track_set_fader_db, but a value outside the fader's range is clamped, not refused */
+		const double want    = db_to_gain_with_floor (std::max (-193.0, std::min (6.0, db)));
+		const double applied = std::max (gain->lower (), std::min (gain->upper (), want));
+		hx_auto_touch_set_value (*sess, gain, applied, PBD::Controllable::NoGroup);
+
+		double now_db = -193.0;
+		if (gain->get_value () > 0.0) {
+			now_db = accurate_coefficient_to_dB (gain->get_value ());
+			if (!std::isfinite (now_db)) {
+				now_db = -193.0;
+			}
+		}
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"requestedDb\":" << normalized_db_value (db)
+		   << ",\"db\":" << normalized_db_value (now_db)
+		   << ",\"clamped\":" << ((db < -193.0 || db > 6.0 || applied != want) ? "true" : "false")
+		   << ",\"fader\":" << track_fader_json (route)
+		   << ",\"undoable\":false}";
+		return hx_result (id, "Track gain set", ss.str ());
+	});
+}
+
 static bool
 dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	if (tool_name == "session/autosave" || tool_name == "session_autosave") {
 		response = hx_guarded (id, [&] () { return hx_session_autosave (session, loop, root, id); });
+	} else if (tool_name == "track/set_gain" || tool_name == "track_set_gain") {
+		response = hx_guarded (id, [&] () { return hx_track_set_gain (session, loop, root, id); });
 	} else {
 		return false;
 	}
@@ -27036,7 +27112,7 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 			return hx_midi_cc_tool_response;
 		}
 
-		std::string hx_engine_tool_response; /* Hypnomix: autosave */
+		std::string hx_engine_tool_response; /* Hypnomix: autosave, track gain */
 		if (dispatch_hx_engine_tool_call (_session, _event_loop, tool_name, root, id, hx_engine_tool_response)) {
 			return hx_engine_tool_response;
 		}

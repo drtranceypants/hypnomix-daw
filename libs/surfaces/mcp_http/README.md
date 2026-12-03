@@ -54,6 +54,7 @@ The server applies port changes immediately after committing the setting.
 - `session/get_card`, `session/set_card` (Hypnomix: the song card)
 - `engine/get_latency`, `track/get_latency` (Hypnomix: read-only latency and buffer info in samples and ms; `session/get_info` also includes `buffer_size`)
 - `session/autosave {path?}` (Hypnomix: writes the session's current state to its recovery file `<snapshot>.pending` with Ardour's pending save, so the session stays unsaved, keeps its snapshot name and the main `.ardour` file is not touched; with `path` the file is also copied there. Returns `{path, pendingPath, snapshotName, dirty, wasDirty, bytes}`. Safe while playing)
+- `track/set_gain {id|name, db}` (Hypnomix: the track's fader in dB, clamped to the fader's range; `clamped` says when it was)
 - `session/save_as`, `session/save_template`, `session/list_templates` (Hypnomix: Save As and session templates)
 
 ### Session Save As and Templates (Hypnomix)

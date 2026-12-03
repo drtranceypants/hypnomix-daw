@@ -12758,6 +12758,40 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "track_set_gain",
+      "description": "Set a track's fader in dB. A value outside the fader's range is clamped to it (use track_set_fader_db for an error instead).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Track id (or use name)." },
+          "track_id": { "type": "string" },
+          "trackId": { "type": "string" },
+          "name": { "type": "string", "description": "Track name, when no id is given." },
+          "db": { "type": "number", "description": "Gain in dB." },
+          "gain_db": { "type": "number" }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "trackId": { "type": "string" },
+          "name": { "type": "string" },
+          "requestedDb": { "type": "number" },
+          "db": { "type": "number" },
+          "clamped": { "type": "boolean" },
+          "fader": { "type": "object" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }

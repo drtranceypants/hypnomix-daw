@@ -7,6 +7,7 @@ Checks, on a new Demo session:
   autosave   session_autosave writes <snapshot>.pending, leaves the session dirty, keeps the snapshot name and does not
              touch the main .ardour file; with path it also writes a copy there; refuses the session's own file and a
              relative path; works while the transport is rolling
+  gain       track_set_gain by id and by name, clamps to the fader's range, refuses a missing track and a bad number
 Exit status: number of failed checks.
 """
 import argparse
@@ -166,6 +167,23 @@ def main():
 
         m.call("session_save")
         check("autosave: a normal save still works and writes the main file", sha(main_file) != main_hash)
+
+        # ---------------------------------------------------------------- track_set_gain
+        t = m.call("tracks_add", {"name": "GainTrack", "type": "audio", "inputChannels": 1, "outputChannels": 2})
+        tid = (t.get("tracks") or [t])[0].get("id") or t.get("id")
+        if not tid:
+            tid = next(x["id"] for x in m.call("tracks_list").get("tracks", []) if x.get("name") == "GainTrack")
+        g = m.call("track_set_gain", {"id": str(tid), "db": -6})
+        check("gain: set -6 dB by id", abs(g.get("db", 99) + 6.0) < 0.1 and g.get("clamped") is False, g)
+        f = m.call("track_get_fader", {"id": str(tid)})
+        check("gain: track_get_fader agrees", abs(float(f.get("db", 99)) + 6.0) < 0.1, f)
+        g = m.call("track_set_gain", {"name": "GainTrack", "db": 20})
+        check("gain: +20 dB is clamped to the fader range, by name", g.get("clamped") is True and 5.9 <= g.get("db", 0) <= 6.1, g)
+        g = m.call("track_set_gain", {"id": str(tid), "gain_db": -400})
+        check("gain: far below the floor is clamped to silence", g.get("clamped") is True and g.get("db") <= -190, g)
+        check("gain: unknown track refused", "not found" in m.error("track_set_gain", {"id": "99999999", "db": 0}).lower())
+        check("gain: non-number refused", "number" in m.error("track_set_gain", {"id": str(tid), "db": "loud"}))
+        check("gain: missing db refused", "Missing db" in m.error("track_set_gain", {"id": str(tid)}))
 
     finally:
         stop(eng)
