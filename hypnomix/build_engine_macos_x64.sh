@@ -81,7 +81,7 @@ run_cmd() {
 verify_kit_x86_64() {
   local kit="$1"
   echo "==> Verifying x86_64 architecture, self-containment, and app kit layout: $kit"
-  run_cmd python3 "$REPO_ROOT/hypnomix/fix_bundle.py" --check-kit "$kit" --arch x86_64
+  run_cmd python3 "$REPO_ROOT/hypnomix/fix_bundle.py" --check-kit "$kit" --arch x86_64 --max-minos 11.0
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] check otool -L (no /opt/local or /opt/homebrew), minos 11.0, backends, share/scripts, COPYING, SOURCE.txt, symlinks, home paths"
     return 0
@@ -157,18 +157,37 @@ for p in kit.rglob("*"):
 if bad_deps:
     errors.append(f"forbidden /opt/local or /opt/homebrew refs: {bad_deps[:5]}")
 
-# 6. Minimum macOS deployment target <= 11.0 on hypnomix-engine
-otool_l = subprocess.run(["otool", "-l", str(kit / "lib" / "hypnomix-engine")], capture_output=True, text=True).stdout
-m_minos = re.search(r"minos\s+(\d+)\.(\d+)", otool_l)
-if not m_minos:
-    m_minos = re.search(r"cmd LC_VERSION_MIN_MACOSX[\s\S]{0,120}?version\s+(\d+)\.(\d+)", otool_l)
-if m_minos:
-    maj, minv = int(m_minos.group(1)), int(m_minos.group(2))
-    print(f"hypnomix-engine min macOS: {maj}.{minv}")
-    if (maj, minv) > (11, 0):
-        errors.append(f"hypnomix-engine min macOS is {maj}.{minv}, expected <= 11.0")
-else:
-    errors.append("could not determine min macOS version from otool -l")
+# 6. Minimum macOS deployment target <= 11.0 on EVERY Mach-O in the kit
+minos_counts = {}
+bad_minos = []
+highest_minos = None
+for p in sorted(kit.rglob("*")):
+    if not p.is_file() or p.is_symlink():
+        continue
+    try:
+        head = p.read_bytes()[:4]
+    except OSError:
+        continue
+    if head not in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        continue
+    otool_l = subprocess.run(["otool", "-l", str(p)], capture_output=True, text=True).stdout
+    m_minos = re.search(r"LC_BUILD_VERSION[\s\S]{0,200}?minos\s+(\d+)\.(\d+)", otool_l)
+    if not m_minos:
+        m_minos = re.search(r"cmd LC_VERSION_MIN_MACOSX[\s\S]{0,120}?version\s+(\d+)\.(\d+)", otool_l)
+    if m_minos:
+        ver = (int(m_minos.group(1)), int(m_minos.group(2)))
+        ver_s = f"{ver[0]}.{ver[1]}"
+        minos_counts[ver_s] = minos_counts.get(ver_s, 0) + 1
+        if highest_minos is None or ver > highest_minos:
+            highest_minos = ver
+        if ver > (11, 0):
+            bad_minos.append(f"{p.relative_to(kit)} ({ver_s})")
+    else:
+        bad_minos.append(f"{p.relative_to(kit)} (unknown)")
+if highest_minos is not None:
+    print(f"Kit min macOS distribution: {sorted(minos_counts.items())}, highest: {highest_minos[0]}.{highest_minos[1]}")
+if bad_minos:
+    errors.append(f"Mach-Os with min macOS > 11.0 ({len(bad_minos)}): {bad_minos[:10]}")
 
 # 7. No /Users/<name>/ home paths in any file (required by engine_addon.kit_problems)
 home_rx = re.compile(rb"/Users/(?!Shared/)[A-Za-z0-9._-]+/")
@@ -333,7 +352,7 @@ verify_kit_x86_64 "$OUTPUT_DIR"
 # 8. Create tarball (kit root contents directly at archive root, matching engine_addon.py) and record sha256
 run_cmd tar -czf "$TARBALL" -C "$OUTPUT_DIR" bin lib share COPYING SOURCE.txt
 if [ "$DRY_RUN" -eq 0 ]; then
-  shasum -a 256 "$TARBALL" | tee "${TARBALL}.sha256"
+  (cd "$(dirname "$TARBALL")" && shasum -a 256 "$(basename "$TARBALL")") | tee "${TARBALL}.sha256"
   ls -lh "$TARBALL"
 else
   echo "[dry-run] shasum -a 256 $TARBALL > ${TARBALL}.sha256"

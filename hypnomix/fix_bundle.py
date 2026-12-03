@@ -31,6 +31,7 @@ binary in DIR/lib and nothing needs rewriting. An app embeds it as Contents/Reso
 Contents/Resources/engine/bin/hypnomix-engine. --check-kit DIR only checks an existing kit.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,15 @@ def rpaths(p):
                 if k.startswith("path "):
                     out.append(k[5:].rsplit(" (offset", 1)[0])
     return out
+
+
+def macho_minos(p):
+    """Return (major, minor) minimum macOS version from otool -l, or None."""
+    out = run("otool", "-l", str(p)).stdout
+    m = re.search(r"LC_BUILD_VERSION[\s\S]{0,200}?minos\s+(\d+)\.(\d+)", out)
+    if not m:
+        m = re.search(r"cmd LC_VERSION_MIN_MACOSX[\s\S]{0,120}?version\s+(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def find_in_brew(name):
@@ -319,9 +329,10 @@ def make_kit(app, kit):
     return 1 if problems else 0
 
 
-def check_kit(kit, quiet=False, expect_arch=None):
+def check_kit(kit, quiet=False, expect_arch=None, max_minos=None):
     """every load command and rpath of every Mach-O file stays inside the kit or the system"""
     klib, problems = kit / "lib", []
+    max_minos_tuple = tuple(int(x) for x in max_minos.split(".")[:2]) if max_minos else None
     for f in machos(kit):
         oid = own_id(f)
         for d in deps(f):
@@ -339,6 +350,12 @@ def check_kit(kit, quiet=False, expect_arch=None):
             archs = run("lipo", "-archs", str(f)).stdout.strip().split()
             if archs != [expect_arch]:
                 problems.append(f"{f.relative_to(kit)} has archs {archs}, expected [{expect_arch}]")
+        if max_minos_tuple:
+            m = macho_minos(f)
+            if m is None:
+                problems.append(f"{f.relative_to(kit)} has unknown minos, expected <= {max_minos}")
+            elif m > max_minos_tuple:
+                problems.append(f"{f.relative_to(kit)} has minos {m[0]}.{m[1]}, expected <= {max_minos}")
         if run("codesign", "--verify", str(f)).returncode != 0:
             problems.append(f"{f.relative_to(kit)} is not validly signed")
     if not quiet:
@@ -367,8 +384,9 @@ def main():
 
     kit, check_only = opt("--engine-kit"), opt("--check-kit")
     expect_arch = opt_str("--arch")
+    max_minos = opt_str("--max-minos")
     if check_only:
-        return 1 if check_kit(check_only, expect_arch=expect_arch) else 0
+        return 1 if check_kit(check_only, expect_arch=expect_arch, max_minos=max_minos) else 0
     check = "--check" in args
     args = [a for a in args if a != "--check"]
     if not args:

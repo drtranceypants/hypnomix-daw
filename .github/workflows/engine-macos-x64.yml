@@ -56,7 +56,7 @@ jobs:
   build-and-test-macos-x64:
     name: Build & Smoke-Test macOS x86-64 Engine Kit (Intel)
     runs-on: macos-15-intel
-    timeout-minutes: 120
+    timeout-minutes: 240
 
     steps:
       - name: Checkout engine source
@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-${{ inputs.macports_version || '2.10.5' }}-v2
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v1
 
       - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
         if: steps.cache-macports.outputs.cache-hit != 'true'
@@ -112,11 +112,19 @@ jobs:
           curl -fSL "https://github.com/macports/macports-base/releases/download/v${MP_VER}/${PKG}" -o "/tmp/${PKG}"
           sudo installer -pkg "/tmp/${PKG}" -target /
           rm -f "/tmp/${PKG}"
+          # Build every bundled third-party library from source targeting macOS 11.0 (no 15.0 binary bottles)
+          # and avoid X11 by selecting Quartz for cairo/pango.
+          sudo tee -a /opt/local/etc/macports/macports.conf >/dev/null <<'EOF'
+          macosx_deployment_target 11.0
+          buildfromsource always
+          EOF
+          sudo tee -a /opt/local/etc/macports/variants.conf >/dev/null <<'EOF'
+          -x11 +quartz
+          EOF
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
           sudo port -N selfupdate
           sudo port -N install \
             pkgconfig \
-            cmake \
             boost181 \
             glib2 \
             glibmm-2.4 \
@@ -136,27 +144,24 @@ jobs:
             sord \
             serd \
             lv2 \
-            aubio \
             liblo \
             taglib \
-            libusb \
             libwebsockets \
             curl \
             flac \
             libogg \
             libvorbis \
-            libsamplerate \
-            raptor2 \
-            cppunit
+            libsamplerate
 
-      - name: Install ccache (MacPorts) and compute cache keys
+      - name: Ensure ccache/cmake and compute cache keys
         id: cache-keys
         run: |
           set -euo pipefail
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
           if ! command -v ccache >/dev/null 2>&1; then
-            sudo port -N install ccache || echo "::warning::ccache install failed; building without compiler cache"
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || echo "::warning::ccache install failed; building without compiler cache"
           fi
+          command -v cmake >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake
           echo "clang=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
           DRAGONFLY_REV="3.2.10"
           SFIZZ_REV="$(git ls-remote https://github.com/sfztools/sfizz-ui.git HEAD | cut -f1)"
@@ -168,7 +173,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.EXTRA_LV2_DIR }}
-          key: lv2-x86_64-sequoia-clang${{ steps.cache-keys.outputs.clang }}-${{ steps.cache-keys.outputs.lv2 }}-v2
+          key: lv2-x86_64-sequoia-minos11-clang${{ steps.cache-keys.outputs.clang }}-${{ steps.cache-keys.outputs.lv2 }}-v1
 
       - name: Restore ccache
         uses: actions/cache/restore@v4
@@ -201,6 +206,23 @@ jobs:
               sudo install_name_tool -id /opt/local/lib/libvamp-sdk.so /opt/local/lib/libvamp-sdk.so && \
               sudo install_name_tool -id /opt/local/lib/libvamp-hostsdk.so /opt/local/lib/libvamp-hostsdk.so && \
               test -f /opt/local/lib/pkgconfig/vamp-sdk.pc)
+          fi
+
+          # aubio 0.4.9 from source without ffmpeg (MacPorts aubio pulls in ffmpeg + video codecs)
+          if ! pkg-config --exists aubio; then
+            git clone --depth 1 --branch 0.4.9 https://github.com/aubio/aubio.git /tmp/lv2-build/aubio
+            curl -fSL https://waf.io/waf-2.1.4 -o /tmp/lv2-build/aubio/waf
+            (cd /tmp/lv2-build/aubio && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
+              python3 ./waf configure --prefix=/opt/local \
+                --disable-avcodec --disable-jack --disable-sndfile \
+                --disable-samplerate --disable-fftw3 --disable-fftw3f \
+                --enable-accelerate --disable-docs && \
+              python3 ./waf build --notests -j"$(sysctl -n hw.ncpu)" && \
+              sudo python3 ./waf install --notests && \
+              test -f /opt/local/lib/pkgconfig/aubio.pc)
           fi
 
           if [ "$LV2_CACHE_HIT" = "true" ] && [ -n "$(ls -A "$EXTRA_LV2_DIR")" ]; then
@@ -312,7 +334,7 @@ jobs:
 
       - name: Show ccache statistics
         if: ${{ !cancelled() }}
-        run: /opt/local/bin/ccache -s || true
+        run: ccache -s || true
 
       - name: Save ccache
         if: ${{ !cancelled() }}
