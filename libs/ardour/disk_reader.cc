@@ -33,6 +33,7 @@
 #include "ardour/midi_playlist.h"
 #include "ardour/midi_ring_buffer.h"
 #include "ardour/midi_track.h"
+#include "ardour/mpe.h"
 #include "ardour/pannable.h"
 #include "ardour/playlist.h"
 #include "ardour/playlist_factory.h"
@@ -65,10 +66,15 @@ DiskReader::DiskReader (Session& s, Track& t, string const& str, Temporal::TimeD
 	, last_refill_loop_start (0)
 	, _midi_catchup (false)
 	, _need_midi_catchup (false)
+	, _have_locate_chase (false)
+	, _need_loop_wrap_reset (false)
+	, _loop_state_seq (0)
 {
 	file_sample[DataType::AUDIO] = 0;
 	file_sample[DataType::MIDI]  = 0;
 	_pending_overwrite.store (OverwriteReason (0));
+	memset (&_loop_state, 0, sizeof (_loop_state));
+	_loop_state.valid = false;
 }
 
 DiskReader::~DiskReader ()
@@ -195,12 +201,16 @@ DiskReader::realtime_handle_transport_stopped ()
 	 * MidiTrack::realtime_handle_transport_stopped() which will call
 	 * ::resolve_tracker() and put the output in its _immediate_events store.
 	 */
+
+	/* HypnoMix: a loop wrap deferred to the next cycle must not fire when rolling starts again */
+	_need_loop_wrap_reset = false;
 }
 
 void
 DiskReader::realtime_locate (bool for_loop_end)
 {
 	if (!for_loop_end) {
+		_need_loop_wrap_reset = false;
 		MidiTrack* mt = dynamic_cast<MidiTrack*> (&_track);
 		_tracker.resolve_notes (mt->immediate_events (), 0);
 	}
@@ -210,6 +220,7 @@ void
 DiskReader::clear_midi_chase ()
 {
 	_locate_tracker.reset ();
+	_have_locate_chase = false;
 }
 
 void
@@ -221,6 +232,8 @@ DiskReader::midi_chase (samplepos_t spos)
 	}
 
 	clear_midi_chase ();
+
+	bool chased = false;
 
 	if (rtmb) {
 		for (size_t n = 0; n < rtmb->size(); ++n) {
@@ -242,9 +255,13 @@ DiskReader::midi_chase (samplepos_t spos)
 					continue;
 				}
 				_locate_tracker.track (buf);
+				chased = true;
 			}
 		}
 	}
+
+	/* publish only once the tracker is complete: the process thread flushes it when this is set */
+	_have_locate_chase.store (chased);
 }
 
 float
@@ -869,6 +886,11 @@ DiskReader::overwrite_existing_buffers ()
 		}
 	}
 
+	/* HypnoMix: the loop range or the MIDI data may have changed */
+	if (_playlists[DataType::MIDI]) {
+		update_loop_start_state ();
+	}
+
 	DEBUG_TRACE (DEBUG::DiskIO, string_compose ("'%1': Clear _pending_overwrite\n", owner ()->name ()));
 	_pending_overwrite.store (OverwriteReason (0));
 
@@ -879,6 +901,12 @@ int
 DiskReader::seek (samplepos_t sample, bool complete_refill)
 {
 	/* called via non_realtime_locate() from butler thread */
+
+	/* HypnoMix: a locate (including the one that starts loop playback) refreshes
+	 * the controller state restored at each loop wrap */
+	if (_playlists[DataType::MIDI]) {
+		update_loop_start_state ();
+	}
 
 	int ret = -1;
 
@@ -1513,6 +1541,181 @@ DiskReader::resolve_tracker (Evoral::EventSink<samplepos_t>& buffer, samplepos_t
 	_tracker.resolve_notes (buffer, time);
 }
 
+void
+DiskReader::update_loop_start_state ()
+{
+	/* butler thread (seek, overwrite_existing_buffers), or a non-process thread while the butler is
+	 * idle (export start). Never the process thread: this scans the region data. */
+	LoopStartState st;
+	memset (&st, 0, sizeof (st));
+	st.valid = false;
+
+	Location*     loc  = _loop_location;
+	RTMidiBuffer* rtmb = rt_midibuffer ();
+
+	if (loc && rtmb && !rtmb->reversed ()) {
+		st.valid = true;
+		st.start = loc->start_sample ();
+		st.end   = loc->end_sample ();
+		memset (st.control, 0x80, sizeof (st.control));
+		memset (st.program, 0x80, sizeof (st.program));
+		memset (st.pressure, 0x80, sizeof (st.pressure));
+		for (int c = 0; c < 16; ++c) {
+			st.bender[c] = 0x8000;
+		}
+
+		/* An MPE track starts every pass clean on the zone's channels: bend centred, no pressure,
+		 * CC 74 at 64 (the stop reset's values), unless the data set something before loop start. */
+		MidiTrack* mt = dynamic_cast<MidiTrack*> (&_track);
+		if (mt) {
+			const MPEConfig mpe = mt->mpe ();
+			if (mpe.on ()) {
+				for (int i = 0; i <= (int) mpe.members; ++i) {
+					const uint8_t ch = (i == 0) ? mpe.global_channel () : mpe.member_channel (i - 1);
+					if (ch > 15) {
+						continue;
+					}
+					st.bender[ch]       = 0x2000;
+					st.pressure[ch]     = 0;
+					st.control[ch][74]  = 64;
+				}
+			}
+		}
+
+		for (size_t n = 0; n < rtmb->size (); ++n) {
+			uint32_t                  sz;
+			RTMidiBuffer::Item const& item ((*rtmb)[n]);
+			if (item.timestamp >= st.end) {
+				break;
+			}
+			uint8_t const* buf = rtmb->bytes (item, sz);
+			if (sz < 2 || sz > 3) {
+				continue;
+			}
+			const uint8_t type = buf[0] & 0xF0;
+			const uint8_t ch   = buf[0] & 0x0F;
+
+			if (item.timestamp < st.start) {
+				/* the state in force at loop start */
+				switch (type) {
+				case MIDI_CMD_CONTROL:
+					if (sz == 3) {
+						st.control[ch][buf[1] & 0x7F] = buf[2] & 0x7F;
+					}
+					break;
+				case MIDI_CMD_PGM_CHANGE:
+					st.program[ch] = buf[1] & 0x7F;
+					break;
+				case MIDI_CMD_CHANNEL_PRESSURE:
+					st.pressure[ch] = buf[1] & 0x7F;
+					break;
+				case MIDI_CMD_BENDER:
+					if (sz == 3) {
+						st.bender[ch] = ((buf[2] & 0x7F) << 7) | (buf[1] & 0x7F);
+					}
+					break;
+				default:
+					break;
+				}
+			} else {
+				/* inside the loop: bend or pressure the pass moves on a channel with no earlier value
+				 * would otherwise carry into the next pass; send them back to neutral at the wrap */
+				if (type == MIDI_CMD_BENDER && (st.bender[ch] & 0x8000)) {
+					st.bender[ch] = 0x2000;
+				} else if (type == MIDI_CMD_CHANNEL_PRESSURE && (st.pressure[ch] & 0x80)) {
+					st.pressure[ch] = 0;
+				}
+			}
+		}
+
+		/* Never replay channel-mode messages (CC 120-127) or the RPN/NRPN/data-entry machinery
+		 * (an MPE track sends its own setup; replayed one CC number after another they would address
+		 * the wrong parameter). */
+		for (int c = 0; c < 16; ++c) {
+			for (int cc = 0; cc < 128; ++cc) {
+				if (cc >= 120 || MPEConfig::is_setup_cc ((uint8_t) cc)) {
+					st.control[c][cc] = 0x80;
+				}
+			}
+		}
+	}
+
+	/* publish under the sequence lock (single writer) */
+	const uint32_t seq = _loop_state_seq.load (std::memory_order_relaxed);
+	_loop_state_seq.store (seq + 1, std::memory_order_relaxed);
+	std::atomic_thread_fence (std::memory_order_release);
+	memcpy (&_loop_state, &st, sizeof (st));
+	_loop_state_seq.store (seq + 2, std::memory_order_release);
+}
+
+void
+DiskReader::emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset)
+{
+	/* process thread: fixed work, no allocation, no locks. */
+
+	/* Resolve active notes from the ending pass at the wrap point. */
+	_tracker.resolve_notes (dst, offset);
+
+	/* Send sustain-off and all-notes-off before any controller restore or
+	 * new-pass note-on (same-time ranking puts controllers ahead of note-ons
+	 * and keeps same-type events in write order) so an instrument that honours
+	 * CC 123 cannot cut the first note of the new pass. */
+	if (Config->get_midi_panic_when_looping ()) {
+		for (uint8_t channel = 0; channel <= 0xF; ++channel) {
+			uint8_t ev[3] = { uint8_t (MIDI_CMD_CONTROL | channel), MIDI_CTL_SUSTAIN, 0 };
+			dst.write (offset, Evoral::MIDI_EVENT, 3, ev);
+			ev[1] = MIDI_CTL_ALL_NOTES_OFF;
+			dst.write (offset, Evoral::MIDI_EVENT, 3, ev);
+		}
+	}
+
+	/* Restore the controller state for loop start (CCs including CC 74 and
+	 * sustain, program, bend, channel pressure), prepared by the butler. A copy
+	 * taken while the butler rewrites it, or one made for another loop range,
+	 * is skipped: the next wrap uses the new one. */
+	const uint32_t seq = _loop_state_seq.load (std::memory_order_acquire);
+	if (seq & 1) {
+		return;
+	}
+	LoopStartState st;
+	memcpy (&st, &_loop_state, sizeof (st));
+	std::atomic_thread_fence (std::memory_order_acquire);
+	if (_loop_state_seq.load (std::memory_order_relaxed) != seq) {
+		return;
+	}
+	if (!st.valid || st.start != loop_start || st.end != loop_end) {
+		return;
+	}
+
+	uint8_t buf[3];
+	for (uint8_t chn = 0; chn < 16; ++chn) {
+		for (uint8_t ctl = 0; ctl < 128; ++ctl) {
+			if ((st.control[chn][ctl] & 0x80) == 0) {
+				buf[0] = MIDI_CMD_CONTROL | chn;
+				buf[1] = ctl;
+				buf[2] = st.control[chn][ctl];
+				dst.write (offset, Evoral::MIDI_EVENT, 3, buf);
+			}
+		}
+		if ((st.program[chn] & 0x80) == 0) {
+			buf[0] = MIDI_CMD_PGM_CHANGE | chn;
+			buf[1] = st.program[chn];
+			dst.write (offset, Evoral::MIDI_EVENT, 2, buf);
+		}
+		if ((st.pressure[chn] & 0x80) == 0) {
+			buf[0] = MIDI_CMD_CHANNEL_PRESSURE | chn;
+			buf[1] = st.pressure[chn];
+			dst.write (offset, Evoral::MIDI_EVENT, 2, buf);
+		}
+		if ((st.bender[chn] & 0x8000) == 0) {
+			buf[0] = MIDI_CMD_BENDER | chn;
+			buf[1] = st.bender[chn] & 0x7F;
+			buf[2] = (st.bender[chn] >> 7) & 0x7F;
+			dst.write (offset, Evoral::MIDI_EVENT, 3, buf);
+		}
+	}
+}
+
 /** Writes playback events from playback_sample for nframes to dst, translating time stamps
  *  so that an event at playback_sample has time = 0
  */
@@ -1554,16 +1757,19 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 	if (ms & MonitoringDisk) {
 		/* disk data needed */
 
-		if (Config->get_midi_chase() && _locate_tracker.on()) {
-			/* write chased notes with a negative time to ensure they stay at the
-			 * beginning of the buffer and don't end up played after events located
-			 * exactly at the playhead's position
-			 */
+		if (Config->get_midi_chase() && _have_locate_chase.load ()) {
 			/* HypnoMix MPE: flush chased bend, channel pressure, program and CCs
-			 * before the chased note-ons so held notes start at their chased state
+			 * before the chased note-ons so held notes start at their chased state.
+			 * Both at time 0, not -1 (MidiPort::flush_buffers drops negative times
+			 * on a track that feeds a port directly); same-time ranking keeps
+			 * controllers ahead of note-ons, and events at the playhead are written
+			 * after these, so they still win.
 			 */
-			_locate_tracker.flush_non_notes (dst, -1, true);
-			_locate_tracker.flush_notes (dst, -1, true);
+			_locate_tracker.flush_non_notes (*target, 0, true);
+			if (_locate_tracker.on()) {
+				_locate_tracker.flush_notes (*target, 0, true);
+			}
+			_have_locate_chase.store (false);
 		}
 
 		Location* loc = _loop_location;
@@ -1582,6 +1788,11 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 			const samplepos_t     loop_end        = loc->end_sample ();
 
 			DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("LOOP read, loop is %1..%2 range is %3..%4 nf %5\n", loc->start (), loc->end (), start_sample, end_sample, nframes));
+
+			if (_need_loop_wrap_reset) {
+				emit_loop_wrap (*target, loc->start_sample (), loop_end, 0);
+				_need_loop_wrap_reset = false;
+			}
 
 			do {
 				samplepos_t effective_end;
@@ -1613,12 +1824,17 @@ DiskReader::get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, sample
 
 				DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("%1 MDS events LOOP read %2 cnt now %3\n", _name, events_read, cnt));
 
-				if (cnt) {
-					/* We re going to have to read across the loop end. Resolve any notes the extend across the loop end.
-					 * Time is relative to start_sample.
-					 */
-					DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("read crosses loop end, resolve @ %1\n", effective_end - start_sample));
-					_tracker.resolve_notes (*target, effective_end - start_sample);
+				if (effective_end == loop_end) {
+					if (cnt) {
+						/* We are going to read across the loop end. Resolve active notes,
+						 * emit the reset burst, and restore controller state for loop_start
+						 * at the wrap offset before reading the new pass. */
+						DEBUG_TRACE (DEBUG::MidiDiskIO, string_compose ("read crosses loop end, resolve @ %1\n", offset));
+						emit_loop_wrap (*target, loc->start_sample (), loop_end, offset);
+					} else {
+						/* Loop end landed on the cycle boundary; emit at offset 0 of the next cycle. */
+						_need_loop_wrap_reset = true;
+					}
 				}
 
 			} while (cnt);

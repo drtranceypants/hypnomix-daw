@@ -191,6 +191,10 @@ Session::start_audio_export (samplepos_t position, bool realtime, bool region_ex
 					      << endmsg;
 					return -1;
 				}
+
+				if (mtr) {
+					mtr->non_realtime_locate (position);
+				}
 			}
 		}
 		pt->drop_buffers ();
