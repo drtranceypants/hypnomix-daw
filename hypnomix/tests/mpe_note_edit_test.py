@@ -85,6 +85,13 @@ def play_and_monitor(eng, rec_id, end_samples):
         if not batch or next_since <= since:
             break
         since = next_since
+    # Drop the transport-stop reset: at stop the engine sends CC 64 = 0 and CC 123 = 0 on every channel and, on
+    # an MPE track, bend 8192 / pressure 0 / CC 74 = 64 on the zone's channels, all at the stop's sample time.
+    # Those are not playback of the edited notes (this test has no loop, so the first CC 123 is the stop).
+    stop_t = next((e["time"] for e in events
+                   if e.get("type") == "cc" and e.get("cc") == 123), None)
+    if stop_t is not None:
+        events = [e for e in events if e["time"] < stop_t]
     return events
 
 

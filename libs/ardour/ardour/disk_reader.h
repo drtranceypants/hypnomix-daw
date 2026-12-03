@@ -244,7 +244,9 @@ private:
 	RTMidiBuffer* rt_midibuffer ();
 
 	void get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, samplepos_t end_sample, MonitorState, BufferSet&, double speed, samplecnt_t distance);
-	void emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset);
+	void emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset, bool full);
+	void track_live_input (MidiBuffer const&);
+	void reset_live_input ();
 	void update_loop_start_state ();
 	void maybe_xfade_loop (Sample*, samplepos_t read_start, samplepos_t read_end, ReaderChannelInfo*);
 
@@ -276,6 +278,12 @@ private:
 	};
 	LoopStartState        _loop_state;
 	std::atomic<uint32_t> _loop_state_seq; ///< odd while the butler writes _loop_state
+
+	/* HypnoMix: notes held on the monitored input (process thread only), per channel */
+	uint8_t  _live_notes[16][128];
+	uint8_t  _live_count[16];
+	uint32_t _live_total;
+	samplepos_t _last_wrap_cycle; ///< engine cycle of the last full wrap (process thread)
 };
 
 } // namespace ARDOUR
