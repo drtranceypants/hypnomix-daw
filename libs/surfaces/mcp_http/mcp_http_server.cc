@@ -8756,7 +8756,11 @@ hx2_session_set_card (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::
 		char      tb[32];
 		time_t    now = time (0);
 		struct tm tmv;
+#ifdef _WIN32
+		gmtime_s (&tmv, &now);
+#else
 		gmtime_r (&now, &tmv);
+#endif
 		strftime (tb, sizeof (tb), "%Y-%m-%dT%H:%M:%SZ", &tmv);
 		n->set_property ("updated", std::string (tb));
 		s.add_extra_xml (*n); /* takes it; replaces the old card */
