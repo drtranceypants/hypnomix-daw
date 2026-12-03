@@ -289,10 +289,12 @@ class SmokeRunner:
         aid = [x["id"] for x in tl["tracks"] if x["name"] == "Smoke Audio"][0]
         pl, _ = self.tool("plugin_add_by_plugin_id", {"id": aid, "pluginId": "lv2:urn:ardour:a-comp"})
         self.check("plugin_add_by_plugin_id ACE Compressor",
-                   "a-comp" in json.dumps(pl) and not pl.get("result", {}).get("isError"))
+                   "a-comp" in json.dumps(pl) and not pl.get("result", {}).get("isError"),
+                   json.dumps(pl)[:240])
         pl_hx, _ = self.tool("plugin_add_by_plugin_id", {"id": aid, "pluginId": "lv2:urn:hypnomix:utility"})
         self.check("plugin_add_by_plugin_id Hypnomix Utility (hx-*)",
-                   "utility" in json.dumps(pl_hx).lower() and not pl_hx.get("result", {}).get("isError"))
+                   "utility" in json.dumps(pl_hx).lower() and not pl_hx.get("result", {}).get("isError"),
+                   json.dumps(pl_hx)[:240])
 
         self.tool("transport_play")
         time.sleep(1.0)
