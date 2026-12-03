@@ -4182,11 +4182,16 @@ TempoMap::remove_time (timepos_t const & pos, timecnt_t const & duration)
 			moved = true;
 
 		} else if (t->sclock() >= start) {
-			t->set (t->sclock() - shift, t->beats(), t->bbt());
+			superclock_t s = t->sclock() - shift;
+			Beats b = quarters_at_superclock (s);
+			BBT_Time bbt = bbt_at (b);
+			t->set (s, b, bbt);
 			moved = true;
 			if (t->sclock() == start) {
 				tempo_after = &*t;
 			}
+			++t;
+		} else {
 			++t;
 		}
 	}
@@ -4200,11 +4205,16 @@ TempoMap::remove_time (timepos_t const & pos, timecnt_t const & duration)
 			moved = true;
 
 		} else if (m->sclock() >= start) {
-			m->set (m->sclock() - shift, m->beats(), m->bbt());
+			superclock_t s = m->sclock() - shift;
+			Beats b = quarters_at_superclock (s);
+			BBT_Time bbt = bbt_at (b);
+			m->set (s, b, bbt);
 			moved = true;
 			if (m->sclock() == start) {
 				meter_after = &*m;
 			}
+			++m;
+		} else {
 			++m;
 		}
 	}

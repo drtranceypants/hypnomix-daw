@@ -154,6 +154,8 @@ run region_tools "$PY" hypnomix/tests/region_tools_test.py --engine hypnomix/eng
 run mcp_fuzz "$PY" hypnomix/tests/mcp_fuzz_test.py --engine hypnomix/engine/engine-dev --port 5151 --scratch "$SCR/mcp-fuzz"
 # Region reverse and slip over MCP (LIVE_GAPS section 2): region_reverse, region_slip, undo, refusals, reopen
 run region_edits "$PY" hypnomix/tests/region_edits_test.py --engine hypnomix/engine/engine-dev --port 5019 --scratch "$SCR/region-edits"
+# Insert time / delete time over MCP: session_insert_time, session_delete_time, split, tracks subset, undo, reopen
+run ripple_time "$PY" hypnomix/tests/ripple_time_test.py --engine hypnomix/engine/engine-dev --port 5017 --scratch "$SCR/ripple-time"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

@@ -426,3 +426,6 @@ the same updater and the same virus-scanned release process. The full download c
 - Region extras (`neon/r10-region-tools`): built MCP `region/rename`, `region/consolidate`, and `track/set_delay`
   (`-1000..1000 ms`, persisted on `Route` and reported as `delayMs` in `track/get_info`), tested by
   `hypnomix/tests/region_tools_test.py`.
+- Ripple time (`neon/r11-ripple-time`): `session_insert_time` and `session_delete_time` in their own `Hypnomix time`
+  block (`dispatch_hx_time_tool_call`), shifting regions (with optional split), automation, unlocked markers/ranges,
+  and tempo map as one undo step, with optional `tracks` subset (`hypnomix/tests/ripple_time_test.py`).

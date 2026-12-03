@@ -214,3 +214,4 @@ format the user's free plug-ins come in.
   shorter than half the loop length is dropped; the newest full pass becomes the active take (a later loop recording
   adds new takes and leaves the earlier ones as they were); and one `session_undo`
   removes both the comp regions and the created take playlists. Comping (`comp_range`) remains audio-only.
+- **Delete time / Insert time** (gap survey §3): built (`session_insert_time`, `session_delete_time` in `Hypnomix time` block, `hypnomix/tests/ripple_time_test.py`).
