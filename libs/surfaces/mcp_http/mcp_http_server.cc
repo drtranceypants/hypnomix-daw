@@ -24217,6 +24217,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	struct PlannedNoteEdit {
 		Evoral::event_id_t                             note_id;
 		std::shared_ptr<Evoral::Note<Temporal::Beats>> note;
+		bool                                           add;
 		bool                                           remove;
 		bool                                           change_note;
 		bool                                           change_velocity;
@@ -24244,6 +24245,85 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		const pt::ptree& edit       = it->second;
 		const size_t     edit_index = requested_count;
 
+		const bool add_note    = edit.get<bool> ("add", false);
+		const bool remove_note = edit.get<bool> ("delete", false);
+		if (add_note && remove_note) {
+			return jsonrpc_error (id, -32602, "Edit item cannot set both add and delete");
+		}
+
+		if (add_note) {
+			const std::optional<int64_t> note_value_opt = get_optional_std<int64_t> (edit, "note");
+			if (!note_value_opt || *note_value_opt < 0 || *note_value_opt > 127) {
+				return jsonrpc_error (id, -32602, "Invalid note for add item (expected 0..127)");
+			}
+
+			const std::optional<double> start_opt       = get_optional_std<double> (edit, "start");
+			const std::optional<double> start_beats_opt = get_optional_std<double> (edit, "startBeats");
+			if (start_opt && start_beats_opt) {
+				return jsonrpc_error (id, -32602, "Each add item may include only one of: start or startBeats");
+			}
+			const std::optional<double> effective_start = start_opt ? start_opt : start_beats_opt;
+			if (!effective_start || !std::isfinite (*effective_start) || *effective_start < 0.0) {
+				return jsonrpc_error (id, -32602, "Invalid start for add item (expected finite >= 0)");
+			}
+
+			const std::optional<double> length_opt       = get_optional_std<double> (edit, "length");
+			const std::optional<double> length_beats_opt = get_optional_std<double> (edit, "lengthBeats");
+			if (length_opt && length_beats_opt) {
+				return jsonrpc_error (id, -32602, "Each add item may include only one of: length or lengthBeats");
+			}
+			const std::optional<double> effective_length = length_opt ? length_opt : length_beats_opt;
+			if (!effective_length || !std::isfinite (*effective_length) || *effective_length <= 0.0) {
+				return jsonrpc_error (id, -32602, "Invalid length for add item (expected finite > 0)");
+			}
+
+			const int64_t velocity_in = edit.get<int64_t> ("velocity", 100);
+			if (velocity_in < 0 || velocity_in > 127) {
+				return jsonrpc_error (id, -32602, "Invalid velocity for add item (expected 0..127)");
+			}
+
+			const int64_t channel_in = edit.get<int64_t> ("channel", 1);
+			if (channel_in < 1 || channel_in > 16) {
+				return jsonrpc_error (id, -32602, "Invalid channel for add item (expected 1..16)");
+			}
+
+			const Temporal::Beats start_source = midi_region->region_beats_to_source_beats (Temporal::Beats::from_double (*effective_start));
+			if (start_source < Temporal::Beats ()) {
+				return jsonrpc_error (id, -32602, "Target start position for add item is before source start");
+			}
+
+			const Temporal::Beats length_source = Temporal::Beats::from_double (*effective_length);
+			if (length_source < Temporal::Beats::one_tick ()) {
+				return jsonrpc_error (id, -32602, "length for add item too small (minimum is one tick)");
+			}
+
+			std::shared_ptr<Evoral::Note<Temporal::Beats>> new_note (
+			    new Evoral::Note<Temporal::Beats> (
+			        (uint8_t)(channel_in - 1),
+			        start_source,
+			        length_source,
+			        (uint8_t)*note_value_opt,
+			        (uint8_t)velocity_in));
+
+			PlannedNoteEdit planned_edit;
+			planned_edit.note_id         = new_note->id ();
+			planned_edit.note            = new_note;
+			planned_edit.add             = true;
+			planned_edit.remove          = false;
+			planned_edit.change_note     = false;
+			planned_edit.change_velocity = false;
+			planned_edit.change_channel  = false;
+			planned_edit.change_start    = false;
+			planned_edit.change_length   = false;
+			planned_edit.note_value      = new_note->note ();
+			planned_edit.velocity_value  = new_note->velocity ();
+			planned_edit.channel_value   = new_note->channel ();
+			planned_edit.start_value     = new_note->time ();
+			planned_edit.length_value    = new_note->length ();
+			planned.push_back (planned_edit);
+			continue;
+		}
+
 		std::optional<int64_t> note_id_opt = get_optional_std<int64_t> (edit, "noteId");
 		if (!note_id_opt) {
 			note_id_opt = get_optional_std<int64_t> (edit, "note_id");
@@ -24265,8 +24345,6 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 			not_found_ids.push_back (note_id);
 			continue;
 		}
-
-		const bool remove_note = edit.get<bool> ("delete", false);
 
 		const std::optional<int64_t> note_value_opt      = get_optional_std<int64_t> (edit, "note");
 		const std::optional<int64_t> delta_semitones_opt = get_optional_std<int64_t> (edit, "deltaSemitones");
@@ -24302,6 +24380,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		PlannedNoteEdit planned_edit;
 		planned_edit.note_id         = note_id;
 		planned_edit.note            = note;
+		planned_edit.add             = false;
 		planned_edit.remove          = remove_note;
 		planned_edit.change_note     = false;
 		planned_edit.change_velocity = false;
@@ -24483,6 +24562,10 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		ARDOUR::MidiModel::NoteDiffCommand* cmd = model->new_note_diff_command ("edit midi notes");
 		for (size_t i = 0; i < planned.size (); ++i) {
 			const PlannedNoteEdit& e = planned[i];
+			if (e.add) {
+				cmd->add (e.note);
+				continue;
+			}
 			if (e.remove) {
 				cmd->remove (e.note);
 				continue;
@@ -24509,15 +24592,31 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		model->apply_diff_command_as_commit (_session, cmd);
 	}
 
+	size_t                          added_count    = 0;
 	size_t                          changed_count  = 0;
 	size_t                          deleted_count  = 0;
 	size_t                          rejected_count = 0;
+	std::vector<std::string>        added_notes_json;
 	std::vector<std::string>        changed_notes_json;
 	std::vector<Evoral::event_id_t> deleted_ids;
 
 	for (size_t i = 0; i < planned.size (); ++i) {
 		const PlannedNoteEdit&                               e     = planned[i];
-		const std::shared_ptr<Evoral::Note<Temporal::Beats>> after = model->find_note (e.note_id);
+		const Evoral::event_id_t                             lookup_id = e.add ? e.note->id () : e.note_id;
+		const std::shared_ptr<Evoral::Note<Temporal::Beats>> after = model->find_note (lookup_id);
+
+		if (e.add) {
+			if (!after) {
+				++rejected_count;
+				std::ostringstream w;
+				w << "Add for note " << (int)e.note_value << " was rejected by overlap policy";
+				warnings.push_back (w.str ());
+			} else {
+				++added_count;
+				added_notes_json.push_back (midi_note_json (region, after, "add"));
+			}
+			continue;
+		}
 
 		if (e.remove) {
 			if (after) {
@@ -24587,6 +24686,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	           << ",\"summary\":{"
 	           << "\"requested\":" << requested_count
 	           << ",\"queued\":" << queued_count
+	           << ",\"added\":" << added_count
 	           << ",\"changed\":" << changed_count
 	           << ",\"deleted\":" << deleted_count
 	           << ",\"added\":" << added_ids.size ()
@@ -24595,7 +24695,14 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	           << ",\"invalid\":" << invalid_count
 	           << ",\"rejected\":" << rejected_count
 	           << "}"
-	           << ",\"changed\":[";
+	           << ",\"added\":[";
+	for (size_t i = 0; i < added_notes_json.size (); ++i) {
+		if (i > 0) {
+			structured << ",";
+		}
+		structured << added_notes_json[i];
+	}
+	structured << "],\"changed\":[";
 	for (size_t i = 0; i < changed_notes_json.size (); ++i) {
 		if (i > 0) {
 			structured << ",";
