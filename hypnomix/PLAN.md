@@ -422,3 +422,6 @@ the same updater and the same virus-scanned release process. The full download c
   pick-up takeover mode, transport bindings, and session XML persistence (`hypnomix/tests/midi_map_test.py`).
 - Loop recording & record mode over MCP (`r22-eng-loop-record-takes`): `transport_get_record_mode`,
   `transport_set_record_mode`, and `recordMode` in `transport_get_state` (`hypnomix/tests/loop_record_test.py`).
+- Region extras (`neon/r10-region-tools`): built MCP `region/rename`, `region/consolidate`, and `track/set_delay`
+  (`-1000..1000 ms`, persisted on `Route` and reported as `delayMs` in `track/get_info`), tested by
+  `hypnomix/tests/region_tools_test.py`.

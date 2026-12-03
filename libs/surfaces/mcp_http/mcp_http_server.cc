@@ -3280,6 +3280,8 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 		ss << "null";
 	}
 
+	ss << ",\"delayMs\":" << route->track_delay_ms ();
+
 	ss << ",\"sends\":" << send_list_json (route);
 	ss << ",\"plugins\":" << plugin_list_json (route);
 
@@ -18901,6 +18903,208 @@ dispatch_hx_session_files_tool_call (ARDOUR::Session& session, PBD::EventLoop* l
 
 /* ---- end of Hypnomix session files ---- */
 
+/* ==== Hypnomix region extras: region/rename, region/consolidate, track/set_delay.
+ * One block with its own dispatcher (dispatch_hx_region_extras_tool_call). ==== */
+
+static std::string
+hx_region_rename (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "region_id", "regionId", "id", "name", "newName" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string region_id = hx_arg_string (root, { "region_id", "regionId", "id" }).value_or ("");
+	std::string new_name  = hx_arg_string (root, { "name", "newName" }).value_or ("");
+	if (region_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing region_id");
+	}
+	if (new_name.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing name");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, region_id, new_name] () -> std::string {
+		std::shared_ptr<ARDOUR::Region> region = ARDOUR::RegionFactory::region_by_id (PBD::ID (region_id));
+		if (!region) {
+			return jsonrpc_error (id, -32602, "Region not found: " + region_id);
+		}
+		const std::string old_name = region->name ();
+		sess->begin_reversible_command ("rename region");
+		region->clear_changes ();
+		region->set_name (new_name);
+		sess->add_command (new PBD::StatefulDiffCommand (region));
+		sess->commit_reversible_command ();
+		sess->set_dirty ();
+
+		std::ostringstream ss;
+		ss << "{\"regionId\":\"" << json_escape (region->id ().to_s ()) << "\""
+		   << ",\"oldName\":\"" << json_escape (old_name) << "\""
+		   << ",\"name\":\"" << json_escape (region->name ()) << "\""
+		   << ",\"undoable\":true}";
+		return hx_result (id, "Region renamed", ss.str ());
+	});
+}
+
+static std::string
+hx_region_consolidate (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "id", "start_sample", "startSample", "end_sample", "endSample", "name" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string           track_id = hx_arg_string (root, { "track_id", "trackId", "id" }).value_or ("");
+	std::string           name_arg = hx_arg_string (root, { "name" }).value_or ("");
+	std::optional<double> start_opt, end_opt;
+	if (!hx_arg_number (root, { "start_sample", "startSample" }, start_opt) || !hx_arg_number (root, { "end_sample", "endSample" }, end_opt)) {
+		return jsonrpc_error (id, -32602, "Invalid start_sample or end_sample");
+	}
+
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!start_opt || !end_opt) {
+		return jsonrpc_error (id, -32602, "Missing start_sample or end_sample");
+	}
+	if (!std::isfinite (*start_opt) || !std::isfinite (*end_opt) || *start_opt < 0 || *end_opt <= *start_opt) {
+		return jsonrpc_error (id, -32602, "Invalid range: start_sample must be >= 0 and end_sample > start_sample");
+	}
+	const ARDOUR::samplepos_t start_sample = (ARDOUR::samplepos_t)std::llround (*start_opt);
+	const ARDOUR::samplepos_t end_sample   = (ARDOUR::samplepos_t)std::llround (*end_opt);
+	if (end_sample <= start_sample) {
+		return jsonrpc_error (id, -32602, "Invalid range: end_sample must be greater than start_sample");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, track_id, start_sample, end_sample, name_arg] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found: " + track_id);
+		}
+		std::shared_ptr<ARDOUR::Track> track = std::dynamic_pointer_cast<ARDOUR::Track> (route);
+		if (!track) {
+			return jsonrpc_error (id, -32602, "Route is not a track");
+		}
+		std::shared_ptr<ARDOUR::Playlist> playlist = track->playlist ();
+		if (!playlist) {
+			return jsonrpc_error (id, -32000, "Track has no playlist");
+		}
+
+		const Temporal::timepos_t start_pos (start_sample);
+		const Temporal::timepos_t end_pos (end_sample);
+		auto                      touched = playlist->regions_touched (start_pos, end_pos);
+		if (!touched || touched->empty ()) {
+			return jsonrpc_error (id, -32602, "Empty range: no regions intersect the requested sample range");
+		}
+
+		const std::string bounce_name = name_arg.empty () ? std::string ("Consolidated") : name_arg;
+
+		ARDOUR::InterThreadInfo itt;
+		playlist->clear_changes ();
+		playlist->clear_owned_changes ();
+
+		std::shared_ptr<ARDOUR::Region> bounced = track->bounce_range (
+		    start_sample, end_sample, itt, std::shared_ptr<ARDOUR::Processor> (), false, bounce_name, name_arg.empty ());
+		if (!bounced) {
+			return jsonrpc_error (id, -32000, "Failed to bounce range for consolidation");
+		}
+
+		sess->begin_reversible_command ("consolidate range");
+
+		std::list<ARDOUR::TimelineRange> ranges;
+		ranges.push_back (ARDOUR::TimelineRange (start_pos, end_pos, 0));
+		playlist->cut (ranges);
+
+		PBD::PropertyList plist;
+		plist.add (ARDOUR::Properties::whole_file, false);
+		std::shared_ptr<ARDOUR::Region> copy (ARDOUR::RegionFactory::create (bounced, plist));
+		if (!name_arg.empty ()) {
+			copy->set_name (name_arg);
+		}
+		if (std::shared_ptr<ARDOUR::AudioRegion> ar = std::dynamic_pointer_cast<ARDOUR::AudioRegion> (copy)) {
+			ar->set_fade_in_active (false);
+			ar->set_fade_out_active (false);
+		}
+		playlist->add_region (copy, start_pos);
+
+		std::vector<PBD::Command*> cmds;
+		playlist->rdiff (cmds);
+		sess->add_commands (cmds);
+		sess->add_command (new PBD::StatefulDiffCommand (playlist));
+		sess->commit_reversible_command ();
+		sess->set_dirty ();
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"regionId\":\"" << json_escape (copy->id ().to_s ()) << "\""
+		   << ",\"name\":\"" << json_escape (copy->name ()) << "\""
+		   << ",\"startSample\":" << copy->position ().samples ()
+		   << ",\"endSample\":" << (copy->position () + copy->length ()).samples ()
+		   << ",\"lengthSamples\":" << copy->length ().samples ()
+		   << ",\"undoable\":true}";
+		return hx_result (id, "Range consolidated", ss.str ());
+	});
+}
+
+static std::string
+hx_track_set_delay (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "track_id", "trackId", "id", "ms" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string           track_id = hx_arg_string (root, { "track_id", "trackId", "id" }).value_or ("");
+	std::optional<double> ms_opt;
+	if (!hx_arg_number (root, { "ms" }, ms_opt)) {
+		return jsonrpc_error (id, -32602, "Invalid ms");
+	}
+	if (track_id.empty ()) {
+		return jsonrpc_error (id, -32602, "Missing track_id");
+	}
+	if (!ms_opt || !std::isfinite (*ms_opt)) {
+		return jsonrpc_error (id, -32602, "Missing or invalid ms");
+	}
+	const double ms = *ms_opt;
+	if (ms < -1000.0 || ms > 1000.0) {
+		return jsonrpc_error (id, -32602, "ms must be between -1000 and 1000");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 5000, [sess, id, track_id, ms] () -> std::string {
+		std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (*sess, track_id);
+		if (!route) {
+			return jsonrpc_error (id, -32602, "Track not found: " + track_id);
+		}
+		const double old_ms = route->track_delay_ms ();
+		route->set_track_delay_ms (ms);
+
+		std::ostringstream ss;
+		ss << "{\"trackId\":\"" << json_escape (route->id ().to_s ()) << "\""
+		   << ",\"trackName\":\"" << json_escape (route->name ()) << "\""
+		   << ",\"delayMs\":" << route->track_delay_ms ()
+		   << ",\"previousDelayMs\":" << old_ms
+		   << ",\"delaySamples\":" << route->track_delay_samples ()
+		   << "}";
+		return hx_result (id, "Track delay updated", ss.str ());
+	});
+}
+
+static bool
+dispatch_hx_region_extras_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "region/rename" || tool_name == "region_rename") {
+		response = hx_guarded (id, [&] () { return hx_region_rename (session, loop, root, id); });
+	} else if (tool_name == "region/consolidate" || tool_name == "region_consolidate") {
+		response = hx_guarded (id, [&] () { return hx_region_consolidate (session, loop, root, id); });
+	} else if (tool_name == "track/set_delay" || tool_name == "track_set_delay") {
+		response = hx_guarded (id, [&] () { return hx_track_set_delay (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix region extras ---- */
+
 
 } // namespace
 
@@ -24886,6 +25090,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_session_files_tool_response; /* Hypnomix: session files and templates */
 		if (dispatch_hx_session_files_tool_call (_session, _event_loop, tool_name, root, id, hx_session_files_tool_response)) {
 			return hx_session_files_tool_response;
+		}
+
+		std::string hx_region_extras_tool_response; /* Hypnomix: region extras */
+		if (dispatch_hx_region_extras_tool_call (_session, _event_loop, tool_name, root, id, hx_region_extras_tool_response)) {
+			return hx_region_extras_tool_response;
 		}
 
 		std::string midi_region_tool_response;

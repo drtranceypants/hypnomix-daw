@@ -817,3 +817,9 @@ HypnoMix Studio exposes per-region audio plug-in effects over MCP (saved with th
 - `region_fx_get_description` (`{region_id, index}`): returns the same `{plugin, parameters}` descriptor shape as `plugin_get_description`.
 - `region_fx_set_parameter` (`{region_id, index, control, value}`): sets a parameter by control ID and raw value (matching `plugin_set_parameter_by_control_value`).
 - `region_get_info` also includes `fx_count` (number of effects on the region).
+
+## Hypnomix Region Extras
+
+- `region/rename` (`region_id`, `name`): renames a region in one undo step.
+- `region/consolidate` (`track_id`, `start_sample`, `end_sample`, optional `name`): bounces the track's regions intersecting `[start_sample, end_sample)` into one new region on the same track in one undo step, keeping the original audio files so undo restores them. Refuses an empty range.
+- `track/set_delay` (`track_id`, `ms`): sets a track's playback delay offset in milliseconds (`-1000` to `1000` ms; positive plays later, negative plays earlier; persisted with the session and reported as `delayMs` in `track/get_info`).
