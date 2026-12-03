@@ -19,6 +19,8 @@ Tests:
          reset burst arrives BEFORE the first note-on of the new pass (ch 3 key 64).
        * On every wrap, ch 2's bend, CC 74, and channel pressure are restored to their
          in-force values at loop_start (bend=8363, CC 74=55, pressure=40) BEFORE ch 3's note-on.
+       * Ch 4 plays only inside the loop (tick 2700, no reset after its note-off): on every wrap
+         its bend, pressure and CC 74 go back to neutral (8192, 0, 64), nothing stale carries over.
   2. export_chase:
      - A MIDI track with a held note (ticks 0..3840) and pitch bend (+2.0 st) at tick 0,
        plus a built-in synth plugin.
@@ -105,6 +107,12 @@ def run_loop_wrap(exe, port, scratch):
             {
                 "ch": 3, "key": 64, "vel": 100, "on": 1900, "off": 3000,
                 "bend": -0.5, "slide": 80, "pressure": 60,
+            },
+            # Inside the loop only, no reset after its note-off and nothing on ch 4 before loop
+            # start: without the wrap's neutral values its bend/pressure/CC 74 would carry over.
+            {
+                "ch": 4, "key": 67, "vel": 90, "on": 2700, "off": 3200,
+                "bend": 2.0, "slide": 90, "pressure": 70, "reset": False,
             },
         ],
     }
@@ -228,6 +236,21 @@ def run_loop_wrap(exe, port, scratch):
                 c.ok(bool(ch2_pres) and ch2_pres[-1] == 40,
                      f"pass {w_num}: ch 2 channel pressure restored to loop_start (40) before note-on",
                      f"last={ch2_pres[-1] if ch2_pres else None}")
+
+                # 4. Ch 4 (moved only inside the loop) goes back to neutral at the wrap: no stale
+                #    bend / pressure / CC 74 carried into the next pass
+                ch4_bends = [e.get("value") for e in window if e.get("type") == "bend" and e.get("ch") == 4]
+                ch4_cc74 = [e.get("value") for e in window if e.get("type") == "cc" and e.get("ch") == 4 and e.get("cc") == 74]
+                ch4_pres = [e.get("value") for e in window if e.get("type") == "pressure" and e.get("ch") == 4]
+                c.ok(bool(ch4_bends) and ch4_bends[-1] == 8192,
+                     f"pass {w_num}: ch 4 pitch bend back to centre (8192) at the wrap",
+                     f"bends={ch4_bends}")
+                c.ok(bool(ch4_cc74) and ch4_cc74[-1] == 64,
+                     f"pass {w_num}: ch 4 CC 74 back to 64 at the wrap",
+                     f"cc74={ch4_cc74}")
+                c.ok(bool(ch4_pres) and ch4_pres[-1] == 0,
+                     f"pass {w_num}: ch 4 channel pressure back to 0 at the wrap",
+                     f"pressure={ch4_pres}")
     finally:
         eng.stop()
     return c
