@@ -124,6 +124,9 @@ run save_reopen "$PY" hypnomix/tests/save_reopen_test.py --engine hypnomix/engin
 run plugin_scan "$PY" hypnomix/tests/plugin_scan_test.py --engine hypnomix/engine/engine-dev --port 5071 --scratch "$SCR/plugin-scan"
 # Plug-in host isolation (r24-eng-plugin-host-isolation): scan failure guard, crash blocklist, session reopen bypass
 run plugin_isolation "$PY" hypnomix/tests/plugin_isolation_test.py --engine hypnomix/engine/engine-dev --port 5160 --scratch "$SCR/plugin-isolation"
+# The engine ending by itself (device lost, rate change, plug-in hang, uncaught exception) keeps unsaved work in
+# <snapshot>.pending and exits with a code per cause; fatal signals print one crash line
+run engine_recovery "$PY" hypnomix/tests/engine_recovery_test.py --engine hypnomix/engine/engine-dev --port 5197 --scratch "$SCR/engine-recovery"
 # macOS kit hardened runtime + disable-library-validation entitlement (r24-eng-mac-plugin-entitlement)
 run kit_entitlements "$PY" hypnomix/tests/kit_entitlements_test.py --port 5161 --scratch "$SCR/kit-entitlements"
 # Track freeze over MCP (LIVE_GAPS #23): track_freeze_state, track_freeze, track_unfreeze, persist, refusals
