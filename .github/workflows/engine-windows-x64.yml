@@ -1,0 +1,220 @@
+name: Engine Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Git ref (branch, tag, or SHA) of engine source to build (default: workflow ref)'
+        required: false
+        default: ''
+  push:
+    branches: [hypnomix, main]
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - '.github/workflows/engine-windows-x64.yml'
+  pull_request:
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - '.github/workflows/engine-windows-x64.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-windows-x64-${{ github.ref }}-${{ inputs.source_ref || 'default' }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test-windows-x64:
+    name: Build & Smoke-Test Windows x64 Engine Kit (MSYS2 UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+
+    steps:
+      - name: Checkout engine source at source_ref
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Overlay build recipe and smoke test from workflow ref
+        if: ${{ inputs.source_ref != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}" -- hypnomix/build_engine_windows.sh hypnomix/tests/engine_smoke.py
+          echo "Overlaid recipe files from workflow commit ${{ github.sha }} onto source_ref=${{ inputs.source_ref }} ($(git rev-parse HEAD))"
+
+      - name: Setup MSYS2 UCRT64 toolchain and Ardour/LV2 dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            git
+            zip
+            unzip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-boost
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-glibmm
+            mingw-w64-ucrt-x86_64-libsigc++
+            mingw-w64-ucrt-x86_64-cairo
+            mingw-w64-ucrt-x86_64-cairomm
+            mingw-w64-ucrt-x86_64-pango
+            mingw-w64-ucrt-x86_64-pangomm
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-jack2
+            mingw-w64-ucrt-x86_64-libarchive
+            mingw-w64-ucrt-x86_64-libsndfile
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-rubberband
+            mingw-w64-ucrt-x86_64-lilv
+            mingw-w64-ucrt-x86_64-sratom
+            mingw-w64-ucrt-x86_64-sord
+            mingw-w64-ucrt-x86_64-serd
+            mingw-w64-ucrt-x86_64-lv2
+            mingw-w64-ucrt-x86_64-aubio
+            mingw-w64-ucrt-x86_64-liblo
+            mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libwebsockets
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-flac
+            mingw-w64-ucrt-x86_64-libogg
+            mingw-w64-ucrt-x86_64-libvorbis
+            mingw-w64-ucrt-x86_64-libsamplerate
+            mingw-w64-ucrt-x86_64-cppunit
+
+      - name: Install ccache and compute compiler cache key
+        id: ccache-key
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-ccache || echo "::warning::ccache install failed; building without compiler cache"
+          echo "gcc=$(/ucrt64/bin/gcc -dumpfullversion)" >> "$(cygpath -u "$GITHUB_OUTPUT")"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-
+            ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-
+
+      - name: Ensure version tag 9.9 and normalize UCRT64 .pc files
+        run: |
+          set -euo pipefail
+          git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
+          python3 - <<'PY'
+          import pathlib
+          for pc in pathlib.Path("/ucrt64/lib/pkgconfig").glob("*.pc"):
+            lines, seen_prefix = [], False
+            for line in pc.read_text(errors="replace").splitlines():
+              if line.startswith("prefix="):
+                if seen_prefix:
+                  continue
+                seen_prefix = True
+              if pc.name == "fftw3f.pc" and line.startswith("Libs:") and "-lfftw3f_threads" not in line:
+                line = line + " -lfftw3f_threads"
+              lines.append(line)
+            pc.write_text("\n".join(lines) + "\n")
+          PY
+
+      - name: Build and package Windows x64 engine kit (native MSYS2 UCRT64)
+        run: |
+          set -euo pipefail
+          chmod +x hypnomix/build_engine_windows.sh
+          ./hypnomix/build_engine_windows.sh \
+            --source-ref "${{ inputs.source_ref || github.ref_name }}" \
+            --archive HypnomixEngine-windows-x64.zip \
+            --backends dummy,portaudio
+
+      - name: Show ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache -s || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-windows-x64-ucrt64-gcc${{ steps.ccache-key.outputs.gcc }}-${{ hashFiles('wscript') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Smoke-test unpacked archive on clean PATH (direct bin/hypnomix-engine.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pyDir = Split-Path (Get-Command python).Source
+          $cleanKit = "C:\hypnomix-smoke-kit"
+          if (Test-Path $cleanKit) { Remove-Item -Recurse -Force $cleanKit }
+          Expand-Archive -Path "HypnomixEngine-windows-x64.zip" -DestinationPath $cleanKit
+
+          # Strip MSYS2/MinGW from PATH and clear ARDOUR_* env vars to prove DLL closure and self-contained exe launch
+          $oldPath = $env:PATH
+          $env:PATH = "$pyDir;C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+          foreach ($v in @("ARDOUR_DATA_PATH","ARDOUR_CONFIG_PATH","ARDOUR_INSTANT_XML_PATH","ARDOUR_DLL_PATH","ARDOUR_BACKEND_PATH","ARDOUR_SURFACES_PATH","ARDOUR_PANNER_PATH","VAMP_PATH","LV2_PATH")) {
+            Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+          }
+          try {
+            $exe = Join-Path $cleanKit "bin\hypnomix-engine.exe"
+            python hypnomix/tests/engine_smoke.py --engine $exe --backend "None (Dummy)" --port 4921
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            $env:PATH = $oldPath
+            Remove-Item -Recurse -Force $cleanKit -ErrorAction SilentlyContinue
+          }
+
+      - name: Smoke-test from path with spaces and non-ASCII (C:\Users\Public\Hypno Mix é\)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pyDir = Split-Path (Get-Command python).Source
+          $uniRoot = "C:\Users\Public\Hypno Mix é"
+          $uniKit  = Join-Path $uniRoot "kit"
+          $uniWork = Join-Path $uniRoot "work"
+          if (Test-Path $uniRoot) { Remove-Item -Recurse -Force $uniRoot }
+          New-Item -ItemType Directory -Force -Path $uniWork | Out-Null
+          Expand-Archive -Path "HypnomixEngine-windows-x64.zip" -DestinationPath $uniKit
+
+          $oldPath = $env:PATH
+          $env:PATH = "$pyDir;C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+          foreach ($v in @("ARDOUR_DATA_PATH","ARDOUR_CONFIG_PATH","ARDOUR_INSTANT_XML_PATH","ARDOUR_DLL_PATH","ARDOUR_BACKEND_PATH","ARDOUR_SURFACES_PATH","ARDOUR_PANNER_PATH","VAMP_PATH","LV2_PATH")) {
+            Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+          }
+          try {
+            $exe = Join-Path $uniKit "bin\hypnomix-engine.exe"
+            python hypnomix/tests/engine_smoke.py --engine $exe --backend "None (Dummy)" --port 4922 --work-dir $uniWork
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            $env:PATH = $oldPath
+            Remove-Item -Recurse -Force $uniRoot -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload Windows x64 engine kit artifact
+        if: always()
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: HypnomixEngine-windows-x64
+          path: |
+            HypnomixEngine-windows-x64.zip
+            HypnomixEngine-windows-x64.zip.sha256
+          retention-days: 14
