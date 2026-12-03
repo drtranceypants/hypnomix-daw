@@ -26962,9 +26962,10 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 	}
 
 	if (method == "tools/list") {
-		static constexpr std::string_view tools_list{
+		static constexpr char tools_json[] =
 #include "tools_json.inc"
-		};
+		    ;
+		static const std::string_view tools_list (tools_json, sizeof (tools_json) - 1);
 
 		return jsonrpc_result (
 		    id,
