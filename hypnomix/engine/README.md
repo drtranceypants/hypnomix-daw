@@ -46,8 +46,18 @@ stdout carries only these lines (Ardour's log goes to stderr):
 HYPNOMIX-ENGINE READY port=4820 ws=1 backend="CoreAudio" rate=48000 session="/abs/dir" snapshot="Song" new=0 pid=123
 HYPNOMIX-ENGINE ERROR <message>          (then exit status 1, or 2 for bad arguments)
 HYPNOMIX-ENGINE SAVED snapshot="Song"    (--save-on-exit)
-HYPNOMIX-ENGINE STOPPED                  (clean exit, status 0; 3 if the audio engine halted)
+HYPNOMIX-ENGINE STOPPED                  (clean exit, status 0; 3 or 4 if the audio engine halted, see below)
 ```
+
+When the engine ends by itself it first writes a recovery copy of the session, Ardour's pending state
+`SESSION_DIR/<snapshot>.pending` (never the `.ardour` file; at most `HYPNOMIX_RECOVERY_TIMEOUT_MS`, default
+10000, so a hung plug-in cannot block the exit), logs one line on stderr
+(`[ERROR]: hypnomix-engine exiting with code N: <why>; unsaved work kept in "<path>" ...`) and exits with a
+code per cause: 3 audio device lost / backend halted, 4 the device's sample rate changed, 9 a fatal log
+message, 70 an uncaught exception (main loop or any thread), 75 a plug-in hung the audio thread (watchdog).
+The next start of the same session loads the `.pending` copy (no one is asked, headless); a save removes it.
+SIGSEGV/SIGBUS/SIGABRT/SIGILL/SIGFPE print `[FATAL]: hypnomix-engine crashed: signal N` on stderr and the
+engine dies by that signal (no copy). SIGTERM/SIGINT still exit 0 and write no copy.
 
 READY is printed once MCP accepts connections. If the MCP port is already taken (the GUI, another
 engine) the engine refuses with `ERROR MCP port N is already in use` before touching the session.
