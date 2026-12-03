@@ -233,6 +233,21 @@ run_cmd ./waf configure \
   --dist-target=osx \
   --prefix="$PREFIX"
 
+# waf embeds CFLAGS/CXXFLAGS (which include -ffile-prefix-map=$REPO_ROOT=...) into
+# libs/ardour/config_text.cc; strip builder home/repo paths so libardour.dylib stays clean.
+if [ "$DRY_RUN" -eq 0 ] && [ -f "$REPO_ROOT/libs/ardour/config_text.cc" ]; then
+  python3 - "$REPO_ROOT/libs/ardour/config_text.cc" "$REPO_ROOT" "$HOME" <<'PY'
+import re, sys
+p, repo, home = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(p, "r", encoding="utf-8").read()
+s = s.replace(repo, "/src")
+if home and home != "/":
+    s = s.replace(home, "/build")
+s = re.sub(r"/Users/(?!Shared/)[A-Za-z0-9._-]+/", "/build/", s)
+open(p, "w", encoding="utf-8").write(s)
+PY
+fi
+
 run_cmd ./waf build -j "$JOBS"
 
 # 2. Package app bundle and extract the self-contained HypnomixEngine kit
