@@ -151,6 +151,7 @@ run midi_note_add "$PY" hypnomix/tests/midi_note_add_test.py --engine hypnomix/e
 run session_files "$PY" hypnomix/tests/session_files_test.py --engine hypnomix/engine/engine-dev --port 5021 --scratch "$SCR/session-files"
 # Region extras over MCP: region/rename, region/consolidate, track/set_delay, undo, bounce shift, reopen
 run region_tools "$PY" hypnomix/tests/region_tools_test.py --engine hypnomix/engine/engine-dev --port 5005 --scratch "$SCR/region-tools"
+run mcp_fuzz "$PY" hypnomix/tests/mcp_fuzz_test.py --engine hypnomix/engine/engine-dev --port 5151 --scratch "$SCR/mcp-fuzz"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
