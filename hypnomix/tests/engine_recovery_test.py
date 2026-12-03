@@ -13,7 +13,8 @@ exit with the code for that cause and log one line saying why and where the copy
   75  the plug-in watchdog (a plug-in hung the audio thread; HYPNOMIX_PLUGIN_WATCHDOG_TEST_* make a-delay hang)
 
 The next start of the session must load the copy; a save must remove it; SIGTERM must still exit 0 and write
-no copy. Exit status = number of failed checks.
+no copy. SIGSEGV/SIGABRT must print one crash line and kill the engine by that signal.
+Exit status = number of failed checks.
 """
 import argparse, json, os, shutil, signal, socket, subprocess, sys, time, urllib.request
 
@@ -189,6 +190,16 @@ try:
         check("sigterm: exit 0", rc == 0, f"rc={rc}")
         check("sigterm: no recovery copy is written", not os.path.exists(os.path.join(sess, "Rec.pending")))
         check("sigterm: no self-exit log line", "hypnomix-engine exiting with code" not in eng.logtext())
+
+    # fatal signals: one line on stderr, then death by the signal (no recovery copy)
+    for sig, num in ((signal.SIGSEGV, 11), (signal.SIGABRT, 6)):
+        eng = Engine(sess, tag=f"signal-{num}")
+        if check(f"signal {num}: engine ready", eng.ready, eng.logtext()[-1500:]):
+            eng.p.send_signal(sig)
+            rc = eng.wait(30)
+            check(f"signal {num}: the engine dies by the signal (not a clean exit)", rc == -num, f"rc={rc}")
+            check(f"signal {num}: one crash line on stderr",
+                  eng.logtext().count(f"[FATAL]: hypnomix-engine crashed: signal {num}\n") == 1, eng.logtext()[-800:])
 
     self_exit_case("device-lost", sess, "KeepAfterUnplug", 3, "the audio device was lost",
                    {"trigger": "halt Audio device was disconnected or shut down."})

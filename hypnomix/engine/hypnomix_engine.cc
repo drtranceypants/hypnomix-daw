@@ -253,6 +253,52 @@ on_signal (int sig)
 	quit_requested = 1;
 }
 
+/* SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE: one line on stderr so a supervisor can tell a crash from a clean
+ * exit, then the default action (core/crash report, death by the signal). Async-signal-safe: write () and
+ * raise () only; nothing is saved here. */
+static void
+on_fatal_signal (int sig)
+{
+	static const char head[] = "[FATAL]: hypnomix-engine crashed: signal ";
+	char              line[sizeof (head) + 8];
+	size_t            n = sizeof (head) - 1;
+	memcpy (line, head, n);
+	if (sig >= 100) {
+		line[n++] = (char)('0' + (sig / 100) % 10);
+	}
+	if (sig >= 10) {
+		line[n++] = (char)('0' + (sig / 10) % 10);
+	}
+	line[n++] = (char)('0' + sig % 10);
+	line[n++] = '\n';
+	ssize_t w = ::write (STDERR_FILENO, line, n);
+	(void)w;
+	::signal (sig, SIG_DFL); /* SA_RESETHAND did this already; harmless */
+	::raise (sig);
+}
+
+static void
+install_fatal_signal_handlers ()
+{
+	/* an alternate stack, so a stack overflow on the main thread still gets its line */
+	static char altstack[64 * 1024];
+	stack_t     ss;
+	ss.ss_sp    = altstack;
+	ss.ss_size  = sizeof (altstack);
+	ss.ss_flags = 0;
+	sigaltstack (&ss, 0);
+
+	struct sigaction sa;
+	memset (&sa, 0, sizeof (sa));
+	sa.sa_handler = on_fatal_signal;
+	sa.sa_flags   = SA_RESETHAND | SA_ONSTACK;
+	sigemptyset (&sa.sa_mask);
+	const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+	for (int s : sigs) {
+		sigaction (s, &sa, 0);
+	}
+}
+
 static void
 on_engine_halted (const char* reason)
 {
@@ -944,6 +990,7 @@ main (int argc, char* argv[])
 {
 	setvbuf (stdout, 0, _IOLBF, 0);
 	main_thread = pthread_self ();
+	install_fatal_signal_handlers ();
 	std::set_terminate (&on_terminate);
 	Glib::add_exception_handler (sigc::ptr_fun (&on_main_loop_exception));
 
