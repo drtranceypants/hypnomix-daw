@@ -1104,6 +1104,12 @@ PluginManager::drain_watchdog_slots ()
 	}
 }
 
+/* set by the host (hypnomix-engine): called on the monitor thread just before the watchdog ends the
+ * process, so unsaved work can be kept; it may not return */
+namespace ARDOUR {
+LIBARDOUR_API void (*hx_plugin_hang_hook) (const char* plugin_id) = 0;
+}
+
 void
 PluginManager::watchdog_monitor_loop ()
 {
@@ -1137,6 +1143,9 @@ PluginManager::watchdog_monitor_loop ()
 			std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms; blocklisted and terminating engine.\n",
 			              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000));
 			std::fflush (stderr);
+			if (hx_plugin_hang_hook) {
+				hx_plugin_hang_hook (hung_id.c_str ()); /* the host writes a recovery copy, then exits 75 itself */
+			}
 			_exit (75);
 		}
 		lk.lock ();

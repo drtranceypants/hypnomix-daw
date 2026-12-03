@@ -52,6 +52,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -79,6 +80,7 @@
 #include "ardour/session.h"
 #include "ardour/template_utils.h"
 #include "ardour/types.h"
+#include "ardour/utils.h"
 
 #include "control_protocol/control_protocol.h"
 
@@ -146,6 +148,16 @@ fail (string const& msg, int code = EXIT_FAILURE)
 	::_exit (code);
 }
 
+/* exit codes when the engine ends by itself (a recovery copy is written first, see recover_and_exit) */
+enum SelfExitCode {
+	EXIT_AUDIO_HALTED = 3,  /* the audio device was lost or the backend halted */
+	EXIT_RATE_CHANGED = 4,  /* the device's sample rate changed under the running session */
+	EXIT_FATAL_LOG    = 9,  /* Ardour logged a fatal error */
+	EXIT_PLUGIN_HANG  = 75, /* the plug-in watchdog: a plug-in hung the audio thread (libs/ardour/plugin_manager.cc) */
+};
+
+static void recover_and_exit (int code, string const& why);
+
 /* Ardour's log goes to stderr, stdout stays for the protocol lines. */
 class EngineLog : public Receiver
 {
@@ -177,7 +189,8 @@ protected:
 		std::cerr << prefix << str << std::endl;
 		if (chn == Transmitter::Fatal) {
 			say (string ("ERROR fatal: ") + str);
-			::_exit (9);
+			recover_and_exit (EXIT_FATAL_LOG, string ("Ardour logged a fatal error: ") + str);
+			::_exit (EXIT_FATAL_LOG);
 		}
 	}
 
@@ -252,6 +265,153 @@ on_access_action (std::string const& group, std::string const& item)
 	/* a surface asked to quit (e.g. MCP/OSC "Common/Quit") */
 	if (group == "Common" && item == "Quit") {
 		quit_requested = 1;
+	}
+}
+
+/* ****************************************************************************
+ * recovery copy
+ *
+ * When the engine ends without being asked (audio device lost, sample rate changed, a plug-in hung the
+ * audio thread, a fatal log message, an uncaught exception) it first writes Ardour's pending state,
+ * SESSION_DIR/<snapshot>.pending, never the session file itself. The next start of the same session loads
+ * it (headless, nobody answers Session::AskAboutPendingState, which means "use it"); a normal save
+ * removes it. The write is bounded (HYPNOMIX_RECOVERY_TIMEOUT_MS, default 10000) so a hung plug-in cannot
+ * keep the engine from exiting. Never called from the audio thread.
+ */
+
+static std::atomic<Session*> live_session (nullptr);
+static EngineUI*             main_ui = 0;
+static pthread_t             main_thread;
+static std::atomic<bool>     main_loop_running (false);
+
+/* who ends the engine: 0 nobody yet, 1 a self-exit (recovering), 2 main ()'s own shutdown */
+static std::atomic<int> stopping_by (0);
+
+struct RecoveryWait {
+	std::mutex              m;
+	std::condition_variable cv;
+	bool                    done = false;
+	int                     rc   = -1;
+};
+
+static string
+recovery_file (Session* s)
+{
+	return Glib::build_filename (s->path (), legalize_for_path (s->snap_name () + pending_suffix));
+}
+
+/* Write the recovery copy: on the main loop (the session's own thread) when it runs and we are elsewhere,
+ * otherwise on a helper thread while this one waits (so nothing else edits the session meanwhile).
+ * Returns a sentence saying where the unsaved work is, or why it could not be kept. */
+static string
+keep_unsaved_work ()
+{
+	Session* s = live_session.load ();
+	if (!s) {
+		return "no session was open, nothing to keep";
+	}
+	int timeout_ms = 10000;
+	if (const char* t = getenv ("HYPNOMIX_RECOVERY_TIMEOUT_MS")) {
+		if (atoi (t) > 0) {
+			timeout_ms = atoi (t);
+		}
+	}
+	std::shared_ptr<RecoveryWait> w (new RecoveryWait);
+	std::function<void ()>        job = [s, w] () {
+		int rc = -1;
+		try {
+			rc = s->save_state ("", true); /* pending: <snapshot>.pending, the session file is not touched */
+		} catch (...) {
+			rc = -1;
+		}
+		{
+			std::lock_guard<std::mutex> lk (w->m);
+			w->rc   = rc;
+			w->done = true;
+		}
+		w->cv.notify_all ();
+	};
+	const bool on_main = pthread_equal (pthread_self (), main_thread);
+	if (on_main || !main_loop_running.load () || !main_ui || !main_ui->call_slot (MISSING_INVALIDATOR, job)) {
+		std::thread (job).detach ();
+	}
+	std::unique_lock<std::mutex> lk (w->m);
+	if (!w->cv.wait_for (lk, std::chrono::milliseconds (timeout_ms), [w] { return w->done; })) {
+		return "no recovery copy: writing it took longer than " + std::to_string (timeout_ms) + " ms (a plug-in may be hung)";
+	}
+	if (w->rc != 0) {
+		return "no recovery copy: the session could not be written (" + std::to_string (w->rc) + ")";
+	}
+	return "unsaved work kept in " + quote (recovery_file (s)) + " (the next start of this session loads it; a save removes it)";
+}
+
+static void
+log_self_exit (int code, string const& why, string const& where)
+{
+	std::cerr << "[ERROR]: hypnomix-engine exiting with code " << code << ": " << why << "; " << where << std::endl;
+	std::cerr.flush ();
+	fflush (stdout);
+}
+
+/* End the engine by itself: recovery copy, one log line, _exit (code). Returns only when main () is already
+ * shutting down normally (the caller then does what it did before); waits for the exit when another
+ * self-exit is already writing its recovery copy. */
+static void
+recover_and_exit (int code, string const& why)
+{
+	int expected = 0;
+	if (!stopping_by.compare_exchange_strong (expected, 1)) {
+		if (expected == 2) {
+			return;
+		}
+		for (;;) {
+			Glib::usleep (100000); /* the other self-exit ends the process */
+		}
+	}
+	log_self_exit (code, why, keep_unsaved_work ());
+	::_exit (code);
+}
+
+/* the plug-in watchdog's last step before it ends the engine (libs/ardour/plugin_manager.cc) */
+namespace ARDOUR {
+extern LIBARDOUR_API void (*hx_plugin_hang_hook) (const char* plugin_id);
+}
+
+static void
+on_plugin_hang (const char* plugin_id)
+{
+	recover_and_exit (EXIT_PLUGIN_HANG, string ("a plug-in hung the audio thread (") + (plugin_id ? plugin_id : "") + ")");
+}
+
+/* HYPNOMIX_ENGINE_TEST_TRIGGER=<file>: tests write one line to <file> to drive a path that needs real
+ * hardware or a bug ("halt <reason>": the backend stops, then halts, as CoreAudio does on a device
+ * loss or a rate change). The file is removed once read. */
+static void
+check_test_trigger ()
+{
+	static const char* path = getenv ("HYPNOMIX_ENGINE_TEST_TRIGGER");
+	if (!path || !*path || !Glib::file_test (path, Glib::FILE_TEST_IS_REGULAR)) {
+		return;
+	}
+	string cmd;
+	try {
+		cmd = Glib::file_get_contents (path);
+	} catch (...) {
+		return;
+	}
+	::unlink (path);
+	while (!cmd.empty () && (cmd.back () == '\n' || cmd.back () == '\r')) {
+		cmd.pop_back ();
+	}
+	if (cmd.compare (0, 5, "halt ") == 0) {
+		const string reason = cmd.substr (5);
+		/* the device is gone first (no more process cycles), then the backend reports it */
+		std::thread ([reason] () {
+			if (std::shared_ptr<AudioBackend> be = AudioEngine::instance ()->current_backend ()) {
+				be->stop ();
+			}
+			AudioEngine::instance ()->halted_callback (reason.c_str ());
+		}).detach ();
 	}
 }
 
@@ -741,6 +901,7 @@ int
 main (int argc, char* argv[])
 {
 	setvbuf (stdout, 0, _IOLBF, 0);
+	main_thread = pthread_self ();
 
 	Options o;
 	parse_options (argc, argv, o);
@@ -810,6 +971,7 @@ main (int argc, char* argv[])
 	engine_log.listen_to (info);
 
 	EngineUI* ui = new EngineUI ();
+	main_ui      = ui;
 	SessionEvent::create_per_thread_pool ("hypnomix-engine", 512);
 
 	uint32_t rate = o.rate;
@@ -859,6 +1021,9 @@ main (int argc, char* argv[])
 
 	AudioEngine::instance ()->set_session (s);
 	AutomationWatch::instance ().set_session (s);
+	live_session.store (s);
+	main_loop_running.store (true); /* from here the main thread serves queued work (the waits below iterate it too) */
+	ARDOUR::hx_plugin_hang_hook = &on_plugin_hang;
 
 	PBD::ScopedConnectionList con;
 	BasicUI::AccessAction.connect_same_thread (con, std::bind (&on_access_action, std::placeholders::_1, std::placeholders::_2));
@@ -927,6 +1092,7 @@ main (int argc, char* argv[])
 	 * engine keeps the session and the MCP port */
 	const long parent = o.parent_pid;
 	Glib::signal_timeout ().connect ([ui, parent] () {
+		check_test_trigger ();
 		if (parent > 0 && (kill ((pid_t) parent, 0) != 0 && errno == ESRCH)) {
 			quit_requested = 1;
 		}
@@ -938,13 +1104,32 @@ main (int argc, char* argv[])
 	}, 100);
 
 	ui->run_main ();
+	main_loop_running.store (false);
+
+	/* from here main () ends the engine; a self-exit already writing its recovery copy ends it first */
+	{
+		int expected = 0;
+		if (!stopping_by.compare_exchange_strong (expected, 2)) {
+			for (;;) {
+				Glib::usleep (100000);
+			}
+		}
+	}
 
 	if (engine_halted_flag.load ()) {
 		say ("ERROR audio engine halted" + (halt_reason.empty () ? string () : ": " + halt_reason));
+		/* CoreAudio: "Sample Rate Changed." (coreaudio_backend.cc sample_rate_callback) */
+		const bool rate = halt_reason.find ("Sample Rate") != string::npos;
+		const int  halt_code = rate ? EXIT_RATE_CHANGED : EXIT_AUDIO_HALTED;
+		log_self_exit (halt_code,
+		               (rate ? "the audio device's sample rate changed" : "the audio device was lost or the audio engine halted") + (halt_reason.empty () ? string () : " (" + halt_reason + ")"),
+		               keep_unsaved_work ());
+		/* no teardown: Session::destroy () removes the pending state it would leave behind */
+		::_exit (halt_code);
 	}
 
 	int rv = EXIT_SUCCESS;
-	if (o.save_on_exit && !engine_halted_flag.load ()) {
+	if (o.save_on_exit) {
 		if (s->save_state ("") == 0) {
 			say ("SAVED snapshot=" + quote (o.snapshot));
 		} else {
@@ -967,6 +1152,8 @@ main (int argc, char* argv[])
 
 	AutomationWatch::instance ().set_session (0);
 	AudioEngine::instance ()->remove_session ();
+	ARDOUR::hx_plugin_hang_hook = 0;
+	live_session.store (nullptr);
 	delete s;
 	AudioEngine::instance ()->stop ();
 
@@ -974,5 +1161,5 @@ main (int argc, char* argv[])
 	delete ui;
 
 	say ("STOPPED");
-	return engine_halted_flag.load () ? 3 : rv;
+	return rv;
 }
