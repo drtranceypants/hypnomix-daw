@@ -103,6 +103,7 @@
 #include "ardour/operations.h"
 #include "ardour/smf_source.h"
 #include "ardour/source_factory.h"
+#include "ardour/template_utils.h" /* Hypnomix: session files and templates */
 #include "ardour/utils.h"
 #include "ardour/audio_track.h"
 #include "ardour/audioregion.h"
@@ -18689,6 +18690,217 @@ dispatch_hx_freeze_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 /* ---- end of Hypnomix freeze ---- */
 /* ---- end of Hypnomix MIDI Map / Learn ---- */
 
+/* ==== Hypnomix session files: session_save_as, session_save_template, session_list_templates ====
+ * One block with its own dispatcher so merges with other Hypnomix tool blocks stay easy. */
+
+static bool
+hxsf_arg_str (const pt::ptree& root, const std::string& key, std::string& out)
+{
+	auto args = root.get_child_optional ("params.arguments");
+	if (!args) {
+		return false;
+	}
+	auto v = args->get_optional<std::string> (key);
+	if (!v) {
+		return false;
+	}
+	out = *v;
+	return true;
+}
+
+static bool
+hxsf_valid_single_name (const std::string& name)
+{
+	if (name.empty () || name == "." || name == "..") {
+		return false;
+	}
+	if (name.find ('/') != std::string::npos || name.find ('\\') != std::string::npos || name.find ("..") != std::string::npos) {
+		return false;
+	}
+	return true;
+}
+
+static std::string
+hx_session_save_as (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "new_name", "folder", "copy_media", "switch_to" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string new_name;
+	if (!hxsf_arg_str (root, "new_name", new_name) || !hxsf_valid_single_name (new_name)) {
+		return jsonrpc_error (id, -32602, "new_name must be a non-empty session name without path separators");
+	}
+	std::string folder;
+	hxsf_arg_str (root, "folder", folder);
+	const bool copy_media = hx_arg_bool (root, { "copy_media" }, true);
+	const bool switch_to  = hx_arg_bool (root, { "switch_to" }, true);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 60000, [sess, id, new_name, folder, copy_media, switch_to] () -> std::string {
+		std::string parent_folder = folder;
+		if (parent_folder.empty ()) {
+			std::string cur_dir = sess->path ();
+			while (cur_dir.size () > 1 && (cur_dir.back () == '/' || cur_dir.back () == '\\')) {
+				cur_dir.pop_back ();
+			}
+			parent_folder = Glib::path_get_dirname (cur_dir);
+		}
+		if (!Glib::file_test (parent_folder, Glib::FILE_TEST_IS_DIR)) {
+			return jsonrpc_error (id, -32602, "Target parent folder does not exist");
+		}
+		const std::string legal_name = ARDOUR::legalize_for_path (new_name);
+		if (legal_name.empty ()) {
+			return jsonrpc_error (id, -32602, "new_name is not a valid folder name");
+		}
+		const std::string target_dir = Glib::build_filename (parent_folder, legal_name);
+		if (Glib::file_test (target_dir, Glib::FILE_TEST_EXISTS)) {
+			return jsonrpc_error (id, -32602, "Target session folder already exists");
+		}
+
+		ARDOUR::Session::SaveAs sa;
+		sa.new_parent_folder = parent_folder;
+		sa.new_name          = new_name;
+		sa.switch_to         = switch_to;
+		sa.include_media     = true;
+		sa.copy_media        = copy_media;
+		/* as the Save As dialog's default: files from outside the session folder stay
+		 * where they are (copy_external re-points the open session's sources, which
+		 * would leave the original pointing into the copy when switch_to is false) */
+		sa.copy_external     = false;
+
+		if (sess->save_as (sa) != 0) {
+			const std::string why = sa.failure_message.empty () ? std::string ("Save As failed") : sa.failure_message;
+			return jsonrpc_error (id, -32000, why);
+		}
+
+		std::ostringstream st;
+		st << "{"
+		   << "\"name\":\"" << json_escape (sa.new_name) << "\","
+		   << "\"folder\":\"" << json_escape (sa.final_session_folder_name) << "\","
+		   << "\"copyMedia\":" << (copy_media ? "true" : "false") << ","
+		   << "\"switchTo\":" << (switch_to ? "true" : "false") << ","
+		   << "\"currentSessionName\":\"" << json_escape (sess->name ()) << "\","
+		   << "\"currentSessionPath\":\"" << json_escape (sess->path ()) << "\","
+		   << "\"undoable\":false"
+		   << "}";
+		return hx_result (id, string_compose ("Saved session as \"%1\"%2", sa.new_name, switch_to ? " (switched)" : ""), st.str ());
+	});
+}
+
+static std::string
+hx_session_save_template (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "name", "description", "overwrite" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::string name;
+	if (!hxsf_arg_str (root, "name", name) || !hxsf_valid_single_name (name) || Glib::path_is_absolute (name)) {
+		return jsonrpc_error (id, -32602, "name must be a non-empty template name without path separators");
+	}
+	std::string description;
+	hxsf_arg_str (root, "description", description);
+	const bool overwrite = hx_arg_bool (root, { "overwrite" }, false);
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, id, name, description, overwrite] () -> std::string {
+		const int rc = sess->save_template (name, description, overwrite);
+		if (rc == -2) {
+			return jsonrpc_error (id, -32602, "Template already exists (pass overwrite: true to replace it)");
+		}
+		if (rc != 0) {
+			return jsonrpc_error (id, -32000, "Failed to save session template");
+		}
+		std::ostringstream st;
+		st << "{"
+		   << "\"name\":\"" << json_escape (name) << "\","
+		   << "\"description\":\"" << json_escape (description) << "\","
+		   << "\"path\":\"" << json_escape (name) << "\","
+		   << "\"overwritten\":" << (overwrite ? "true" : "false")
+		   << "}";
+		return hx_result (id, string_compose ("Saved session template \"%1\"", name), st.str ());
+	});
+}
+
+static std::string
+hx_session_list_templates (ARDOUR::Session& /*session*/, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	return hx_run_on_ui (loop, id, 10000, [id] () -> std::string {
+		std::string user_dir = ARDOUR::user_template_directory ();
+		while (user_dir.size () > 1 && (user_dir.back () == '/' || user_dir.back () == '\\')) {
+			user_dir.pop_back ();
+		}
+
+		std::vector<ARDOUR::TemplateInfo> user_templates;
+		if (Glib::file_test (user_dir, Glib::FILE_TEST_IS_DIR)) {
+			Glib::Dir dir (user_dir);
+			for (auto it = dir.begin (); it != dir.end (); ++it) {
+				const std::string entry = *it;
+				if (entry.empty () || entry[0] == '.') {
+					continue;
+				}
+				const std::string full_dir = Glib::build_filename (user_dir, entry);
+				if (!Glib::file_test (full_dir, Glib::FILE_TEST_IS_DIR)) {
+					continue;
+				}
+				const std::string tmpl_file = ARDOUR::session_template_dir_to_file (full_dir);
+				if (!Glib::file_test (tmpl_file, Glib::FILE_TEST_IS_REGULAR)) {
+					continue;
+				}
+				ARDOUR::TemplateInfo info;
+				info.name = entry;
+				info.path = entry;
+				XMLTree tree;
+				if (tree.read (tmpl_file.c_str ()) && tree.root ()) {
+					XMLNode* desc = tree.root ()->child ("description");
+					if (desc) {
+						info.description = desc->attribute_value ();
+					}
+				}
+				user_templates.push_back (info);
+			}
+			std::sort (user_templates.begin (), user_templates.end ());
+		}
+
+		std::ostringstream st;
+		st << "{\"templates\":[";
+		for (size_t i = 0; i < user_templates.size (); ++i) {
+			if (i > 0) {
+				st << ",";
+			}
+			st << "{"
+			   << "\"name\":\"" << json_escape (user_templates[i].name) << "\","
+			   << "\"description\":\"" << json_escape (user_templates[i].description) << "\","
+			   << "\"path\":\"" << json_escape (user_templates[i].path) << "\""
+			   << "}";
+		}
+		st << "],\"count\":" << user_templates.size () << "}";
+		return hx_result (id, string_compose ("%1 user template(s)", user_templates.size ()), st.str ());
+	});
+}
+
+static bool
+dispatch_hx_session_files_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+{
+	if (tool_name == "session/save_as") {
+		response = hx_guarded (id, [&] () { return hx_session_save_as (session, loop, root, id); });
+	} else if (tool_name == "session/save_template") {
+		response = hx_guarded (id, [&] () { return hx_session_save_template (session, loop, root, id); });
+	} else if (tool_name == "session/list_templates") {
+		response = hx_guarded (id, [&] () { return hx_session_list_templates (session, loop, root, id); });
+	} else {
+		return false;
+	}
+	return true;
+}
+
+/* ---- end of Hypnomix session files ---- */
+
 
 } // namespace
 
@@ -24669,6 +24881,11 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 		std::string hx_midi_preview_tool_response; /* Hypnomix: MIDI note preview */
 		if (dispatch_hx_midi_preview_tool_call (_session, _event_loop, tool_name, root, id, hx_midi_preview_tool_response)) {
 			return hx_midi_preview_tool_response;
+		}
+
+		std::string hx_session_files_tool_response; /* Hypnomix: session files and templates */
+		if (dispatch_hx_session_files_tool_call (_session, _event_loop, tool_name, root, id, hx_session_files_tool_response)) {
+			return hx_session_files_tool_response;
 		}
 
 		std::string midi_region_tool_response;

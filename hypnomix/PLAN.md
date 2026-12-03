@@ -90,6 +90,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   `count-in-bars`), and `clickEnabled` / `clickGainDb` / `clickRecordOnly` / `clickEmphasis` / `countInBars` on
   `transport_get_state`. Test `hypnomix/tests/click_test.py`.
 
+- **Session Save As and templates over MCP** (branch `neon/r11-session-templates`): `session_save_as`,
+  `session_save_template`, `session_list_templates` (with relative template paths only), and documented
+  `hypnomix-engine --new --template <name|path>` session creation from a saved template. Test
+  `hypnomix/tests/session_files_test.py`.
+
 - **Named serial racks** (branch `neon/r16-racks-serial`, LIVE_GAPS #18 / RACKS_MAP step 2): `<HypnomixRacks>` in
   route extra XML; MCP `rack_create` (contiguous plug-ins only), `rack_list` (reconciles member order after
   `plugin_reorder`/`plugin_remove`), `rack_set` (rename, collapse, bypass all members as one undo step via

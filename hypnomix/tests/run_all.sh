@@ -147,6 +147,8 @@ run link "$PY" hypnomix/tests/link_test.py --engine hypnomix/engine/engine-dev -
 run click "$PY" hypnomix/tests/click_test.py --engine hypnomix/engine/engine-dev --port 5015 --scratch "$SCR/click"
 # MIDI note edit+add (one undo step) and midi_note_preview over MCP
 run midi_note_add "$PY" hypnomix/tests/midi_note_add_test.py --engine hypnomix/engine/engine-dev --port 5011 --scratch "$SCR/midi-note-add"
+# Session Save As and templates over MCP: session_save_as, session_save_template, session_list_templates, --new --template
+run session_files "$PY" hypnomix/tests/session_files_test.py --engine hypnomix/engine/engine-dev --port 5021 --scratch "$SCR/session-files"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

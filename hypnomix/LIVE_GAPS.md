@@ -152,6 +152,9 @@ its hypnomix reader/writer, and a test on a copy of the Hollow stems session und
 - Metronome click and count-in (branch `neon/r11-metronome-countin`): built (MCP side). `transport_set_click`
   (`enabled`, `gain_db` -40..+6, `record_only`, `emphasis`), `transport_set_count_in` (`bars` 0/1/2/4, saved per
   session), and click/count-in fields on `transport_get_state`. Test `hypnomix/tests/click_test.py`.
+- Session Save As and templates (branch `neon/r11-session-templates`): built (MCP side). `session_save_as`,
+  `session_save_template`, `session_list_templates` (relative paths only), plus verified `--new --template <name>`
+  session creation in `hypnomix-engine`. Test `hypnomix/tests/session_files_test.py`.
 
 ## Status after round 2 (branch `round2`, 2026-11-26)
 

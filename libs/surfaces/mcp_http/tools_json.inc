@@ -11626,6 +11626,121 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": false
       }
+    },
+    {
+      "name": "session_save_as",
+      "description": "Save a copy of the current HypnoMix Studio session under a new name and optional parent folder, refusing an existing target folder.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "new_name": {
+            "type": "string",
+            "description": "Name for the new session folder and state file (no path separators)."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Optional parent folder where the new session folder will be created; defaults to the current session's parent folder."
+          },
+          "copy_media": {
+            "type": "boolean",
+            "description": "Copy session media files into the new session folder (default true)."
+          },
+          "switch_to": {
+            "type": "boolean",
+            "description": "Switch the open session to the newly saved copy (default true)."
+          }
+        },
+        "required": ["new_name"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "folder": { "type": "string" },
+          "copyMedia": { "type": "boolean" },
+          "switchTo": { "type": "boolean" },
+          "currentSessionName": { "type": "string" },
+          "currentSessionPath": { "type": "string" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "session_save_template",
+      "description": "Save the current HypnoMix Studio session as a reusable user session template, refusing an existing name unless overwrite is true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Template name (no path separators)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional short description stored in the template."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace an existing template with the same name (default false)."
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "path": { "type": "string" },
+          "overwritten": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "session_list_templates",
+      "description": "List user session templates in HypnoMix Studio with name, description, and path relative to the user template folder.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "templates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "description": { "type": "string" },
+                "path": { "type": "string" }
+              }
+            }
+          },
+          "count": { "type": "integer" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
 }
