@@ -14638,6 +14638,18 @@ private:
 };
 
 } // namespace HxLuaCairo
+#ifdef PLATFORM_WINDOWS
+} // namespace
+namespace luabridge {
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getStaticKey () { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getClassKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getConstKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getStaticKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getClassKey ()   { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getConstKey ()   { static char v; return &v; }
+} // namespace luabridge
+namespace {
+#endif
 
 static void
 hx_bind_lua_cairo (lua_State* L)
