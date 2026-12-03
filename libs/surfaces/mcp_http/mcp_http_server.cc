@@ -25018,6 +25018,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	size_t                          deleted_count  = 0;
 	size_t                          rejected_count = 0;
 	std::vector<std::string>        added_notes_json;
+	std::vector<Evoral::event_id_t> added_ids;
 	std::vector<std::string>        changed_notes_json;
 	std::vector<Evoral::event_id_t> deleted_ids;
 
@@ -25034,6 +25035,7 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 				warnings.push_back (w.str ());
 			} else {
 				++added_count;
+				added_ids.push_back (after->id ());
 				added_notes_json.push_back (midi_note_json (region, after, "add"));
 			}
 			continue;
@@ -25089,8 +25091,6 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 		changed_notes_json.push_back (midi_note_json (region, after, "edit"));
 	}
 
-	std::vector<Evoral::event_id_t> added_ids;
-	std::vector<std::string>        added_notes_json;
 	for (size_t i = 0; i < planned_adds.size (); ++i) {
 		const std::shared_ptr<Evoral::Note<Temporal::Beats>> inserted = model->find_note (planned_adds[i]->id ());
 		if (!inserted) {
@@ -25107,7 +25107,6 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 	           << ",\"summary\":{"
 	           << "\"requested\":" << requested_count
 	           << ",\"queued\":" << queued_count
-	           << ",\"added\":" << added_count
 	           << ",\"changed\":" << changed_count
 	           << ",\"deleted\":" << deleted_count
 	           << ",\"added\":" << added_ids.size ()
@@ -25132,13 +25131,6 @@ handle_midi_note_edit_tool (ARDOUR::Session& session, pt::ptree& root, const std
 			structured << ",";
 		}
 		structured << changed_notes_json[i];
-	}
-	structured << "],\"added\":[";
-	for (size_t i = 0; i < added_notes_json.size (); ++i) {
-		if (i > 0) {
-			structured << ",";
-		}
-		structured << added_notes_json[i];
 	}
 	structured << "],\"addedNoteIds\":[";
 	for (size_t i = 0; i < added_ids.size (); ++i) {
