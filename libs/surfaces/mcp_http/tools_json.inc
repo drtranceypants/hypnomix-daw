@@ -3805,6 +3805,76 @@ R"mcp({
       }
     },
     {
+      "name": "import_midi",
+      "title": "Import MIDI",
+      "description": "Import a standard MIDI file (.mid, up to 16 MB, starting with MThd) into the session without splitting channels. Pitch bend, channel pressure, note pressure, and CC 74 lists present in the file are prepared with Discrete interpolation so MPE expression plays back as written. Creates a new MIDI track when track_id is omitted, or places the region on the given MIDI track at position (samples, default 0). Returns the track and region ids.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path to a standard MIDI file (.mid)"
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Optional MIDI track id (decimal string from tracks_list); a new MIDI track is created when absent"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Timeline position in samples (default 0)"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "trackId",
+          "regionId",
+          "imported"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "track_id": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "newTrack": {
+            "type": "boolean"
+          },
+          "regionId": {
+            "type": "string"
+          },
+          "region_id": {
+            "type": "string"
+          },
+          "regionName": {
+            "type": "string"
+          },
+          "positionSample": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "imported": {
+            "type": "array"
+          }
+        }
+      }
+    },
+    {
       "name": "region_get_peaks",
       "title": "Region Peaks",
       "description": "Min/max peak pairs of an audio region for drawing its waveform, read from the session's peak files. Give width_px (number of pixels to fill) or samples_per_pixel. Values are linear (-1..1) with the region gain applied, without fades or envelope. Error -32002 means the peak file is still being built (just after import): retry. At most 40000 [min,max] pairs per call over all returned channels (width x channels); ask for one channel or a sub-range for more.",
