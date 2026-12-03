@@ -823,3 +823,8 @@ HypnoMix Studio exposes per-region audio plug-in effects over MCP (saved with th
 - `region/rename` (`region_id`, `name`): renames a region in one undo step.
 - `region/consolidate` (`track_id`, `start_sample`, `end_sample`, optional `name`): bounces the track's regions intersecting `[start_sample, end_sample)` into one new region on the same track in one undo step, keeping the original audio files so undo restores them. Refuses an empty range.
 - `track/set_delay` (`track_id`, `ms`): sets a track's playback delay offset in milliseconds (`-1000` to `1000` ms; positive plays later, negative plays earlier; persisted with the session and reported as `delayMs` in `track/get_info`).
+
+## Region Edits (Hypnomix)
+
+- `region_reverse` (`region/reverse`): replaces an audio region with a reversed copy in one undo step, leaving the original audio file untouched.
+- `region_slip` (`region/slip`): shifts the audio inside an audio region by `delta_samples` without moving the region or changing its length (one undo step), refusing moves past either end of the source. Slip is refused on a warped region (`region_get_warp` / `region_set_warp`) for now; clear the warp map first before slipping.

@@ -152,6 +152,8 @@ run session_files "$PY" hypnomix/tests/session_files_test.py --engine hypnomix/e
 # Region extras over MCP: region/rename, region/consolidate, track/set_delay, undo, bounce shift, reopen
 run region_tools "$PY" hypnomix/tests/region_tools_test.py --engine hypnomix/engine/engine-dev --port 5005 --scratch "$SCR/region-tools"
 run mcp_fuzz "$PY" hypnomix/tests/mcp_fuzz_test.py --engine hypnomix/engine/engine-dev --port 5151 --scratch "$SCR/mcp-fuzz"
+# Region reverse and slip over MCP (LIVE_GAPS section 2): region_reverse, region_slip, undo, refusals, reopen
+run region_edits "$PY" hypnomix/tests/region_edits_test.py --engine hypnomix/engine/engine-dev --port 5019 --scratch "$SCR/region-edits"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
