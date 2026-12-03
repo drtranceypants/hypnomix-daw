@@ -3133,7 +3133,6 @@ R"mcp({
           },
           "edits": {
             "type": "array",
-            "minItems": 1,
             "items": {
               "type": "object",
               "properties": {
@@ -3181,11 +3180,48 @@ R"mcp({
               ],
               "additionalProperties": false
             }
+          },
+          "add": {
+            "type": "array",
+            "description": "Optional list of new notes to add in the same undo step as edits.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "note": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 127
+                },
+                "velocity": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 127
+                },
+                "channel": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "startBeats": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "lengthBeats": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              },
+              "required": [
+                "note",
+                "startBeats",
+                "lengthBeats"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
-          "regionId",
-          "edits"
+          "regionId"
         ],
         "additionalProperties": false
       }
@@ -11538,6 +11574,57 @@ R"mcp({
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true
+      }
+    },
+    {
+      "name": "midi_note_preview",
+      "title": "Preview MIDI Note",
+      "description": "Play an immediate note-on and scheduled note-off on a MIDI track's instrument for auditioning. No undo step; does not dirty the session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "MIDI track ID (camelCase trackId also accepted)."
+          },
+          "note": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "MIDI note number (0..127)."
+          },
+          "velocity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "MIDI note-on velocity (0..127)."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 2000,
+            "default": 250,
+            "description": "Duration in milliseconds before note-off (50..2000, default 250)."
+          },
+          "channel": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 1,
+            "description": "MIDI channel (1..16, default 1)."
+          }
+        },
+        "required": [
+          "track_id",
+          "note",
+          "velocity"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false
       }
     }
   ]

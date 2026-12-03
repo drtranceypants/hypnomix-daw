@@ -145,6 +145,8 @@ run midi_clock "$PY" hypnomix/tests/midi_clock_test.py --engine hypnomix/engine/
 run link "$PY" hypnomix/tests/link_test.py --engine hypnomix/engine/engine-dev --port-a 5173 --port-b 5174 --scratch "$SCR/link"
 # Metronome click and count-in over MCP: transport_set_click, transport_set_count_in, transport_get_state
 run click "$PY" hypnomix/tests/click_test.py --engine hypnomix/engine/engine-dev --port 5015 --scratch "$SCR/click"
+# MIDI note edit+add (one undo step) and midi_note_preview over MCP
+run midi_note_add "$PY" hypnomix/tests/midi_note_add_test.py --engine hypnomix/engine/engine-dev --port 5011 --scratch "$SCR/midi-note-add"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {

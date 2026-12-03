@@ -167,6 +167,11 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   threads, where a `Link_TransportMaster` plugs in) and MIDI clock send/follow over MCP, with test plans and sizes.
   Nothing is built or downloaded; the owner's question at the end of that file comes first.
 
+- **MIDI note add + preview over MCP** (branch `neon/r11-midi-note-add`): `midi_note_edit` gains an optional
+  `add` list applied in the same `NoteDiffCommand` / undo step as `edits` (returning the new `addedIds` /
+  `addedNoteIds`), and `midi_note_preview` auditions a note immediately on a MIDI track's instrument without
+  dirtying the session. Test: `hypnomix/tests/midi_note_add_test.py`.
+
 Still to do in stage 1: an app bundle and icon (`tools/osx_packaging`), Hypnomix colours and splash, the About
 credits, the MCPHttp surface on by default, and merging hypnomix's `review/ardour-write` (Ardour fixes) into main.
 

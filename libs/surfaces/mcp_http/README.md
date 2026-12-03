@@ -544,6 +544,13 @@ waits up to `timeoutMs` for a matching path echo (falling back to one `patch:Get
 logging, no blocking). The service thread polls the atomic counter with 5 ms sleeps and reads `get_property_value()`
 only after an echo is observed, then disconnects before returning.
 
+## Hypnomix MIDI note add + preview
+
+| tool | what it does | undo |
+|---|---|---|
+| `midi_note_edit {regionId, edits?, add?}` | extends `midi_note_edit` with an optional `add` list (`[{note, velocity?, channel?, startBeats, lengthBeats}]`, camelCase or snake_case) applied in the same `NoteDiffCommand` as `edits`; reply includes `added`, `addedIds`, `addedNoteIds`, and `summary.added` | yes: one undo step (`"edit midi notes"`) |
+| `midi_note_preview {track_id, note, velocity, duration_ms?, channel?}` | plays an immediate note-on on the MIDI track's instrument and schedules the matching note-off (`duration_ms` 50..2000, default 250; `channel` 1..16, default 1) | none (does not dirty the session) |
+
 ## Bulk MIDI JSON Notes
 
 Use the JSON tools for fast note generation and round-trip editing:
