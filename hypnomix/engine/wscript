@@ -11,13 +11,19 @@ def configure(conf):
     pass
 
 def build(bld):
+    is_windows = (bld.env['build_target'] in ('mingw', 'msvc') or sys.platform == 'win32')
+    is_darwin  = (not is_windows and sys.platform == 'darwin')
+
     obj = bld (features = 'cxx c cxxprogram')
     if bld.env['build_target'] != 'msvc':
         obj.cxxflags = [ '-fvisibility=default' ]
     obj.source   = [ 'hypnomix_engine.cc' ]
     obj.target   = 'hypnomix-engine'
     obj.includes = ['.', '../../libs']
-    obj.linkflags= [ bld.env['compiler_flags_dict']['execstack'] ]
+    if not is_windows and bld.env['compiler_flags_dict'].get('execstack'):
+        obj.linkflags = [ bld.env['compiler_flags_dict']['execstack'] ]
+    else:
+        obj.linkflags = []
     obj.use      = [ 'libpbd',
                      'libardour',
                      'libardour_cp',
@@ -39,9 +45,11 @@ def build(bld):
     if bld.is_defined('HAVE_USB'):
         obj.uselib += ' USB'
 
-    if sys.platform == 'darwin':
+    if is_darwin:
         obj.uselib += ' AUDIOUNITS OSX'
         obj.use    += [ 'libappleutility' ]
+    elif is_windows:
+        obj.lib = [ 'ws2_32' ]
 
     if bld.is_defined('NEED_INTL'):
         obj.linkflags.append ('-lintl')
@@ -54,9 +62,10 @@ def build(bld):
         scanners.append(('libs/fst/ardour-vst-scanner', 'ardour-vst-scanner'))
     if bld.is_defined('AUDIOUNIT_SUPPORT'):
         scanners.append(('libs/auscan/ardour-au-scanner', 'ardour-au-scanner'))
+    prog_pat = bld.env['cxxprogram_PATTERN'] or '%s'
     for rel, name in scanners:
         bld(rule='cp ${SRC} ${TGT}',
-            source=bld.bldnode.find_or_declare(rel),
-            target=name,
+            source=bld.bldnode.find_or_declare(prog_pat % rel),
+            target=prog_pat % name,
             name='engine-' + name,
             after=[name])
