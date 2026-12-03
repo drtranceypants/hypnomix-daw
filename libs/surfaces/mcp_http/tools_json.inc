@@ -11777,51 +11777,6 @@ R"mcp({
       }
     },
     {
-      "name": "region/consolidate",
-      "description": "Consolidate a track's regions in a sample range into one new region on the same track in one undo step, keeping the original audio files so undo restores them.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "track_id": {
-            "type": "string",
-            "description": "Target track ID."
-          },
-          "start_sample": {
-            "type": "integer",
-            "description": "Range start position in samples (>= 0)."
-          },
-          "end_sample": {
-            "type": "integer",
-            "description": "Range end position in samples (> start_sample)."
-          },
-          "name": {
-            "type": "string",
-            "description": "Optional name for the consolidated region."
-          }
-        },
-        "required": ["track_id", "start_sample", "end_sample"],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "type": "object",
-        "properties": {
-          "trackId": { "type": "string" },
-          "regionId": { "type": "string" },
-          "name": { "type": "string" },
-          "startSample": { "type": "integer" },
-          "endSample": { "type": "integer" },
-          "lengthSamples": { "type": "integer" },
-          "undoable": { "type": "boolean" }
-        },
-        "additionalProperties": true
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": false
-      }
-    },
-    {
       "name": "track/set_delay",
       "description": "Set a track's playback delay offset in milliseconds (-1000 to 1000 ms). Positive delays playback later; negative advances playback earlier.",
       "inputSchema": {
