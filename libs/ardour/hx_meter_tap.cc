@@ -16,6 +16,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "ardour/audio_buffer.h"
 #include "ardour/buffer_set.h"
@@ -37,13 +38,34 @@ std::atomic<int>            n_active (0);
 std::atomic<int>            high_water (0); /* slots [0, high_water) may be in use */
 std::atomic<int>            users (0);      /* audio threads inside feed () */
 
-/* after a tap pointer was taken out of the table: wait until no audio thread can hold it */
-void
+/* After a tap pointer was taken out of the table: wait (up to 2 s) until no audio thread can hold it.
+ * false: an audio thread is still inside a feed (stalled, e.g. in a plug-in), so the old tap must not be
+ * freed yet (see retire). */
+bool
 quiesce ()
 {
 	const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
 	while (users.load () != 0 && std::chrono::steady_clock::now () < deadline) {
 		std::this_thread::sleep_for (std::chrono::microseconds (100));
+	}
+	return users.load () == 0;
+}
+
+/* taps taken out of the table while an audio thread may still hold them (guarded by table_lock) */
+std::vector<std::shared_ptr<HxMeterTap>> retired;
+
+/* Drop a tap that was taken out of the table. quiet (no audio thread inside a feed was seen after it was
+ * taken out): free it now, with every tap retired before (those were out of the table even earlier).
+ * Otherwise keep it until a later quiet moment, never free it under a stalled audio thread. */
+void
+retire (std::shared_ptr<HxMeterTap>& old, bool quiet)
+{
+	if (quiet) {
+		retired.clear ();
+		old.reset ();
+	} else if (old) {
+		retired.push_back (std::move (old));
+		old.reset ();
 	}
 }
 
@@ -128,9 +150,10 @@ HxMeterTap::attach (PeakMeter const* m, std::shared_ptr<HxMeterTap> tap)
 	int free_slot = -1;
 	for (int i = 0; i < MAX_TAPS; ++i) {
 		if (slots[i].key.load () == m) {
+			std::shared_ptr<HxMeterTap> old = owners[i];
 			slots[i].tap.store (tap.get ());
-			quiesce ();
-			owners[i] = tap; /* the old tap goes once no audio thread can hold it */
+			owners[i] = tap;
+			retire (old, quiesce ()); /* the old tap goes once no audio thread can hold it */
 			return true;
 		}
 		if (free_slot < 0 && !slots[i].key.load () && !owners[i]) {
@@ -161,8 +184,7 @@ HxMeterTap::detach (PeakMeter const* m)
 		if (slots[i].key.load () == m) {
 			slots[i].tap.store (nullptr);
 			slots[i].key.store (nullptr);
-			quiesce ();
-			owners[i].reset ();
+			retire (owners[i], quiesce ());
 			n_active.fetch_sub (1);
 			return;
 		}
@@ -182,11 +204,9 @@ HxMeterTap::detach_all ()
 			any = true;
 		}
 	}
-	if (any) {
-		quiesce ();
-	}
+	const bool quiet = any ? quiesce () : (users.load () == 0);
 	for (int i = 0; i < MAX_TAPS; ++i) {
-		owners[i].reset ();
+		retire (owners[i], quiet);
 	}
 	high_water.store (0);
 }
