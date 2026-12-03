@@ -334,6 +334,7 @@ the same updater and the same virus-scanned release process. The full download c
 - Generic MIDI surface vs MPE (verified, no C++ fix needed): `hypnomix/tests/mpe_surface_test.py` confirms that with
   the Generic MIDI surface active and connected to the same loopback input port, pitch bend, channel pressure and CC 74
   on global channel 1 and member channels 2-16 still reach the track 1:1 (monitor ring and recording match the baseline).
+  Plug-in per-note expression reading map (B6: VST3 note expression, CLAP): `hypnomix/PLUGIN_EXPRESSION.md`.
 - MPE ordering fixes (plan step B4; upstreamable, see `hypnomix/MPE.md`; (a), (b), (d), (e) on `mpe-order`,
   (c) on `mpe`):
   - Fixed (c): at one timestamp, every backend's input sort (`BackendMIDIEvent::operator<`) put a note-on ahead of
