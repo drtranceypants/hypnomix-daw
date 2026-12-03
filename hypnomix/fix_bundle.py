@@ -133,7 +133,7 @@ def fix_app(app, check):
                     continue
                 name = Path(d).name
                 src = None
-                if any(d.startswith(pfx) for pfx in DEP_PREFIXES):
+                if any(d.startswith(pfx) for pfx in DEP_PREFIXES) or "/build/libs/" in d:
                     src = Path(d).resolve() if Path(d).exists() else find_in_brew(name)
                 elif d.startswith("@rpath/") or d.startswith("@loader_path/"):
                     if (lib / name).exists():
@@ -162,7 +162,9 @@ def fix_app(app, check):
                     run("install_name_tool", "-id", f"@executable_path/../lib/{name}", str(dst))
                     copied += 1
                     new += 1
-                run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                r = run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                if r.returncode != 0:
+                    run("install_name_tool", "-change", d, f"@rpath/{name}", str(f))
                 changed += 1
         if not new:
             break
@@ -297,6 +299,8 @@ def make_kit(app, kit):
 
     (kbin / "hypnomix-engine").write_text(LAUNCHER)
     (kbin / "hypnomix-engine").chmod(0o755)
+    if "@executable_path/../lib" not in rpaths(klib / "hypnomix-engine"):
+        run("install_name_tool", "-add_rpath", "@executable_path/../lib", str(klib / "hypnomix-engine"))
     sign_kit(kit)
     problems += check_kit(kit, quiet=True)
     size = sum(p.stat().st_size for p in kit.rglob("*") if p.is_file() and not p.is_symlink())
@@ -324,8 +328,8 @@ def check_kit(kit, quiet=False, expect_arch=None):
                 problems.append(f"{f.relative_to(kit)} has LC_RPATH {rp}")
         if expect_arch:
             archs = run("lipo", "-archs", str(f)).stdout.strip().split()
-            if expect_arch not in archs:
-                problems.append(f"{f.relative_to(kit)} has archs {archs}, expected {expect_arch}")
+            if archs != [expect_arch]:
+                problems.append(f"{f.relative_to(kit)} has archs {archs}, expected [{expect_arch}]")
         if run("codesign", "--verify", str(f)).returncode != 0:
             problems.append(f"{f.relative_to(kit)} is not validly signed")
     if not quiet:
