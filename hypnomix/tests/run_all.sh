@@ -71,6 +71,9 @@ run mpe_state_tracker bash hypnomix/tests/mpe/state_tracker_check.sh "$SCR/mpe-s
 run mpe_same_time_order bash hypnomix/tests/mpe/same_time_order_check.sh "$SCR/mpe-same-time"
 # Track MPE mode (plan step B3): track_get_mpe / track_set_mpe, setup burst, Discrete takes, refusals
 run mpe_track "$PY" hypnomix/tests/mpe_track_test.py --engine hypnomix/engine/engine-dev --port 4946 --scratch "$SCR/mpe-track"
+# MPE loop wrap: reset burst before the new pass, controller state at loop start restored, no stale
+# expression carried across the wrap; offline bounce starting mid-note chases the held note
+run mpe_loop_wrap "$PY" hypnomix/tests/mpe_loop_wrap_test.py --engine hypnomix/engine/engine-dev --port 4952 --scratch "$SCR/mpe-loop-wrap"
 # Generic MIDI surface vs MPE: verify bend, pressure and CC 74 on channels 2-16 are not swallowed
 run mpe_surface "$PY" hypnomix/tests/mpe_surface_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/mpe-surface"
 # MIDI region start under Discrete lists: split / trimmed region starts with controller values in force

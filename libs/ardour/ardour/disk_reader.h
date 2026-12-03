@@ -244,6 +244,8 @@ private:
 	RTMidiBuffer* rt_midibuffer ();
 
 	void get_midi_playback (MidiBuffer& dst, samplepos_t start_sample, samplepos_t end_sample, MonitorState, BufferSet&, double speed, samplecnt_t distance);
+	void emit_loop_wrap (MidiBuffer& dst, samplepos_t loop_start, samplepos_t loop_end, sampleoffset_t offset);
+	void update_loop_start_state ();
 	void maybe_xfade_loop (Sample*, samplepos_t read_start, samplepos_t read_end, ReaderChannelInfo*);
 
 	void configuration_changed ();
@@ -256,6 +258,24 @@ private:
 
 	bool _midi_catchup;
 	bool _need_midi_catchup;
+	std::atomic<bool> _have_locate_chase; ///< set by midi_chase () (butler), cleared by the process thread
+	bool _need_loop_wrap_reset;           ///< process thread only: the loop end fell on a cycle boundary
+
+	/* HypnoMix: the controller state to restore at a loop wrap (values in force at loop start, plus
+	 * neutral bend/pressure where the loop moves them from nothing). Built by the butler in seek ()
+	 * and overwrite_existing_buffers (); the process thread copies it under a sequence lock, so a
+	 * wrap costs a fixed amount of work and never scans the region data. */
+	struct LoopStartState {
+		bool         valid;
+		samplepos_t  start;
+		samplepos_t  end;
+		uint8_t      control[16][128]; ///< 0x80: not set
+		uint8_t      program[16];      ///< 0x80: not set
+		uint16_t     bender[16];       ///< 0x8000: not set
+		uint8_t      pressure[16];     ///< 0x80: not set
+	};
+	LoopStartState        _loop_state;
+	std::atomic<uint32_t> _loop_state_seq; ///< odd while the butler writes _loop_state
 };
 
 } // namespace ARDOUR
