@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v2
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
 
       - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
         if: steps.cache-macports.outputs.cache-hit != 'true'
@@ -134,6 +134,7 @@ jobs:
             pango \
             pangomm-1.4 \
             libxml2 \
+            libjpeg-turbo \
             libarchive \
             libsndfile \
             fftw-3 -gfortran \
@@ -152,13 +153,20 @@ jobs:
             libogg \
             libvorbis \
             libsamplerate
+          # Remove bulky/root-only MacPorts scratch dirs and ensure world-readable perms for actions/cache/save
+          sudo rm -rf \
+            /opt/local/var/macports/build \
+            /opt/local/var/macports/distfiles \
+            /opt/local/var/macports/home \
+            /opt/local/var/macports/software
+          sudo chmod -R a+rX /opt/local
 
       - name: Save MacPorts x86-64 dependency prefix
         if: steps.cache-macports.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v2
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
 
       - name: Ensure ccache/cmake and compute cache keys
         id: cache-keys
@@ -204,11 +212,12 @@ jobs:
           if ! pkg-config --exists vamp-sdk; then
             git clone --depth 1 https://github.com/vamp-plugins/vamp-plugin-sdk.git /tmp/lv2-build/vamp-plugin-sdk
             (cd /tmp/lv2-build/vamp-plugin-sdk && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
               CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
               CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
               LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
               ./configure --prefix=/opt/local && \
-              make -j"$(sysctl -n hw.ncpu)" sdk && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 make -j"$(sysctl -n hw.ncpu)" sdk && \
               (sudo make -k install || true) && \
               sudo install_name_tool -id /opt/local/lib/libvamp-sdk.so /opt/local/lib/libvamp-sdk.so && \
               sudo install_name_tool -id /opt/local/lib/libvamp-hostsdk.so /opt/local/lib/libvamp-hostsdk.so && \
