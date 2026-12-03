@@ -5568,8 +5568,9 @@ Session::new_midi_source_path (const string& base, bool need_lock)
 			error << string_compose(
 					_("There are already many recordings for %1, resulting in a too long file-path %2."),
 					base, possible_path) << endmsg;
-			destroy ();
-			return 0;
+			/* Hypnomix: was destroy () and return 0, which made a std::string from a null pointer and
+			 * took the whole engine down (a 10,240-character track name). Callers treat "" as failure. */
+			return string ();
 		}
 
 		if (existing == 0) {

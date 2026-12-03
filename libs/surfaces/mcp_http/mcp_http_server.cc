@@ -533,6 +533,29 @@ hx_xrun_count_start ()
 	ae->Xrun.connect_same_thread (xrun_conn, [] () { hx_xrun_total.fetch_add (1, std::memory_order_relaxed); });
 }
 
+/* Hypnomix: one check for every name a tool is given (tracks, buses, sessions, snapshots, markers, regions,
+ * templates). Returns an empty string when the name is fine, else a plain error message. A name that has no
+ * default (a rename, a session or template name) must not be empty; `file_name` also refuses path separators. */
+static std::string
+hx_name_problem (const std::string& name, const char* what, bool file_name, bool allow_empty)
+{
+	if (name.empty ()) {
+		return allow_empty ? std::string () : std::string (what) + " must not be empty";
+	}
+	if (name.size () > 255) {
+		return std::string (what) + " is too long (" + std::to_string (name.size ()) + " bytes; the limit is 255)";
+	}
+	for (unsigned char c : name) {
+		if (c < 0x20 || c == 0x7f) {
+			return std::string (what) + " must not contain control characters";
+		}
+		if (file_name && (c == '/' || c == '\\')) {
+			return std::string (what) + " must not contain / or a backslash";
+		}
+	}
+	return std::string ();
+}
+
 static std::string
 transport_state_string (ARDOUR::Session& session)
 {
@@ -14098,6 +14121,9 @@ hx_track_add_midi (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 
 	const std::string name_in = root.get<std::string> ("params.arguments.name", "");
 	const std::string inst_in = root.get<std::string> ("params.arguments.instrument", "");
+	if (const std::string name_err = hx_name_problem (name_in, "Track name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 
 	ARDOUR::PresentationInfo::order_t insert_order = ARDOUR::PresentationInfo::max_order;
 	if (const auto pos_node = root.get_child_optional ("params.arguments.position")) {
@@ -18994,6 +19020,9 @@ hx_session_save_as (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 	if (!hxsf_arg_str (root, "new_name", new_name) || !hxsf_valid_single_name (new_name)) {
 		return jsonrpc_error (id, -32602, "new_name must be a non-empty session name without path separators");
 	}
+	if (const std::string name_err = hx_name_problem (new_name, "new_name", true, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 	std::string folder;
 	hxsf_arg_str (root, "folder", folder);
 	const bool copy_media = hx_arg_bool (root, { "copy_media" }, true);
@@ -19061,6 +19090,9 @@ hx_session_save_template (ARDOUR::Session& session, PBD::EventLoop* loop, const 
 	std::string name;
 	if (!hxsf_arg_str (root, "name", name) || !hxsf_valid_single_name (name) || Glib::path_is_absolute (name)) {
 		return jsonrpc_error (id, -32602, "name must be a non-empty template name without path separators");
+	}
+	if (const std::string name_err = hx_name_problem (name, "Template name", true, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
 	}
 	std::string description;
 	hxsf_arg_str (root, "description", description);
@@ -19181,6 +19213,9 @@ hx_region_rename (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 	}
 	if (new_name.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing name");
+	}
+	if (const std::string name_err = hx_name_problem (new_name, "Region name", false, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
 	}
 
 	ARDOUR::Session* sess = &session;
@@ -21285,6 +21320,9 @@ handle_track_rename_tool (ARDOUR::Session& session, const pt::ptree& root, const
 	if (requested_name.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing newName");
 	}
+	if (const std::string name_err = hx_name_problem (requested_name, "newName", false, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 
 	const std::shared_ptr<ARDOUR::Route> route = route_by_mcp_id (session, route_id);
 	if (!route) {
@@ -21924,6 +21962,9 @@ handle_session_save_tool (ARDOUR::Session& session, const pt::ptree& root, const
 {
 	const std::string snapshot_name      = root.get<std::string> ("params.arguments.snapshotName", "");
 	const bool        switch_to_snapshot = root.get<bool> ("params.arguments.switchToSnapshot", false);
+	if (const std::string name_err = hx_name_problem (snapshot_name, "Snapshot name", true, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 
 	const int rc = session.save_state (snapshot_name, false, switch_to_snapshot);
 	if (rc != 0) {
@@ -22013,6 +22054,9 @@ handle_session_rename_tool (ARDOUR::Session& session, const pt::ptree& root, con
 	const std::string new_name = root.get<std::string> ("params.arguments.newName", "");
 	if (new_name.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing newName");
+	}
+	if (const std::string name_err = hx_name_problem (new_name, "newName", true, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
 	}
 
 	const std::string illegal = ARDOUR::Session::session_name_is_legal (new_name);
@@ -22719,6 +22763,9 @@ handle_markers_add_tool (ARDOUR::Session& session, const pt::ptree& root, const 
 	const std::optional<std::string> marker_name_opt = get_optional_std<std::string> (root, "params.arguments.name");
 	const std::optional<std::string> marker_type_opt = get_optional_std<std::string> (root, "params.arguments.type");
 	const std::string                requested_name  = marker_name_opt ? *marker_name_opt : std::string ();
+	if (const std::string name_err = hx_name_problem (requested_name, "Marker name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 	const std::string                marker_type     = marker_type_opt ? *marker_type_opt : std::string ("mark");
 
 	ARDOUR::Location::Flags marker_flags      = ARDOUR::Location::IsMark;
@@ -22777,6 +22824,9 @@ handle_markers_add_range_tool (ARDOUR::Session& session, const pt::ptree& root, 
 {
 	const std::optional<std::string> marker_name_opt = get_optional_std<std::string> (root, "params.arguments.name");
 	const std::string                requested_name  = marker_name_opt ? *marker_name_opt : std::string ();
+	if (const std::string name_err = hx_name_problem (requested_name, "Marker name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 	samplepos_t                      start_sample    = 0;
 	samplepos_t                      end_sample      = 0;
 	std::string                      range_error;
@@ -23057,6 +23107,9 @@ handle_markers_rename_tool (ARDOUR::Session& session, const pt::ptree& root, con
 	if (new_name.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing newName");
 	}
+	if (const std::string name_err = hx_name_problem (new_name, "newName", false, false); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 	if (location_id.empty () && name.empty ()) {
 		return jsonrpc_error (id, -32602, "Provide one of: locationId or name");
 	}
@@ -23162,6 +23215,9 @@ handle_tracks_add_or_buses_add_tool (ARDOUR::Session& session, const std::string
 	const bool        strict_io           = root.get<bool> ("params.arguments.strictIo", false);
 	const std::string insert_mode         = root.get<std::string> ("params.arguments.insert", "end");
 	const std::string relative_to_id      = root.get<std::string> ("params.arguments.relativeToId", "");
+	if (const std::string name_err = hx_name_problem (name_template, "Track or bus name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 
 	if (count_in < 1 || count_in > 256) {
 		return jsonrpc_error (id, -32602, "Invalid count (expected 1..256)");
@@ -24140,6 +24196,9 @@ handle_midi_region_add_tool (ARDOUR::Session& session, pt::ptree& root, const st
 
 	if (track_id.empty ()) {
 		return jsonrpc_error (id, -32602, "Missing trackId");
+	}
+	if (const std::string name_err = hx_name_problem (requested_name, "Region name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
 	}
 
 	const std::shared_ptr<ARDOUR::Route>     route      = route_by_mcp_id (_session, track_id);
@@ -25201,6 +25260,9 @@ handle_midi_note_import_json_tool (ARDOUR::Session& session, pt::ptree& root, co
 	const std::string region_id      = root.get<std::string> ("params.arguments.regionId", "");
 	const std::string track_id_arg   = root.get<std::string> ("params.arguments.trackId", "");
 	const std::string requested_name = root.get<std::string> ("params.arguments.name", "");
+	if (const std::string name_err = hx_name_problem (requested_name, "Region name", false, true); !name_err.empty ()) {
+		return jsonrpc_error (id, -32602, name_err);
+	}
 
 	bool                            created_region = false;
 	std::shared_ptr<ARDOUR::Track>  target_track;
