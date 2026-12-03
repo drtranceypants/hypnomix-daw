@@ -137,13 +137,13 @@ else:
     if not text.strip() or not all(t.search(text) for t in notice_tests):
         bad.append("SOURCE.txt missing or fails notice checks")
 
-    home_pats = [
+    # Match engine_addon.py HOME_PATH plus private Windows developer home paths
+    # (allow Public and public CI/MSYS2 buildbot names like runneradmin/Administrator
+    # embedded in upstream Rust-built MSYS2 DLLs such as librsvg/librav1e).
+    home_pats = (
         re.compile(rb"/Users/(?!Shared/)[A-Za-z0-9._-]+/"),
-        re.compile(rb"[A-Za-z]:[/\\]Users[/\\](?!Public[/\\])[A-Za-z0-9._-]+[/\\]"),
-    ]
-    h = str(Path.home())
-    if h and h != "/":
-        home_pats.append(re.compile(re.escape(h.encode())))
+        re.compile(rb"[A-Za-z]:[/\\]Users[/\\](?!Public[/\\]|runneradmin[/\\]|Administrator[/\\])[A-Za-z0-9._-]+[/\\]"),
+    )
     symlinks = []
     odd_names = []
     home_hits = []
