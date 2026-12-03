@@ -14,7 +14,10 @@ def build(bld):
     is_windows = (bld.env['build_target'] in ('mingw', 'msvc') or sys.platform == 'win32')
     is_darwin  = (not is_windows and sys.platform == 'darwin')
 
-    obj = bld (features = 'cxx c cxxprogram')
+    if is_windows:
+        obj = bld (features = 'cxx c cxxprogram winres')
+    else:
+        obj = bld (features = 'cxx c cxxprogram')
     if bld.env['build_target'] != 'msvc':
         obj.cxxflags = [ '-fvisibility=default' ]
     obj.source   = [ 'hypnomix_engine.cc' ]
@@ -50,6 +53,7 @@ def build(bld):
         obj.use    += [ 'libappleutility' ]
     elif is_windows:
         obj.lib = [ 'ws2_32' ]
+        obj.source += [ 'hypnomix-engine.rc' ]
 
     if bld.is_defined('NEED_INTL'):
         obj.linkflags.append ('-lintl')
