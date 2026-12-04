@@ -36,11 +36,13 @@ def sha256_file(path: str) -> str:
 
 
 class SmokeRunner:
-    def __init__(self, engine: str, port: int, backend: str, keep: bool, work_dir: str | None = None) -> None:
+    def __init__(self, engine: str, port: int, backend: str, keep: bool, work_dir: str | None = None,
+                 check_bundled_lv2: bool = False) -> None:
         self.engine = engine
         self.port = port
         self.backend = backend
         self.keep = keep
+        self.check_bundled_lv2 = check_bundled_lv2
         if work_dir:
             os.makedirs(work_dir, exist_ok=True)
             self.work = tempfile.mkdtemp(prefix="hypnomix-engine-smoke.", dir=work_dir)
@@ -296,6 +298,31 @@ class SmokeRunner:
                    "utility" in json.dumps(pl_hx).lower() and not pl_hx.get("result", {}).get("isError"),
                    json.dumps(pl_hx)[:240])
 
+        if self.check_bundled_lv2:
+            mid = [x["id"] for x in tl["tracks"] if x["name"] == "Smoke MIDI"][0]
+            _, df_list = self.tool("plugin_list_available", {"search": "Dragonfly"})
+            df_plugins = df_list.get("plugins", []) if isinstance(df_list, dict) else []
+            df_by_name = {p.get("name", ""): p for p in df_plugins if isinstance(p, dict)}
+            hall = df_by_name.get("Dragonfly Hall Reverb")
+            self.check("plugin_list_available finds Dragonfly Hall Reverb", hall is not None,
+                       f"found={sorted(df_by_name)}")
+            if hall:
+                hall_id = hall.get("pluginId") or hall.get("id")
+                df_add, _ = self.tool("plugin_add_by_plugin_id", {"id": aid, "pluginId": hall_id})
+                self.check("plugin_add_by_plugin_id Dragonfly Hall Reverb",
+                           "result" in df_add and not df_add["result"].get("isError"))
+
+            _, sf_list = self.tool("plugin_list_available", {"search": "sfizz"})
+            sf_plugins = sf_list.get("plugins", []) if isinstance(sf_list, dict) else []
+            sf_match = next((p for p in sf_plugins if isinstance(p, dict) and "sfizz" in p.get("name", "").lower()), None)
+            self.check("plugin_list_available finds sfizz", sf_match is not None,
+                       f"found={[p.get('name') for p in sf_plugins if isinstance(p, dict)]}")
+            if sf_match:
+                sf_id = sf_match.get("pluginId") or sf_match.get("id")
+                sf_add, _ = self.tool("plugin_add_by_plugin_id", {"id": mid, "pluginId": sf_id})
+                self.check("plugin_add_by_plugin_id sfizz",
+                           "result" in sf_add and not sf_add["result"].get("isError"))
+
         self.tool("transport_play")
         time.sleep(1.0)
         _, t = self.tool("transport_get_state")
@@ -416,9 +443,11 @@ def main() -> int:
     ap.add_argument("--backend", default=os.environ.get("BACKEND", "None (Dummy)"), help="Audio backend name")
     ap.add_argument("--work-dir", default=os.environ.get("WORK_DIR", ""), help="Parent directory for temp work dir")
     ap.add_argument("--keep", action="store_true", default=bool(os.environ.get("KEEP")), help="Keep temp work dir")
+    ap.add_argument("--check-bundled-lv2", action="store_true", help="Also load Dragonfly Hall Reverb and sfizz LV2 plug-ins (hx-utility is always checked)")
     args = ap.parse_args()
 
-    runner = SmokeRunner(args.engine, args.port, args.backend, args.keep, args.work_dir or None)
+    runner = SmokeRunner(args.engine, args.port, args.backend, args.keep, args.work_dir or None,
+                         check_bundled_lv2=args.check_bundled_lv2)
     try:
         return runner.run()
     finally:

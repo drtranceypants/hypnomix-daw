@@ -1,0 +1,397 @@
+# Engine macOS x86-64 (Intel) build and smoke-test workflow.
+#
+# Supports rebuilding any engine ref/tag without editing the workflow:
+#   gh workflow run engine-macos-x64.yml -R drtranceypants/hypnomix-daw \
+#     --ref neon/eng-intel-mac-v1 -f source_ref=engine-v0.4.0
+#
+# When `source_ref` is supplied, the workflow checks out the engine source at
+# `source_ref`, then overlays the build/packaging/smoke recipe files
+# (hypnomix/build_engine_macos_x64.sh, hypnomix/fix_bundle.py,
+# hypnomix/tests/engine_smoke.py) from the workflow's own ref (`github.ref`).
+
+name: Engine macOS x86-64 (Intel)
+
+on:
+  push:
+    branches: [hypnomix, main]
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-x64.yml'
+  pull_request:
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-x64.yml'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Engine source ref/tag/SHA to build (defaults to the ref the workflow was dispatched on)'
+        required: false
+        default: ''
+      macports_version:
+        description: 'MacPorts release version to install on macos-15-intel'
+        required: false
+        default: '2.10.5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-macos-x64-${{ github.ref }}-${{ inputs.source_ref || 'self' }}
+  cancel-in-progress: true
+
+env:
+  MACPORTS_PREFIX: /opt/local
+  EXTRA_LV2_DIR: /tmp/hypnomix-extra-lv2-x86_64
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  build-and-test-macos-x64:
+    name: Build & Smoke-Test macOS x86-64 Engine Kit (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout engine source
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Checkout recipe ref for overlay
+        if: ${{ inputs.source_ref != '' }}
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ github.ref }}
+          path: .recipe-overlay
+          fetch-depth: 1
+
+      - name: Overlay recipe files from workflow ref
+        if: ${{ inputs.source_ref != '' }}
+        run: |
+          set -euo pipefail
+          for f in \
+            hypnomix/build_engine_macos_x64.sh \
+            hypnomix/fix_bundle.py \
+            hypnomix/tests/engine_smoke.py; do
+            cp ".recipe-overlay/$f" "$f"
+          done
+          chmod +x hypnomix/build_engine_macos_x64.sh hypnomix/tests/engine_smoke.py
+          rm -rf .recipe-overlay
+
+      - name: Ensure version tag exists for waf git-describe
+        run: git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
+
+      - name: Verify runner architecture
+        run: |
+          set -euo pipefail
+          uname -a
+          test "$(uname -m)" = "x86_64"
+
+      - name: Prepare /opt/local directory for MacPorts cache restore
+        run: sudo mkdir -p /opt/local && sudo chown "$(id -u):$(id -g)" /opt/local
+
+      - name: Restore MacPorts x86-64 dependency prefix
+        id: cache-macports
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/local
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
+
+      - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
+        if: steps.cache-macports.outputs.cache-hit != 'true'
+        env:
+          MP_VER: ${{ inputs.macports_version || '2.10.5' }}
+        run: |
+          set -euo pipefail
+          PKG="MacPorts-${MP_VER}-15-Sequoia.pkg"
+          curl -fSL "https://github.com/macports/macports-base/releases/download/v${MP_VER}/${PKG}" -o "/tmp/${PKG}"
+          sudo installer -pkg "/tmp/${PKG}" -target /
+          rm -f "/tmp/${PKG}"
+          # Build every bundled third-party library from source targeting macOS 11.0 (no 15.0 binary bottles)
+          # and avoid X11 by selecting Quartz for cairo/pango.
+          sudo tee -a /opt/local/etc/macports/macports.conf >/dev/null <<'EOF'
+          macosx_deployment_target 11.0
+          buildfromsource always
+          EOF
+          sudo tee -a /opt/local/etc/macports/variants.conf >/dev/null <<'EOF'
+          -x11 +quartz -gfortran
+          EOF
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          sudo port -N selfupdate
+          sudo port -N install \
+            pkgconfig \
+            boost181 \
+            glib2 \
+            glibmm-2.4 \
+            libsigcxx2 \
+            cairo \
+            cairomm-1.0 \
+            pango \
+            pangomm-1.4 \
+            libxml2 \
+            libjpeg-turbo \
+            libarchive \
+            libsndfile \
+            fftw-3 -gfortran \
+            fftw-3-single -gfortran \
+            rubberband \
+            lilv \
+            sratom \
+            sord \
+            serd \
+            lv2 \
+            liblo \
+            taglib \
+            libwebsockets \
+            curl \
+            flac \
+            libogg \
+            libvorbis \
+            libsamplerate
+          # Remove bulky/root-only MacPorts scratch dirs and ensure world-readable perms for actions/cache/save
+          sudo rm -rf \
+            /opt/local/var/macports/build \
+            /opt/local/var/macports/distfiles \
+            /opt/local/var/macports/home \
+            /opt/local/var/macports/software
+          sudo chmod -R a+rX /opt/local
+
+      - name: Save MacPorts x86-64 dependency prefix
+        if: steps.cache-macports.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/local
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
+
+      - name: Ensure ccache/cmake and compute cache keys
+        id: cache-keys
+        run: |
+          set -euo pipefail
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          if ! command -v ccache >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || echo "::warning::ccache install failed; building without compiler cache"
+          fi
+          command -v cmake >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake
+          echo "clang=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
+          DRAGONFLY_REV="3.2.10"
+          SFIZZ_REV="$(git ls-remote https://github.com/sfztools/sfizz-ui.git HEAD | cut -f1)"
+          test -n "$SFIZZ_REV"
+          echo "lv2=dragonfly-${DRAGONFLY_REV}-sfizz-${SFIZZ_REV}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache bundled x86-64 LV2 plug-ins
+        id: cache-lv2
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EXTRA_LV2_DIR }}
+          key: lv2-x86_64-sequoia-minos11-clang${{ steps.cache-keys.outputs.clang }}-${{ steps.cache-keys.outputs.lv2 }}-v1
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-
+            ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-
+
+      - name: Build bundled x86-64 LV2 plug-ins (dragonfly-reverb, sfizz)
+        env:
+          LV2_CACHE_HIT: ${{ steps.cache-lv2.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          mkdir -p "$EXTRA_LV2_DIR" /tmp/lv2-build
+          PREFIX_MAP="-ffile-prefix-map=/tmp/lv2-build=/build -ffile-prefix-map=$HOME=/build"
+
+          # vamp-plugin-sdk (not in MacPorts; builds in ~5s)
+          if ! pkg-config --exists vamp-sdk; then
+            git clone --depth 1 https://github.com/vamp-plugins/vamp-plugin-sdk.git /tmp/lv2-build/vamp-plugin-sdk
+            (cd /tmp/lv2-build/vamp-plugin-sdk && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
+              ./configure --prefix=/opt/local && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 make -j"$(sysctl -n hw.ncpu)" sdk && \
+              (sudo make -k install || true) && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-sdk.so /opt/local/lib/libvamp-sdk.so && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-hostsdk.so /opt/local/lib/libvamp-hostsdk.so && \
+              test -f /opt/local/lib/pkgconfig/vamp-sdk.pc)
+          fi
+
+          # aubio 0.4.9 from source without ffmpeg (MacPorts aubio pulls in ffmpeg + video codecs)
+          if ! pkg-config --exists aubio; then
+            git clone --depth 1 --branch 0.4.9 https://github.com/aubio/aubio.git /tmp/lv2-build/aubio
+            curl -fSL https://waf.io/waf-2.1.4 -o /tmp/lv2-build/aubio/waf
+            (cd /tmp/lv2-build/aubio && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
+              python3 ./waf configure --prefix=/opt/local \
+                --disable-avcodec --disable-jack --disable-sndfile \
+                --disable-samplerate --disable-fftw3 --disable-fftw3f \
+                --enable-accelerate --disable-docs && \
+              python3 ./waf build --notests -j"$(sysctl -n hw.ncpu)" && \
+              sudo python3 ./waf install --notests && \
+              test -f /opt/local/lib/pkgconfig/aubio.pc)
+          fi
+
+          if [ "$LV2_CACHE_HIT" = "true" ] && [ -n "$(ls -A "$EXTRA_LV2_DIR")" ]; then
+            echo "==> Using cached dragonfly-reverb/sfizz LV2 bundles"
+          else
+            # Dragonfly Reverb LV2 (x86_64, headless DSP-only, pinned 3.2.10)
+            git clone --depth 1 --branch 3.2.10 --recurse-submodules --shallow-submodules \
+              https://github.com/michaelwillis/dragonfly-reverb.git /tmp/lv2-build/dragonfly-reverb
+            for entry in \
+              "dragonfly-hall-reverb:DragonflyHallReverb" \
+              "dragonfly-room-reverb:DragonflyRoomReverb" \
+              "dragonfly-plate-reverb:DragonflyPlateReverb" \
+              "dragonfly-early-reflections:DragonflyEarlyReflections"; do
+              dir="${entry%%:*}"
+              make -j"$(sysctl -n hw.ncpu)" -C "/tmp/lv2-build/dragonfly-reverb/plugins/$dir" lv2_dsp \
+                HAVE_DGL=false \
+                CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+                CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+                LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0"
+            done
+            make -j"$(sysctl -n hw.ncpu)" -C /tmp/lv2-build/dragonfly-reverb/dpf/utils/lv2-ttl-generator
+            (cd /tmp/lv2-build/dragonfly-reverb && ./dpf/utils/generate-ttl.sh)
+            for entry in \
+              "dragonfly-hall-reverb:DragonflyHallReverb" \
+              "dragonfly-room-reverb:DragonflyRoomReverb" \
+              "dragonfly-plate-reverb:DragonflyPlateReverb" \
+              "dragonfly-early-reflections:DragonflyEarlyReflections"; do
+              name="${entry##*:}"
+              src_b="/tmp/lv2-build/dragonfly-reverb/bin/${name}.lv2"
+              dst_b="$EXTRA_LV2_DIR/${name}.lv2"
+              rm -rf "$dst_b" && mkdir -p "$dst_b"
+              cp "$src_b/${name}_dsp.dylib" "$src_b/${name}_dsp.ttl" "$src_b/manifest.ttl" "$dst_b/"
+              python3 - "$dst_b/manifest.ttl" "$dst_b/${name}_dsp.ttl" <<'PY'
+          import re, sys
+          m = open(sys.argv[1], "r", encoding="utf-8").read()
+          m = re.sub(r"^@prefix ui:.*\n", "", m, flags=re.MULTILINE)
+          m = re.sub(r"\n*<[^>]+#DPF_UI>[\s\S]*?\s\.\s*(?:\n|$)", "\n", m)
+          open(sys.argv[1], "w", encoding="utf-8").write(m.strip() + "\n")
+          d = open(sys.argv[2], "r", encoding="utf-8").read()
+          d = re.sub(r"^@prefix ui:.*\n", "", d, flags=re.MULTILINE)
+          d = re.sub(r"^\s*ui:ui\s+<[^>]+>\s*;\s*\n", "", d, flags=re.MULTILINE)
+          open(sys.argv[2], "w", encoding="utf-8").write(d)
+          PY
+              install_name_tool -id "@loader_path/${name}_dsp.dylib" "$dst_b/${name}_dsp.dylib"
+            done
+
+            # sfizz LV2 (x86_64) — plugins live in sfztools/sfizz-ui
+            git clone --depth 1 --recursive https://github.com/sfztools/sfizz-ui.git /tmp/lv2-build/sfizz-ui
+            cmake -S /tmp/lv2-build/sfizz-ui -B /tmp/lv2-build/sfizz-ui/build \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DCMAKE_C_FLAGS="$PREFIX_MAP" \
+              -DCMAKE_CXX_FLAGS="$PREFIX_MAP -Wno-missing-template-arg-list-after-template-kw" \
+              -DPLUGIN_LV2=ON \
+              -DPLUGIN_LV2_UI=OFF \
+              -DPLUGIN_VST3=OFF \
+              -DPLUGIN_VST2=OFF \
+              -DPLUGIN_AU=OFF \
+              -DPLUGIN_PUREDATA=OFF \
+              -DSFIZZ_JACK=OFF \
+              -DSFIZZ_RENDER=OFF \
+              -DSFIZZ_TESTS=OFF \
+              -DSFIZZ_BENCHMARKS=OFF \
+              -DSFIZZ_SHARED=OFF \
+              -DSFIZZ_USE_SNDFILE=OFF
+            cmake --build /tmp/lv2-build/sfizz-ui/build -j"$(sysctl -n hw.ncpu)"
+            find /tmp/lv2-build/sfizz-ui/build -name 'sfizz.lv2' -type d -exec cp -R {} "$EXTRA_LV2_DIR/" \;
+          fi
+
+          ls -la "$EXTRA_LV2_DIR"
+
+      - name: Build, package, sign, and verify x86-64 HypnomixEngine kit
+        run: |
+          set -euo pipefail
+          export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
+          for bdir in /opt/local/libexec/boost/*; do
+            [ -d "$bdir/include/boost" ] && sudo ln -sfn "$bdir/include/boost" /opt/local/include/boost
+            if [ -d "$bdir/lib" ]; then
+              for blib in "$bdir"/lib/libboost*; do
+                [ -e "$blib" ] && sudo ln -sfn "$blib" "/opt/local/lib/$(basename "$blib")"
+              done
+            fi
+          done
+          if command -v ccache >/dev/null 2>&1; then
+            CCACHE_BIN="$RUNNER_TEMP/ccache-bin"
+            mkdir -p "$CCACHE_BIN"
+            ln -sf "$(command -v ccache)" "$CCACHE_BIN/clang"
+            ln -sf "$(command -v ccache)" "$CCACHE_BIN/clang++"
+            export CC="$CCACHE_BIN/clang"
+            export CXX="$CCACHE_BIN/clang++"
+            ccache -z || true
+          fi
+          chmod +x hypnomix/build_engine_macos_x64.sh
+          if ! hypnomix/build_engine_macos_x64.sh \
+            --prefix "$MACPORTS_PREFIX" \
+            --output-dir "$PWD/tools/osx_packaging/HypnomixEngine-x86_64" \
+            --tarball "$PWD/HypnomixEngine-darwin-x86_64.tar.gz" \
+            --entitlements "$PWD/tools/osx_packaging/entitlements.plist" \
+            --extra-lv2-dir "$EXTRA_LV2_DIR" \
+            --backends "dummy,coreaudio" \
+            --source-ref "${{ inputs.source_ref || github.ref_name }}" \
+            --jobs "$(sysctl -n hw.ncpu)"; then
+            echo "=== build/config.log (tail) ==="
+            tail -n 30 build/config.log 2>/dev/null || true
+            exit 1
+          fi
+
+      - name: Show ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache -s || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Run engine_smoke.py against x86-64 kit
+        run: |
+          set -euo pipefail
+          KIT="$PWD/tools/osx_packaging/HypnomixEngine-x86_64"
+          SMOKE_HOME="$RUNNER_TEMP/smoke-home"
+          mkdir -p "$SMOKE_HOME/hypnomix" "$SMOKE_HOME/app"
+          HOME="$SMOKE_HOME" \
+          HYPNOMIX_HOME="$SMOKE_HOME/hypnomix" \
+          HYPNOMIX_APP_HOME="$SMOKE_HOME/app" \
+          HYPNOMIX_DISKCARE=off \
+          python3 hypnomix/tests/engine_smoke.py \
+            --engine "$KIT/bin/hypnomix-engine" \
+            --check-bundled-lv2
+
+      - name: Record kit size and SHA-256
+        if: always()
+        run: |
+          set -euo pipefail
+          test -f HypnomixEngine-darwin-x86_64.tar.gz
+          SIZE_BYTES=$(stat -f%z HypnomixEngine-darwin-x86_64.tar.gz)
+          SHA256=$(awk '{print $1}' HypnomixEngine-darwin-x86_64.tar.gz.sha256)
+          echo "darwin-x86_64 tarball size: ${SIZE_BYTES} bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "darwin-x86_64 tarball sha256: ${SHA256}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS x86-64 engine kit artifact
+        if: always()
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: HypnomixEngine-darwin-x86_64
+          path: |
+            HypnomixEngine-darwin-x86_64.tar.gz
+            HypnomixEngine-darwin-x86_64.tar.gz.sha256
+          retention-days: 14
