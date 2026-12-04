@@ -95,6 +95,9 @@ jobs:
           uname -a
           test "$(uname -m)" = "x86_64"
 
+      - name: Prepare /opt/local directory for MacPorts cache restore
+        run: sudo mkdir -p /opt/local && sudo chown "$(id -u):$(id -g)" /opt/local
+
       - name: Restore MacPorts x86-64 dependency prefix
         id: cache-macports
         uses: actions/cache/restore@v4
