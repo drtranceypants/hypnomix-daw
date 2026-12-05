@@ -5768,7 +5768,7 @@ hx_warp_mode_arg (const pt::ptree& root, std::optional<ARDOUR::WarpMode>& mode, 
 	}
 	ARDOUR::WarpMode wm;
 	if (!ARDOUR::warp_mode_from_name (*m, wm)) {
-		err = "mode is smooth (vocals, pads, mixes), mixed (guitars, keys, bass) or crisp (drums)";
+		err = "mode is smooth (vocals, pads, mixes), mixed (guitars, keys, bass), crisp (drums) or repitch (varispeed: the pitch follows the speed)";
 		return false;
 	}
 	mode = wm;

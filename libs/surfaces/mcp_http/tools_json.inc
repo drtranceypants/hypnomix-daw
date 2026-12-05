@@ -4105,7 +4105,7 @@ R"mcp({
     {
       "name": "region_get_warp",
       "title": "Get Region Warp Map",
-      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, engine (live: stretched while it plays from the original files; render: plays files rendered by phase A; null: not warped), mode (smooth, mixed, crisp), followTempo (with clipBpm, effectiveAnchors and the quarters it spans), units {count, cached, stretchedSeconds, joinSamples}, speedRange, outOfRange, the original audio and what it plays. Read only.",
+      "description": "Read an audio region's warp map (Live's warp markers): its anchors as {source_time, timeline_time} in seconds (and samples), whether it is warped, engine (live: stretched while it plays from the original files; render: plays files rendered by phase A; null: not warped), mode (smooth, mixed, crisp, repitch), followTempo (with clipBpm, effectiveAnchors and the quarters it spans), units {count, cached, stretchedSeconds, joinSamples}, speedRange, outOfRange, the original audio and what it plays. Read only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4143,9 +4143,10 @@ R"mcp({
             "enum": [
               "smooth",
               "mixed",
-              "crisp"
+              "crisp",
+              "repitch"
             ],
-            "description": "How stretched spans sound (live only; render is always smooth): smooth for vocals, pads and mixes, mixed for guitars, keys and bass, crisp for drums"
+            "description": "How stretched spans sound (live only; render is always smooth): smooth for vocals, pads and mixes, mixed for guitars, keys and bass, crisp for drums, repitch for varispeed (the pitch follows the speed, like Live's Re-Pitch)"
           },
           "anchors": {
             "type": "array",
@@ -4222,7 +4223,8 @@ R"mcp({
             "enum": [
               "smooth",
               "mixed",
-              "crisp"
+              "crisp",
+              "repitch"
             ],
             "description": "Warp mode for the stretched spans"
           }
@@ -4235,7 +4237,7 @@ R"mcp({
     {
       "name": "region_set_warp_mode",
       "title": "Set Region Warp Mode",
-      "description": "Change how a live-warped region's stretched spans sound: smooth (vocals, pads, mixes), mixed (guitars, keys, bass) or crisp (drums: shorter window and shorter joins between units). Spans that play at normal speed are unchanged. In place, one undo step.",
+      "description": "Change how a live-warped region's stretched spans sound: smooth (vocals, pads, mixes), mixed (guitars, keys, bass) crisp (drums: shorter window and shorter joins between units) or repitch (varispeed, like Live's Re-Pitch: no stretcher, the pitch rises and falls with the speed). Spans that play at normal speed are unchanged. In place, one undo step.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4248,7 +4250,8 @@ R"mcp({
             "enum": [
               "smooth",
               "mixed",
-              "crisp"
+              "crisp",
+              "repitch"
             ]
           }
         },

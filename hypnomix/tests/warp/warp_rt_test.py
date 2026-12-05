@@ -236,6 +236,24 @@ try:
     Yc = bounce(T["Live"], "live_crisp")
     ok = all(same(Yc[t0:t1], orig[t0 + o:t1 + o]) for (t0, t1), o in spans)
     check("crisp mode: unmoved spans still the original, stretched spans differ", m["mode"] == "crisp" and ok and not same(Yc, Y))
+    # repitch (Live's Re-Pitch): varispeed, no stretcher. Inside a stretched span every output sample is the
+    # original read at the warp map's source position (4-point cubic), so the pitch follows the speed
+    m = E.must("region_set_warp_mode", {"region_id": R["Live"], "mode": "repitch"})
+    idle()
+    Yp = bounce(T["Live"], "live_repitch")
+    ok = all(same(Yp[t0:t1], orig[t0 + o:t1 + o]) for (t0, t1), o in spans)
+    (sa, ta), (sb, tb) = A[3], A[4]  # 12 s -> 12 s - 2000 samples, 16 s -> 16 s: played slightly fast
+    tt = np.arange(ta + SR, tb - SR)
+    x = sa + (tt - ta) * (sb - sa) / (tb - ta)
+    k = np.floor(x).astype(int)
+    f = (x - k).reshape(-1, *([1] * (orig.ndim - 1)))
+    y0, y1, y2, y3 = orig[k - 1], orig[k], orig[k + 1], orig[k + 2]
+    ref = y1 + 0.5 * f * (y2 - y0 + f * (2 * y0 - 5 * y1 + 4 * y2 - y3 + f * (3 * (y1 - y2) + y3 - y0)))
+    dev = float(np.max(np.abs(Yp[tt] - ref)))
+    check("repitch mode: unmoved spans the original, a stretched span is the original resampled along the map",
+          m["mode"] == "repitch" and get_warp(R["Live"])["mode"] == "repitch" and ok and dev < 1e-4 and not same(Yp, Y),
+          "max deviation %.3g" % dev)
+    E.must("session_undo", {})
     E.must("region_set_warp_mode", {"region_id": R["Live"], "mode": "smooth"})
     Ys = bounce(T["Live"], "live_smooth")
     check("back to smooth: the same samples as before", same(Ys, Y), "max diff %.3g" % maxdiff(Ys, Y))

@@ -31,7 +31,7 @@ there. So moving, trimming, splitting and copying the region keep the map valid.
 | what plays | the region's own original files, stretched in the read path | full-length files in `interchange/<session>/audiofiles/warped/` |
 | region id | unchanged (edited in place) | a new region replaces the old one |
 | saved as | the region property `warp="v=2;mode=...;follow=...;a=natural:source,..."` | `<WarpMap original-sources="..."><Anchor natural source/>` |
-| modes | smooth, mixed, crisp | smooth |
+| modes | smooth, mixed, crisp, repitch | smooth |
 | follows the tempo | yes (`region_set_follow_tempo`) | no |
 | disk | nothing | a copy of the original per warp |
 
@@ -103,6 +103,7 @@ lengthSamples, outOfRange}]`.
 | smooth | R3 finer, standard window, channels together | 10 ms (2 ms where quiet) | vocals, pads, mixes (phase A's sound) |
 | mixed | R3 finer, short window | 10 ms (2 ms where quiet) | guitars, keys, bass; lighter |
 | crisp | R3 finer, short window | 2 ms | drums |
+| repitch | none: varispeed, the original read along the warp map (4-point cubic) | none needed (the map is continuous) | Live's Re-Pitch: the pitch rises and falls with the speed, like tape |
 
 R2 is not used: its keyframes land 2.5-3 ms late (measured in phase A), and R3 ignores the R2 transient options the
 cue slots use. Spans that play at speed 1 are copies in every mode.
@@ -147,7 +148,8 @@ Schemas: `libs/surfaces/mcp_http/tools_json.inc`; table: its `README.md`.
   2. a live warp is in place and writes no files; its bounce equals the phase A render of the same anchors
      (tolerance 0); unmoved and whole-sample-moved spans are the original bit for bit;
   3. a real-time bounce, and one starting (locating) inside a stretched unit, equal the offline bounce;
-  4. undo/redo of the live warp, modes (crisp differs only in stretched spans; back to smooth gives the same
+  4. undo/redo of the live warp, modes (crisp differs only in stretched spans; repitch keeps unmoved spans bit for
+     bit and a stretched span is the original resampled along the map, within 1e-4; back to smooth gives the same
      samples), undo of a mode;
   5. follow the tempo: on changes nothing; 126 BPM and a 120 -> 132 BPM ramp keep the beats (map within 1 sample,
      audio within the tolerance above); other regions do not change; undo puts the region back exactly; a move

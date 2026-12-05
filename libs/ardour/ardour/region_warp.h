@@ -91,7 +91,8 @@ private:
 enum WarpMode {
 	WarpSmooth = 0, /* RubberBand R3 (finer), standard window: vocals, pads, mixes (phase A's word) */
 	WarpMixed  = 1, /* R3, short window: guitars, keys, bass; lighter CPU */
-	WarpCrisp  = 2  /* drums: R3 short window with short joins (R2 is not used: its keyframes land late) */
+	WarpCrisp  = 2, /* drums: R3 short window with short joins (R2 is not used: its keyframes land late) */
+	WarpRepitch = 3 /* varispeed (Live's Re-Pitch): no stretcher, the pitch follows the speed like tape */
 };
 
 LIBARDOUR_API std::string warp_mode_name (WarpMode);

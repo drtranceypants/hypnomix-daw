@@ -478,6 +478,8 @@ ARDOUR::warp_mode_name (WarpMode m)
 			return "mixed";
 		case WarpCrisp:
 			return "crisp";
+		case WarpRepitch:
+			return "repitch";
 		default:
 			return "smooth";
 	}
@@ -494,6 +496,8 @@ ARDOUR::warp_mode_from_name (string const& n, WarpMode& m)
 		m = WarpMixed;
 	} else if (l == "crisp") {
 		m = WarpCrisp;
+	} else if (l == "repitch" || l == "re-pitch") {
+		m = WarpRepitch;
 	} else {
 		return false;
 	}

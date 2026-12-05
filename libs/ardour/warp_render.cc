@@ -85,6 +85,8 @@ ARDOUR::warp_rubberband_options (WarpMode m)
 		case WarpCrisp:
 			opt |= RubberBandStretcher::OptionWindowShort;
 			break;
+		case WarpRepitch: /* not stretched: warp_render_unit resamples */
+			break;
 	}
 	return opt;
 }
@@ -397,6 +399,40 @@ ARDOUR::warp_render_unit (WarpReadFn const& read, WarpPlan const& plan, size_t u
 	const samplepos_t         o0   = an[u.ra].natural - pad;
 	const samplecnt_t         inl  = in1 - in0;
 	const samplecnt_t         outl = (an[u.rb].natural + pad) - o0;
+
+	if (plan.mode == WarpRepitch) {
+		/* varispeed: output frame x plays the original at plan.map (x), 4-point cubic (Catmull-Rom)
+		 * interpolation. The map is continuous, so the unit meets the speed-1 copies and its
+		 * neighbours sample for sample: no crossfades are needed. */
+		const samplecnt_t want = u.w1 - u.w0;
+		const double      s0   = std::min (plan.map ((double)u.w0), plan.map ((double)u.w1));
+		const double      s1   = std::max (plan.map ((double)u.w0), plan.map ((double)u.w1));
+		const samplepos_t b0   = (samplepos_t)std::floor (s0) - 2;
+		const samplecnt_t bl   = (samplepos_t)std::ceil (s1) + 3 - b0;
+		std::shared_ptr<WarpUnitAudio> res (new WarpUnitAudio (nch, vector<float> (want, 0.f)));
+		vector<float>                  src (bl);
+		for (uint32_t ch = 0; ch < nch; ++ch) {
+			if (cancelled && cancelled ()) {
+				return WarpUnitData ();
+			}
+			if (!read (ch, &src[0], b0, bl)) {
+				err = "the original audio is gone";
+				return WarpUnitData ();
+			}
+			vector<float>& c = (*res)[ch];
+			for (samplecnt_t i = 0; i < want; ++i) {
+				const double      x  = plan.map ((double)(u.w0 + i)) - (double)b0;
+				const samplepos_t k  = (samplepos_t)std::floor (x);
+				const float       t  = (float)(x - (double)k);
+				if (k < 1 || k + 2 >= bl) {
+					continue;
+				}
+				const float y0 = src[k - 1], y1 = src[k], y2 = src[k + 1], y3 = src[k + 2];
+				c[i] = y1 + 0.5f * t * (y2 - y0 + t * (2.f * y0 - 5.f * y1 + 4.f * y2 - y3 + t * (3.f * (y1 - y2) + y3 - y0)));
+			}
+		}
+		return res;
+	}
 
 	RubberBandStretcher rbs (rate, nch, warp_rubberband_options (plan.mode), (double)outl / (double)inl, 1.0);
 	rbs.setExpectedInputDuration (inl);
