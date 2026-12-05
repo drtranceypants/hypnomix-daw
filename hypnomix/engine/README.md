@@ -138,3 +138,29 @@ The MCP HTTP surface exposes MIDI clock and Ableton Link sync tools:
 
 Tests: `hypnomix/tests/midi_clock_test.py` (port 5172, Dummy Loopback MIDI) and `hypnomix/tests/link_test.py`
 (two engine instances on ports 5173/5174), both wired into `hypnomix/tests/run_all.sh`.
+
+## Running the engine tests in parallel
+
+`hypnomix/tests/run_all.sh` runs every engine test one after another (20-40 minutes). `hypnomix/tests/run_all_parallel.py`
+runs the same list several at a time (Python 3 standard library only):
+
+```
+python3 hypnomix/tests/run_all_parallel.py                      # half the CPU count, at most 6, at once
+python3 hypnomix/tests/run_all_parallel.py --jobs 4 --timeout 900 --work /tmp/hx-run
+python3 hypnomix/tests/run_all_parallel.py --only mpe_ click    # tests whose name contains one of these
+python3 hypnomix/tests/run_all_parallel.py --rerun-failed       # re-run failures once, alone: pass = "flaky"
+python3 hypnomix/tests/run_all_parallel.py --list               # what it would run (parallel / serial / skipped)
+```
+
+- The test list is read from `run_all.sh`, so a line added there is picked up with no change here (same `if test`
+  skips). The runner replaces each `--port` / `--port-a` / `--port-b` / `PORT=` with a free port (never reused in a run)
+  and gives each test its own HOME, `HYPNOMIX_HOME`, `HYPNOMIX_APP_HOME`, `TMPDIR` and scratch folders under `--work`.
+  Tests only ever use the Dummy backend; `--stem` / `--stems` are filled in for tests that default to a path in `~`.
+- `SERIAL` (top of the script) lists the tests that run alone, after the parallel batch: ones that assert on CPU load or
+  wall-clock time (a loaded machine fails them) and ones using a fixed machine-wide resource (Ableton Link's multicast
+  port). Add a test there with a one-line reason if it is load-sensitive.
+- Output: one status line per finished test, then PASS / FAIL / SKIP lines as in `run_all.sh`, the 10 slowest tests and the
+  wall time. Logs are `--work/logs/<test>.log`. Exit status is the number of failed suites (0 = all passed; a test that
+  failed in the parallel run but passed alone under `--rerun-failed` is reported as FLAKY and does not count).
+- Every test runs in its own process group with a timeout (default 10 minutes); at the end, on Ctrl-C and on SIGTERM
+  the runner kills the process trees it started, and nothing else.
