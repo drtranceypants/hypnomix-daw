@@ -104,6 +104,7 @@ def test_offline():
         p.patch_set_path(SAMPLE_PROP, str(dc_path))
         p.set("loop", 0)
         p.set("one_shot", 0)
+        p.set("voices", 8)
         evs_8 = [(0, bytes([0x90, 60 + k, 127])) for k in range(8)]
         out_8 = p.run_midi(256, evs_8)
         assert abs(float(out_8[10, 0]) - 0.8) < 1e-5, f"Expected 8 voices = 0.8, got {out_8[10, 0]}"
@@ -126,7 +127,7 @@ def test_offline():
     # 7. Static check: zero allocations / file I/O in run() and audio helpers
     src = (lv2host.TREE / "libs" / "plugins" / "hx-sampler.lv2" / "hx-sampler.c").read_text()
     run_idx = src.index("static void\nrun (")
-    deact_idx = src.index("static void\ndeactivate (")
+    deact_idx = src.index("static LV2_Worker_Status work(")
     run_body = src[run_idx:deact_idx]
     for forbidden in ("malloc", "calloc", "realloc", "free", "sf_open", "fopen", "open("):
         assert forbidden not in run_body, f"Forbidden call '{forbidden}' found in run()"
@@ -181,6 +182,10 @@ def test_engine(engine_bin, port, scratch):
                                                "value": str(wav_path), "valueType": "path"})
         assert res.get("propertyUri") == SAMPLE_PROP, res
         time.sleep(2.0)  # the Dummy backend runs: the patch:Set reaches run(), the worker loads the file
+        # plugin_set_file waits until the sampler reports the file it now plays (patch:Set on its notify port)
+        conf = eng.call("plugin_set_file", {"id": track_id, "pluginIndex": idx, "property": SAMPLE_PROP,
+                                            "path": str(wav_path)})
+        assert conf.get("confirmed") is True, conf
         eng.call("session_save")
     finally:
         eng.stop()

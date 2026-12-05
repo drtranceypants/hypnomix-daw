@@ -119,7 +119,7 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   session close or the title bar. LV2 and Lua plug-ins refuse: "this plug-in has no window; use its controls".
   Test: `hypnomix/tests/plugin_editor_test.py` (the AU part skips without an Apple AU in the scan).
 
-- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`, one-shot and classic one-sample LV2 instrument loaded via `patch:Set` / MCP `plugin_get_files` + `plugin_set_file`, or `plugin_set_property`) and the mastering-chain actions replace
+- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Simpler** (`libs/plugins/hx-simpler.lv2`, `urn:hypnomix:simpler`: classic / one-shot / slice, start/end, loop, ADSR, filter) and **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`: zones, MPE, mod envelope, LFO, chorus, space), both loaded via `patch:Set` / MCP `plugin_get_files` + `plugin_set_file`, or `plugin_set_property` and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
   **Hypnomix Probe (LV2)** (`urn:hypnomix:probe`, `libs/plugins/hx-probe.lv2`, shared `libs/plugins/shared/hx_meter.h`):
   built, offline-tested (`test_probe_plugin.py`), reporting the same readings through LV2 output control ports.

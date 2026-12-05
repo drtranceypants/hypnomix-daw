@@ -204,6 +204,8 @@ mcp_tools () {
 }
 run mcp_tools mcp_tools
 run e2e_hollow "$PY" hypnomix/tests/e2e_hollow.py --port 4927 --out "$SCR/e2e" --no-scan
+# HypnoMix Simpler (hx-simpler.lv2): classic / one-shot / slice playback of a single sample
+run hx_simpler "$PY" hypnomix/tests/test_hx_simpler.py --engine hypnomix/engine/engine-dev --port 5121 --scratch "$SCR/hx-simpler"
 # sfizz SFZ sampler LV2 (built by hypnomix/build_sfizz.sh): skipped when no built sfizz.lv2 is present
 if test -d build/sfizz/sfizz.lv2 || test -d tools/osx_packaging/HypnomixEngine/lib/LV2/sfizz.lv2; then
 	run sfizz_plugin "$PY" hypnomix/tests/sfizz_plugin_test.py --engine hypnomix/engine/engine-dev --port 5120 --scratch "$SCR/sfizz"
