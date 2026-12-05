@@ -16264,7 +16264,7 @@ hx_plugin_get_files (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::p
 		ss << "}";
 	}
 	ss << "]}";
-	return jsonrpc_result (id, ss.str ());
+	return hx_result (id, ss.str (), ss.str ()); /* a tool result (content + structuredContent), as every other tool */
 }
 
 static std::string
@@ -16407,7 +16407,7 @@ hx_plugin_set_file (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 	   << ",\"confirmed\":true"
 	   << ",\"value\":\"" << json_escape (reported_value) << "\""
 	   << ",\"waitedMs\":" << waited_ms << "}";
-	return jsonrpc_result (id, ss.str ());
+	return hx_result (id, ss.str (), ss.str ()); /* a tool result (content + structuredContent), as every other tool */
 }
 
 static bool
