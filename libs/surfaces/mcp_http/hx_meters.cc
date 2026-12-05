@@ -46,6 +46,16 @@
 
 #include <libwebsockets.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "pbd/error.h"
 
 #include "ardour/export_status.h"
@@ -313,11 +323,26 @@ lufs_of (double ksum)
 double
 thread_cpu_seconds ()
 {
+#ifdef _WIN32
+	FILETIME creation_time, exit_time, kernel_time, user_time;
+	if (!GetThreadTimes (GetCurrentThread (), &creation_time, &exit_time, &kernel_time, &user_time)) {
+		return 0;
+	}
+	ULARGE_INTEGER kt, ut;
+	kt.LowPart  = kernel_time.dwLowDateTime;
+	kt.HighPart = kernel_time.dwHighDateTime;
+	ut.LowPart  = user_time.dwLowDateTime;
+	ut.HighPart = user_time.dwHighDateTime;
+	/* FILETIME counts 100 ns intervals; convert to seconds. */
+	const uint64_t total_ns = (kt.QuadPart + ut.QuadPart) * 100ULL;
+	return static_cast<double> (total_ns) * 1e-9;
+#else
 	struct timespec ts;
 	if (clock_gettime (CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
 		return 0;
 	}
 	return ts.tv_sec + ts.tv_nsec * 1e-9;
+#endif
 }
 
 struct Block {

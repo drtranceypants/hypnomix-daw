@@ -51,13 +51,28 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
+#include <process.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <pthread.h>
-#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
+#include <pthread.h>
+#include <signal.h>
 
+#include <glib/gstdio.h>
 #include <glibmm.h>
 
 #include "pbd/abstract_ui.h"
@@ -273,15 +288,77 @@ on_fatal_signal (int sig)
 	}
 	line[n++] = (char)('0' + sig % 10);
 	line[n++] = '\n';
+#ifdef _WIN32
+	int w = ::_write (2, line, (unsigned int)n);
+#else
 	ssize_t w = ::write (STDERR_FILENO, line, n);
+#endif
 	(void)w;
 	::signal (sig, SIG_DFL); /* SA_RESETHAND did this already; harmless */
 	::raise (sig);
 }
 
+#ifdef _WIN32
+static BOOL WINAPI
+on_console_ctrl (DWORD ctrl_type)
+{
+	switch (ctrl_type) {
+		case CTRL_C_EVENT:
+		case CTRL_BREAK_EVENT:
+		case CTRL_CLOSE_EVENT:
+		case CTRL_SHUTDOWN_EVENT:
+			quit_requested = 1;
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
+static void
+install_windows_kit_env ()
+{
+	wchar_t wpath[32768];
+	DWORD   wlen = GetModuleFileNameW (nullptr, wpath, (DWORD)(sizeof (wpath) / sizeof (wpath[0])));
+	if (wlen == 0 || wlen >= sizeof (wpath) / sizeof (wpath[0])) {
+		return;
+	}
+	int ulen = WideCharToMultiByte (CP_UTF8, 0, wpath, (int)wlen, nullptr, 0, nullptr, nullptr);
+	if (ulen <= 0) {
+		return;
+	}
+	string exe (ulen, '\0');
+	WideCharToMultiByte (CP_UTF8, 0, wpath, (int)wlen, &exe[0], ulen, nullptr, nullptr);
+
+	string bin_dir = Glib::path_get_dirname (exe);
+	string kit_dir = Glib::path_get_dirname (bin_dir);
+	string share   = Glib::build_filename (kit_dir, "share");
+	string lib     = Glib::build_filename (kit_dir, "lib");
+	if (!Glib::file_test (share, Glib::FILE_TEST_IS_DIR) || !Glib::file_test (lib, Glib::FILE_TEST_IS_DIR)) {
+		return;
+	}
+
+	g_setenv ("ARDOUR_DATA_PATH", share.c_str (), FALSE);
+	g_setenv ("ARDOUR_CONFIG_PATH", share.c_str (), FALSE);
+	g_setenv ("ARDOUR_INSTANT_XML_PATH", share.c_str (), FALSE);
+	string dll_path = lib + ";" + bin_dir;
+	g_setenv ("ARDOUR_DLL_PATH", dll_path.c_str (), FALSE);
+	g_setenv ("ARDOUR_BACKEND_PATH", Glib::build_filename (lib, "backends").c_str (), FALSE);
+	g_setenv ("ARDOUR_SURFACES_PATH", Glib::build_filename (lib, "surfaces").c_str (), FALSE);
+	g_setenv ("ARDOUR_PANNER_PATH", Glib::build_filename (lib, "panners").c_str (), FALSE);
+	g_setenv ("VAMP_PATH", Glib::build_filename (lib, "vamp").c_str (), FALSE);
+	g_setenv ("LV2_PATH", Glib::build_filename (lib, "LV2").c_str (), FALSE);
+}
+#endif
+
 static void
 install_fatal_signal_handlers ()
 {
+#ifdef _WIN32
+	const int sigs[] = { SIGSEGV, SIGABRT, SIGILL, SIGFPE };
+	for (int s : sigs) {
+		::signal (s, on_fatal_signal);
+	}
+#else
 	/* an alternate stack, so a stack overflow on the main thread still gets its line */
 	static char altstack[64 * 1024];
 	stack_t     ss;
@@ -299,6 +376,7 @@ install_fatal_signal_handlers ()
 	for (int s : sigs) {
 		sigaction (s, &sa, 0);
 	}
+#endif
 }
 
 static void
@@ -511,7 +589,7 @@ check_test_trigger ()
 	} catch (...) {
 		return;
 	}
-	::unlink (path);
+	g_unlink (path);
 	while (!cmd.empty () && (cmd.back () == '\n' || cmd.back () == '\r')) {
 		cmd.pop_back ();
 	}
@@ -549,17 +627,35 @@ port_is_free (uint16_t port)
 static bool
 port_accepts (uint16_t port)
 {
+#ifdef _WIN32
+	static bool wsa_inited = false;
+	if (!wsa_inited) {
+		WSADATA wsa;
+		if (WSAStartup (MAKEWORD (2, 2), &wsa) == 0) {
+			wsa_inited = true;
+		}
+	}
+	SOCKET fd = socket (AF_INET, SOCK_STREAM, 0);
+	if (fd == INVALID_SOCKET) {
+		return false;
+	}
+#else
 	int fd = socket (AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) {
 		return false;
 	}
+#endif
 	struct sockaddr_in a;
 	memset (&a, 0, sizeof (a));
 	a.sin_family      = AF_INET;
 	a.sin_port        = htons (port);
 	a.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
 	bool ok           = (::connect (fd, (struct sockaddr*)&a, sizeof (a)) == 0);
+#ifdef _WIN32
+	::closesocket (fd);
+#else
 	::close (fd);
+#endif
 	return ok;
 }
 
@@ -696,6 +792,8 @@ print_help ()
 	     << "  -b, --backend <name>        audio backend (default: "
 #ifdef __APPLE__
 	     << "\"CoreAudio\""
+#elif defined(_WIN32)
+	     << "\"PortAudio\""
 #else
 	     << "\"JACK/Pipewire\""
 #endif
@@ -784,6 +882,8 @@ parse_options (int argc, char* argv[], Options& o)
 
 #ifdef __APPLE__
 	o.backend = "CoreAudio";
+#elif defined(_WIN32)
+	o.backend = "PortAudio";
 #else
 	o.backend = "JACK/Pipewire";
 #endif
@@ -1017,13 +1117,27 @@ int
 main (int argc, char* argv[])
 {
 	setvbuf (stdout, 0, _IOLBF, 0);
+#ifdef _WIN32
+	install_windows_kit_env ();
+	gchar** utf8_argv = g_win32_get_command_line ();
+	int     utf8_argc = utf8_argv ? (int)g_strv_length (utf8_argv) : 0;
+#endif
 	main_thread = pthread_self ();
 	install_fatal_signal_handlers ();
 	std::set_terminate (&on_terminate);
 	Glib::add_exception_handler (sigc::ptr_fun (&on_main_loop_exception));
 
 	Options o;
+#ifdef _WIN32
+	if (utf8_argv && utf8_argc > 0) {
+		parse_options (utf8_argc, utf8_argv, o);
+	} else {
+		parse_options (argc, argv, o);
+	}
+	g_strfreev (utf8_argv);
+#else
 	parse_options (argc, argv, o);
+#endif
 
 	/* a state file given instead of a folder: /path/Song/Song.ardour */
 	if (o.snapshot.empty () && o.dir.size () > strlen (statefile_suffix) && o.dir.substr (o.dir.size () - strlen (statefile_suffix)) == statefile_suffix && Glib::file_test (o.dir, Glib::FILE_TEST_IS_REGULAR)) {
@@ -1035,7 +1149,16 @@ main (int argc, char* argv[])
 	if (!Glib::path_is_absolute (o.dir)) {
 		o.dir = Glib::build_filename (Glib::get_current_dir (), o.dir);
 	}
-	while (o.dir.size () > 1 && o.dir[o.dir.size () - 1] == '/') {
+	while (o.dir.size () > 1 && (o.dir.back () == '/'
+#ifdef _WIN32
+	       || o.dir.back () == '\\'
+#endif
+	       )) {
+#ifdef _WIN32
+		if (o.dir.size () == 3 && o.dir[1] == ':') {
+			break;
+		}
+#endif
 		o.dir.erase (o.dir.size () - 1);
 	}
 	if (o.snapshot.empty ()) {
@@ -1151,8 +1274,12 @@ main (int argc, char* argv[])
 
 	signal (SIGINT, on_signal);
 	signal (SIGTERM, on_signal);
+#ifdef _WIN32
+	SetConsoleCtrlHandler (on_console_ctrl, TRUE);
+#else
 	signal (SIGHUP, on_signal);
 	signal (SIGPIPE, SIG_IGN);
+#endif
 
 	/* never roll on load, whatever the session asked for */
 	if (s->transport_rolling ()) {
@@ -1205,12 +1332,37 @@ main (int argc, char* argv[])
 		}
 	}
 
-	say ("READY port=" + std::to_string (o.port) + " ws=" + (ws ? "1" : "0") + " backend=" + quote (o.backend) + " rate=" + std::to_string (s->nominal_sample_rate ()) + " session=" + quote (o.dir) + " snapshot=" + quote (o.snapshot) + " new=" + (is_new ? "1" : "0") + " pid=" + std::to_string ((long)getpid ()));
+#ifdef _WIN32
+	const long self_pid = static_cast<long> (_getpid ());
+#else
+	const long self_pid = static_cast<long> (getpid ());
+#endif
+	say ("READY port=" + std::to_string (o.port) + " ws=" + (ws ? "1" : "0") + " backend=" + quote (o.backend) + " rate=" + std::to_string (s->nominal_sample_rate ()) + " session=" + quote (o.dir) + " snapshot=" + quote (o.snapshot) + " new=" + (is_new ? "1" : "0") + " pid=" + std::to_string (self_pid));
 
 	/* poll the quit flag from the main loop (signal handlers only set it) */
 	/* --parent-pid: the app that started us is gone (killed, crashed): stop as on SIGTERM, so no orphan
 	 * engine keeps the session and the MCP port */
 	const long parent = o.parent_pid;
+#ifdef _WIN32
+	HANDLE parent_handle = nullptr;
+	if (parent > 0) {
+		parent_handle = OpenProcess (SYNCHRONIZE, FALSE, static_cast<DWORD> (parent));
+		if (parent_handle == nullptr && GetLastError () == ERROR_INVALID_PARAMETER) {
+			quit_requested = 1;
+		}
+	}
+	Glib::signal_timeout ().connect ([ui, parent_handle] () {
+		check_test_trigger ();
+		if (parent_handle != nullptr && WaitForSingleObject (parent_handle, 0) == WAIT_OBJECT_0) {
+			quit_requested = 1;
+		}
+		if (quit_requested) {
+			ui->quit_main ();
+			return false;
+		}
+		return true;
+	}, 100);
+#else
 	Glib::signal_timeout ().connect ([ui, parent] () {
 		check_test_trigger ();
 		if (parent > 0 && (kill ((pid_t) parent, 0) != 0 && errno == ESRCH)) {
@@ -1222,6 +1374,7 @@ main (int argc, char* argv[])
 		}
 		return true;
 	}, 100);
+#endif
 
 	try {
 		ui->run_main ();
@@ -1229,6 +1382,12 @@ main (int argc, char* argv[])
 		on_main_loop_exception ();
 	}
 	main_loop_running.store (false);
+#ifdef _WIN32
+	if (parent_handle != nullptr) {
+		CloseHandle (parent_handle);
+		parent_handle = nullptr;
+	}
+#endif
 
 	/* from here main () ends the engine; a self-exit already writing its recovery copy ends it first */
 	{

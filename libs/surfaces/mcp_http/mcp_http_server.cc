@@ -31,7 +31,11 @@
 #include <cairo.h>
 #include <cairomm/context.h>
 #include <cairomm/surface.h>
+#ifdef _WIN32
+#include <pangomm/wrap_init.h>
+#else
 #include <pangomm/init.h>
+#endif
 #include <pangomm/layout.h>
 #include <pango/pangocairo.h>
 
@@ -8775,7 +8779,11 @@ hx2_session_set_card (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::
 		char      tb[32];
 		time_t    now = time (0);
 		struct tm tmv;
+#ifdef _WIN32
+		gmtime_s (&tmv, &now);
+#else
 		gmtime_r (&now, &tmv);
+#endif
 		strftime (tb, sizeof (tb), "%Y-%m-%dT%H:%M:%SZ", &tmv);
 		n->set_property ("updated", std::string (tb));
 		s.add_extra_xml (*n); /* takes it; replaces the old card */
@@ -14653,13 +14661,29 @@ private:
 };
 
 } // namespace HxLuaCairo
+#ifdef PLATFORM_WINDOWS
+} // namespace
+namespace luabridge {
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getStaticKey () { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getClassKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::ImageSurface>::getConstKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getStaticKey ()  { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getClassKey ()   { static char v; return &v; }
+template <> void const* ClassInfo<HxLuaCairo::PangoLayout>::getConstKey ()   { static char v; return &v; }
+} // namespace luabridge
+namespace {
+#endif
 
 static void
 hx_bind_lua_cairo (lua_State* L)
 {
 	/* The headless engine has no gtkmm, so pangomm's wrappers are not registered yet: without this,
 	 * Glib::wrap (PangoLayout*) returns null and a script using Cairo.PangoLayout crashes the engine. */
+#ifdef _WIN32
+	static const bool pangomm_ready = (Glib::init (), Pango::wrap_init (), true);
+#else
 	static const bool pangomm_ready = (Pango::init (), true);
+#endif
 	(void) pangomm_ready;
 
 	luabridge::getGlobalNamespace (L)
@@ -27142,9 +27166,10 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 	}
 
 	if (method == "tools/list") {
-		static constexpr std::string_view tools_list{
+		static constexpr char tools_json[] =
 #include "tools_json.inc"
-		};
+		    ;
+		static const std::string_view tools_list (tools_json, sizeof (tools_json) - 1);
 
 		return jsonrpc_result (
 		    id,

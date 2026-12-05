@@ -31,12 +31,14 @@ binary in DIR/lib and nothing needs rewriting. An app embeds it as Contents/Reso
 Contents/Resources/engine/bin/hypnomix-engine. --check-kit DIR only checks an existing kit.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-BREW = Path("/opt/homebrew")
+BREW = Path(os.environ.get("HYPNOMIX_DEP_PREFIX", "/opt/homebrew"))
+DEP_PREFIXES = (str(BREW), "/opt/homebrew/", "/usr/local/", "/opt/local/")
 
 
 def run(*a):
@@ -74,6 +76,15 @@ def rpaths(p):
     return out
 
 
+def macho_minos(p):
+    """Return (major, minor) minimum macOS version from otool -l, or None."""
+    out = run("otool", "-l", str(p)).stdout
+    m = re.search(r"LC_BUILD_VERSION[\s\S]{0,200}?minos\s+(\d+)\.(\d+)", out)
+    if not m:
+        m = re.search(r"cmd LC_VERSION_MIN_MACOSX[\s\S]{0,120}?version\s+(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def find_in_brew(name):
     for d in (BREW / "lib", *sorted((BREW / "opt").glob("*/lib"))):
         c = d / name
@@ -99,11 +110,13 @@ KIT_ENTITLED_BINARIES = {
 }
 
 
-def sign_all(root, identity="-", use_kit_entitlements=False):
+def sign_all(root, identity="-", use_kit_entitlements=False, entitlements=None):
     signed = 0
     for f in sorted(machos(root), key=lambda p: -len(p.parts)):
         cmd = ["codesign", "--force"]
-        if use_kit_entitlements and f.name in KIT_ENTITLED_BINARIES:
+        if entitlements:
+            cmd += ["--options", "runtime", "--entitlements", str(entitlements)]
+        elif use_kit_entitlements and f.name in KIT_ENTITLED_BINARIES:
             cmd += ["--options", "runtime", "--entitlements", str(KIT_ENTITLEMENTS)]
         cmd += ["--sign", identity, str(f)]
         if run(*cmd).returncode == 0:
@@ -125,12 +138,21 @@ def fix_app(app, check):
         new = 0
         for f in machos(app):
             oid = own_id(f)
+            if oid and (any(oid.startswith(pfx) for pfx in DEP_PREFIXES) or "/build/libs/" in oid or "/Users/" in oid):
+                if check:
+                    missing.add(f"LC_ID_DYLIB {oid} (in {f.relative_to(app)})")
+                else:
+                    r = run("install_name_tool", "-id", f"@executable_path/../lib/{f.name}", str(f))
+                    if r.returncode != 0:
+                        run("install_name_tool", "-id", f"@rpath/{f.name}", str(f))
+                    oid = own_id(f)
+                    changed += 1
             for d in deps(f):
                 if d == oid:
                     continue
                 name = Path(d).name
                 src = None
-                if d.startswith(str(BREW)) or d.startswith("/usr/local/"):
+                if any(d.startswith(pfx) for pfx in DEP_PREFIXES) or "/build/libs/" in d:
                     src = Path(d).resolve() if Path(d).exists() else find_in_brew(name)
                 elif d.startswith("@rpath/") or d.startswith("@loader_path/"):
                     if (lib / name).exists():
@@ -159,7 +181,9 @@ def fix_app(app, check):
                     run("install_name_tool", "-id", f"@executable_path/../lib/{name}", str(dst))
                     copied += 1
                     new += 1
-                run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                r = run("install_name_tool", "-change", d, f"@executable_path/../lib/{name}", str(f))
+                if r.returncode != 0:
+                    run("install_name_tool", "-change", d, f"@rpath/{name}", str(f))
                 changed += 1
         if not new:
             break
@@ -294,6 +318,8 @@ def make_kit(app, kit):
 
     (kbin / "hypnomix-engine").write_text(LAUNCHER)
     (kbin / "hypnomix-engine").chmod(0o755)
+    if "@executable_path/../lib" not in rpaths(klib / "hypnomix-engine"):
+        run("install_name_tool", "-add_rpath", "@executable_path/../lib", str(klib / "hypnomix-engine"))
     sign_kit(kit)
     problems += check_kit(kit, quiet=True)
     size = sum(p.stat().st_size for p in kit.rglob("*") if p.is_file() and not p.is_symlink())
@@ -303,9 +329,10 @@ def make_kit(app, kit):
     return 1 if problems else 0
 
 
-def check_kit(kit, quiet=False):
+def check_kit(kit, quiet=False, expect_arch=None, max_minos=None):
     """every load command and rpath of every Mach-O file stays inside the kit or the system"""
     klib, problems = kit / "lib", []
+    max_minos_tuple = tuple(int(x) for x in max_minos.split(".")[:2]) if max_minos else None
     for f in machos(kit):
         oid = own_id(f)
         for d in deps(f):
@@ -319,6 +346,16 @@ def check_kit(kit, quiet=False):
         for rp in rpaths(f):
             if not rp.startswith("@"):
                 problems.append(f"{f.relative_to(kit)} has LC_RPATH {rp}")
+        if expect_arch:
+            archs = run("lipo", "-archs", str(f)).stdout.strip().split()
+            if archs != [expect_arch]:
+                problems.append(f"{f.relative_to(kit)} has archs {archs}, expected [{expect_arch}]")
+        if max_minos_tuple:
+            m = macho_minos(f)
+            if m is None:
+                problems.append(f"{f.relative_to(kit)} has unknown minos, expected <= {max_minos}")
+            elif m > max_minos_tuple:
+                problems.append(f"{f.relative_to(kit)} has minos {m[0]}.{m[1]}, expected <= {max_minos}")
         if run("codesign", "--verify", str(f)).returncode != 0:
             problems.append(f"{f.relative_to(kit)} is not validly signed")
     if not quiet:
@@ -337,9 +374,19 @@ def main():
             return v
         return None
 
+    def opt_str(name):
+        if name in args:
+            i = args.index(name)
+            v = args[i + 1]
+            del args[i:i + 2]
+            return v
+        return None
+
     kit, check_only = opt("--engine-kit"), opt("--check-kit")
+    expect_arch = opt_str("--arch")
+    max_minos = opt_str("--max-minos")
     if check_only:
-        return 1 if check_kit(check_only) else 0
+        return 1 if check_kit(check_only, expect_arch=expect_arch, max_minos=max_minos) else 0
     check = "--check" in args
     args = [a for a in args if a != "--check"]
     if not args:

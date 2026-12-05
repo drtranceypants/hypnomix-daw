@@ -3847,13 +3847,19 @@ LV2World::load_bundled_plugins(bool verbose)
 		find_paths_matching_filter (plugin_objects, ARDOUR::lv2_bundled_search_path(), lv2_filter, 0, true, true, true);
 		for ( vector<string>::iterator x = plugin_objects.begin(); x != plugin_objects.end (); ++x) {
 #ifdef PLATFORM_WINDOWS
-			string uri = "file:///" + *x + "/";
+			string path = *x;
+			if (path.empty() || (path[path.size() - 1] != '/' && path[path.size() - 1] != '\\')) {
+				path += "/";
+			}
+			LilvNode *node = lilv_new_file_uri(world, NULL, path.c_str());
 #else
 			string uri = "file://" + *x + "/";
-#endif
 			LilvNode *node = lilv_new_uri(world, uri.c_str());
-			lilv_world_load_bundle(world, node);
-			lilv_node_free(node);
+#endif
+			if (node) {
+				lilv_world_load_bundle(world, node);
+				lilv_node_free(node);
+			}
 		}
 
 		lilv_world_load_all(world);
