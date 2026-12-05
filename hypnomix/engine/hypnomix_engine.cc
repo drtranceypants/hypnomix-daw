@@ -682,7 +682,7 @@ struct Options {
 static void
 print_version ()
 {
-	cout << "hypnomix-engine " << VERSIONSTRING << " (Ardour engine " << ARDOUR::revision << ")" << endl;
+	cout << "hypnomix-engine " << HX_ENGINE_VERSION << " (Ardour " << VERSIONSTRING << ", engine " << ARDOUR::revision << ")" << endl;
 }
 
 static void

@@ -4,6 +4,10 @@ from waflib.extras import autowaf as autowaf
 import os
 import sys
 
+
+# The HypnoMix Studio engine's own version (the app's engine_addon.json names the one it works with).
+HX_ENGINE_VERSION = '0.5.0'
+
 def options(opt):
     pass
 
@@ -26,6 +30,7 @@ def build(bld):
                      ]
     obj.defines = [
         'VERSIONSTRING="' + bld.env['VERSION'] + '"',
+        'HX_ENGINE_VERSION="' + HX_ENGINE_VERSION + '"',
         'DATA_DIR="' + autowaf.normpath(bld.env['DATADIR']) + '"',
         'CONFIG_DIR="' + autowaf.normpath(bld.env['SYSCONFDIR']) + '"',
         'LOCALEDIR="' + os.path.join(autowaf.normpath(bld.env['DATADIR']), 'locale') + '"',

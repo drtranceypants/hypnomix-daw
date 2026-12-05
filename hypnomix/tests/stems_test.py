@@ -13,7 +13,8 @@ Checks:
   - sample_rate 48000 WAV header and sample count
   - 16-bit dithered vs 32-bit float WAV
   - tail_seconds adds the expected samples
-  - refusals: master route, MIDI track with no instrument, unknown id, existing file
+  - refusals: master route, unknown id, existing file, a job of only MIDI tracks with no instrument
+  - a MIDI track with no instrument among others is skipped (named, with a reason) and the rest export
   - export_status per-stem progress and peak/truePeak/LUFS analysis
 """
 import argparse, json, math, os, shutil, struct, subprocess, sys, tempfile, time, urllib.request, wave
@@ -292,7 +293,22 @@ def main():
         err_midi = mcp.raw("stems_export", {
             "tracks": [midi_tr], "tap": "post_fader", "folder": str(d_post), "name_pattern": "{name}_midi", "range": rng
         })
-        check("refuses MIDI track with no instrument", "error" in err_midi, err_midi)
+        check("refuses a job of only a MIDI track with no instrument", "error" in err_midi, err_midi)
+        check("the refusal says the track was left out", "left out" in json.dumps(err_midi), err_midi)
+
+        # a MIDI track with no instrument among others is left out (with its reason), not a failed job
+        d_mixed = scr / "mixed"
+        d_mixed.mkdir(exist_ok=True)
+        res_mixed = mcp.call("stems_export", {
+            "tracks": [lead, midi_tr], "tap": "post_fader", "folder": str(d_mixed), "range": rng, "wait_ms": 60000
+        })
+        skipped = res_mixed.get("skipped") or []
+        check("MIDI track with no instrument is skipped, the others export",
+              len(res_mixed.get("stems") or []) == 1 and len(skipped) == 1, res_mixed)
+        check("the skipped track is named with a reason",
+              bool(skipped) and skipped[0].get("trackName") and "no instrument" in (skipped[0].get("reason") or ""), skipped)
+        st_mixed = mcp.call("export_status", {"job_id": res_mixed["jobId"]}) if res_mixed.get("jobId") else res_mixed
+        check("export_status keeps the skipped list", (st_mixed.get("skipped") or []) == skipped, st_mixed)
 
         err_unk = mcp.raw("stems_export", {
             "tracks": ["9999999"], "tap": "post_fader", "folder": str(d_post), "range": rng

@@ -159,6 +159,7 @@
 #include "ardour/io.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
+#include "ardour/hx_capture.h"
 #include "ardour/session_event.h"
 #include "ardour/source.h"
 #include "ardour/stripable.h"
@@ -5040,6 +5041,7 @@ struct HxExportJob {
 	bool                                                          include_master_chain = true;
 	size_t                                                        stem_index = 0;
 	std::vector<HxStemItem>                                       stems;
+	std::vector<std::pair<std::string, std::string> >             skipped; /* {track name, why}: left out, not failed */
 	std::vector<std::pair<std::weak_ptr<ARDOUR::Route>, bool> >   saved_solos;
 	std::vector<std::pair<std::weak_ptr<ARDOUR::Processor>, bool> > saved_master_plugins;
 	PBD::EventLoop*                                               loop = 0;
@@ -5101,6 +5103,12 @@ hx_export_job_json (const std::shared_ptr<HxExportJob>& job)
 				ss << ",\"analysis\":null";
 			}
 			ss << "}";
+		}
+		ss << "]";
+		ss << ",\"skipped\":[";
+		for (size_t i = 0; i < job->skipped.size (); ++i) {
+			ss << (i ? "," : "") << "{\"trackName\":\"" << json_escape (job->skipped[i].first) << "\""
+			   << ",\"reason\":\"" << json_escape (job->skipped[i].second) << "\"}";
 		}
 		ss << "]";
 	} else {
@@ -7875,6 +7883,7 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	}
 
 	std::vector<HxStemItem> items;
+	std::vector<std::pair<std::string, std::string> > skipped;
 	std::set<std::string>   seen_paths;
 	for (size_t i = 0; i < track_ids.size (); ++i) {
 		const std::string& rid = track_ids[i];
@@ -7887,7 +7896,9 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		}
 		std::shared_ptr<ARDOUR::MidiTrack> mt = std::dynamic_pointer_cast<ARDOUR::MidiTrack> (route);
 		if (mt && !mt->the_instrument ()) {
-			return jsonrpc_error (id, -32602, "Cannot export a MIDI track with no instrument: " + route->name () + ".");
+			/* nothing to hear: left out with a note, so one empty MIDI track does not fail the whole job */
+			skipped.push_back ({ route->name (), "MIDI track with no instrument: nothing to export" });
+			continue;
 		}
 		if (route->n_outputs ().n_audio () == 0) {
 			return jsonrpc_error (id, -32602, "Track has no audio outputs: " + route->name () + ".");
@@ -7907,6 +7918,13 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		si.requested_path = full;
 		items.push_back (si);
 	}
+	if (items.empty ()) {
+		std::string names;
+		for (auto const& sk : skipped) {
+			names += (names.empty () ? "" : ", ") + sk.first;
+		}
+		return jsonrpc_error (id, -32602, "Nothing to export: every track was left out (MIDI tracks with no instrument: " + names + ").");
+	}
 
 	{
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
@@ -7920,7 +7938,7 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	}
 
 	ARDOUR::Session* sess = &session;
-	std::string r = hx_run_on_ui (loop, id, 30000, [sess, loop, id, tap, folder, start, end, bits, sr_enum, dither_type, include_master_chain, items] () -> std::string {
+	std::string r = hx_run_on_ui (loop, id, 30000, [sess, loop, id, tap, folder, start, end, bits, sr_enum, dither_type, include_master_chain, items, skipped] () -> std::string {
 		ARDOUR::Session& s = *sess;
 		if (s.get_export_status ()->running ()) {
 			return jsonrpc_error (id, -32003, "The session is already exporting.");
@@ -7943,6 +7961,7 @@ hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 		job->dither_type          = dither_type;
 		job->include_master_chain = include_master_chain;
 		job->stems                = items;
+		job->skipped              = skipped;
 		job->stem_index           = 0;
 
 		if (tap == "via_master") {
@@ -17794,6 +17813,10 @@ hx_transport_set_click (ARDOUR::Session& session, PBD::EventLoop* loop, const pt
 
 	ARDOUR::Session* sess = &session;
 	return hx_run_on_ui (loop, id, 5000, [=] () -> std::string {
+		/* The click is the user's preference (Ardour's RC configuration, and the app keeps it per session beside the
+		 * session file), not part of the session: turning it on used to mark a clean session unsaved, so the app's
+		 * click restore on every open made a freshly opened, unchanged session report "dirty". A clean session stays clean. */
+		const bool was_clean = !sess->dirty ();
 		if (enabled) {
 			ARDOUR::Config->set_clicking (*enabled);
 		}
@@ -17809,6 +17832,9 @@ hx_transport_set_click (ARDOUR::Session& session, PBD::EventLoop* loop, const pt
 		}
 		if (emphasis) {
 			ARDOUR::Config->set_use_click_emphasis (*emphasis);
+		}
+		if (was_clean && sess->dirty ()) {
+			sess->set_clean ();
 		}
 		return hx_result (id, "Metronome click updated", hx_click_state_json (*sess));
 	});
@@ -26149,7 +26175,10 @@ handle_region_resize_tool (ARDOUR::Session& session, pt::ptree& root, const std:
 	if (requested_end_sample < previous_end_sample && !(trim_flags & ARDOUR::Trimmable::EndTrimEarlier)) {
 		return jsonrpc_error (id, -32602, "Region end cannot be trimmed earlier");
 	}
-	if (requested_end_sample > previous_end_sample && !(trim_flags & ARDOUR::Trimmable::EndTrimLater)) {
+	/* A MIDI region's source grows with it (length_mutable): its end can go past the notes it holds, as when the
+	 * piano roll doubles a whole clip (Dup). Region::can_trim only offers EndTrimLater inside the source's length. */
+	const bool grows = region->source () && region->source ()->length_mutable ();
+	if (requested_end_sample > previous_end_sample && !(trim_flags & ARDOUR::Trimmable::EndTrimLater) && !grows) {
 		return jsonrpc_error (id, -32602, "Region end cannot be trimmed later");
 	}
 
@@ -26889,6 +26918,157 @@ hx_track_set_gain (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptr
 	});
 }
 
+/* session_get_record_format / session_set_record_format: the file format new takes are written in (the session's
+ * native file header and sample format) and whether recorded audio regions get Ardour's short edge fades.
+ * The app keeps these as its own preference and sends them on every load and change, so setting them never
+ * leaves a clean session unsaved. */
+static const char*
+hx_rec_file_type (ARDOUR::HeaderFormat hf)
+{
+	switch (hf) {
+		case ARDOUR::AIFF:
+			return "aiff";
+		case ARDOUR::FLAC:
+			return "flac";
+		case ARDOUR::CAF:
+			return "caf";
+		default:
+			return "wav";
+	}
+}
+
+static int
+hx_rec_bit_depth (ARDOUR::SampleFormat sf)
+{
+	switch (sf) {
+		case ARDOUR::FormatInt16:
+			return 16;
+		case ARDOUR::FormatInt24:
+			return 24;
+		default:
+			return 32;
+	}
+}
+
+static std::string
+hx_rec_format_json (ARDOUR::Session& s)
+{
+	const ARDOUR::HeaderFormat hf = s.config.get_native_file_header_format ();
+	const ARDOUR::SampleFormat sf = s.config.get_native_file_data_format ();
+	std::ostringstream          ss;
+	ss << "\"fileType\":\"" << hx_rec_file_type (hf) << "\""
+	   << ",\"bitDepth\":" << hx_rec_bit_depth (sf)
+	   << ",\"float\":" << (sf == ARDOUR::FormatFloat ? "true" : "false")
+	   << ",\"extension\":\"" << json_escape (ARDOUR::native_header_format_extension (hf, ARDOUR::DataType::AUDIO)) << "\""
+	   << ",\"createFades\":" << (ARDOUR::hx_capture_region_fades ? "true" : "false")
+	   << ",\"dirty\":" << (s.dirty () ? "true" : "false");
+	return ss.str ();
+}
+
+static std::string
+hx_session_get_record_format (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		return hx_result (id, "Record format", "{" + hx_rec_format_json (*sess) + "}");
+	});
+}
+
+static std::string
+hx_session_set_record_format (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "file_type", "fileType", "bit_depth", "bitDepth", "create_fades", "createFades" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	std::optional<std::string> ft = hx_arg_string (root, { "file_type", "fileType" });
+	std::optional<double>      bd;
+	if (!hx_arg_number (root, { "bit_depth", "bitDepth" }, bd)) {
+		return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32");
+	}
+	const pt::ptree* cf_node = hx_arg_node (root, { "create_fades", "createFades" });
+	if (cf_node) {
+		std::optional<std::string> cfs = hx_arg_string (root, { "create_fades", "createFades" });
+		if (!cfs || (*cfs != "true" && *cfs != "false")) {
+			return jsonrpc_error (id, -32602, "create_fades must be true or false");
+		}
+	}
+	const bool                 has_cf = cf_node != 0;
+	const bool                 cf     = hx_arg_bool (root, { "create_fades", "createFades" }, true);
+
+	std::string ftype = ft ? *ft : std::string ();
+	std::transform (ftype.begin (), ftype.end (), ftype.begin (), ::tolower);
+	if (ft && ftype != "wav" && ftype != "aiff" && ftype != "flac") {
+		return jsonrpc_error (id, -32602, "file_type must be wav, aiff or flac");
+	}
+	int depth = 0;
+	if (bd) {
+		depth = (int)llround (*bd);
+		if (*bd != (double)depth || (depth != 16 && depth != 24 && depth != 32)) {
+			return jsonrpc_error (id, -32602, "bit_depth must be 16, 24 or 32");
+		}
+	}
+	if (!ft && !bd && !has_cf) {
+		return jsonrpc_error (id, -32602, "Give file_type, bit_depth or create_fades");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 15000, [sess, id, ft, ftype, depth, has_cf, cf] () -> std::string {
+		if ((ft || depth) && sess->actively_recording ()) {
+			return jsonrpc_error (id, -32000, "Recording is running: the take's format cannot change now; stop recording first");
+		}
+		const bool was_dirty = sess->dirty ();
+
+		ARDOUR::HeaderFormat hf = sess->config.get_native_file_header_format ();
+		ARDOUR::SampleFormat sf = sess->config.get_native_file_data_format ();
+		const ARDOUR::HeaderFormat hf0 = hf;
+		const ARDOUR::SampleFormat sf0 = sf;
+		if (ft) {
+			if (ftype == "aiff") {
+				hf = ARDOUR::AIFF;
+			} else if (ftype == "flac") {
+				hf = ARDOUR::FLAC;
+			} else if (std::string (hx_rec_file_type (hf)) != "wav") {
+				hf = ARDOUR::RF64_WAV; /* WAV, turning into RF64 only past 4 GB (Ardour's own default) */
+			}
+		}
+		if (depth) {
+			sf = depth == 16 ? ARDOUR::FormatInt16 : depth == 24 ? ARDOUR::FormatInt24 : ARDOUR::FormatFloat;
+		}
+		std::string note;
+		if (hf == ARDOUR::FLAC && sf == ARDOUR::FormatFloat) {
+			sf   = ARDOUR::FormatInt24;
+			note = "FLAC has no 32-bit float: takes are 24-bit FLAC";
+		}
+		/* data format first: the header change resets the write sources once with both in place */
+		if (sf != sf0) {
+			sess->config.set_native_file_data_format (sf);
+		}
+		if (hf != hf0) {
+			sess->config.set_native_file_header_format (hf);
+		}
+		const bool fades_changed = has_cf && ARDOUR::hx_capture_region_fades != cf;
+		if (has_cf) {
+			ARDOUR::hx_capture_region_fades = cf;
+		}
+		if (!was_dirty && sess->dirty ()) {
+			sess->set_clean (); /* an app preference: never a reason to save */
+		}
+		std::ostringstream ss;
+		ss << "{" << hx_rec_format_json (*sess)
+		   << ",\"changed\":" << ((hf != hf0 || sf != sf0 || fades_changed) ? "true" : "false");
+		if (!note.empty ()) {
+			ss << ",\"note\":\"" << json_escape (note) << "\"";
+		}
+		ss << ",\"undoable\":false}";
+		return hx_result (id, note.empty () ? "Record format set" : note, ss.str ());
+	});
+}
+
 static bool
 dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -26896,6 +27076,10 @@ dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 		response = hx_guarded (id, [&] () { return hx_session_autosave (session, loop, root, id); });
 	} else if (tool_name == "track/set_gain" || tool_name == "track_set_gain") {
 		response = hx_guarded (id, [&] () { return hx_track_set_gain (session, loop, root, id); });
+	} else if (tool_name == "session/get_record_format" || tool_name == "session_get_record_format") {
+		response = hx_guarded (id, [&] () { return hx_session_get_record_format (session, loop, root, id); });
+	} else if (tool_name == "session/set_record_format" || tool_name == "session_set_record_format") {
+		response = hx_guarded (id, [&] () { return hx_session_set_record_format (session, loop, root, id); });
 	} else {
 		return false;
 	}

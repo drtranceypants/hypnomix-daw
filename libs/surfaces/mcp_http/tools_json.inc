@@ -9204,7 +9204,7 @@ R"mcp({
     },
     {
       "name": "stems_export",
-      "description": "Export multiple tracks or buses as WAV stems in a single batch job. Supports dry (before plug-ins and fader), pre_fader (after plug-ins, before fader), post_fader (track output ports), and via_master (soloing each route through the master bus, optionally bypassing master plug-ins, and restoring solo state). Refuses to overwrite existing files; poll export_status for per-stem progress and peak/true-peak/LUFS analysis.",
+      "description": "Export multiple tracks or buses as WAV stems in a single batch job. Supports dry (before plug-ins and fader), pre_fader (after plug-ins, before fader), post_fader (track output ports), and via_master (soloing each route through the master bus, optionally bypassing master plug-ins, and restoring solo state). Refuses to overwrite existing files; poll export_status for per-stem progress and peak/true-peak/LUFS analysis. A MIDI track with no instrument is left out and named in skipped [{trackName, reason}] instead of failing the job (an error only when every track is left out).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -9313,6 +9313,9 @@ R"mcp({
             "type": "integer"
           },
           "stems": {
+            "type": "array"
+          },
+          "skipped": {
             "type": "array"
           }
         },
@@ -12800,6 +12803,53 @@ R"mcp({
         "destructiveHint": false,
         "idempotentHint": true
       }
+    },
+    {
+      "name": "session_get_record_format",
+      "description": "The format new takes are recorded in (file type wav/aiff/flac, bit depth 16/24/32 float) and whether recorded audio regions get short edge fades.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "fileType": { "type": "string" },
+          "bitDepth": { "type": "integer" },
+          "float": { "type": "boolean" },
+          "extension": { "type": "string" },
+          "createFades": { "type": "boolean" },
+          "dirty": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "session_set_record_format",
+      "description": "Set the format new takes are recorded in and whether recorded audio regions get short edge fades. file_type wav (WAV, RF64 past 4 GB), aiff or flac; bit_depth 16, 24 or 32 (32-bit float; FLAC has no float, so FLAC at 32 records 24-bit and says so in note). create_fades false records takes with their edge fades switched off. Applies to the next take (armed tracks get new files at once). Refused while recording. An app preference: it never makes a clean session unsaved, adds no undo step, and create_fades is not saved in the session (send it again after a load).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file_type": { "type": "string", "enum": ["wav", "aiff", "flac"] },
+          "bit_depth": { "type": "integer", "enum": [16, 24, 32] },
+          "create_fades": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "fileType": { "type": "string" },
+          "bitDepth": { "type": "integer" },
+          "float": { "type": "boolean" },
+          "extension": { "type": "string" },
+          "createFades": { "type": "boolean" },
+          "changed": { "type": "boolean" },
+          "note": { "type": "string" },
+          "dirty": { "type": "boolean" },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     }
   ]
 }

@@ -21,7 +21,12 @@ hypnomix-engine [OPTIONS] SESSION_DIR/SNAPSHOT.ardour
       --no-websockets         do not start the WebSockets surface (fixed port 3818)
       --save-on-exit          save when stopped by SIGTERM/SIGINT/SIGHUP
   -V, --verbose               Ardour's info messages to stderr
+  -v, --version               print the engine's version (and the Ardour it is built on)
 ```
+
+The engine's own version (the HypnoMix Studio engine the app names in its `engine_addon.json`) is
+`HX_ENGINE_VERSION` in `hypnomix/engine/wscript`: `hypnomix-engine --version` prints
+`hypnomix-engine 0.5.0 (Ardour 9.9.359, engine <git describe>)`. Bump it there with every engine release.
 
 What it does:
 

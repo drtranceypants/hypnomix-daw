@@ -53,6 +53,7 @@
 #include "ardour/smf_source.h"
 #include "ardour/take_comp.h"
 #include "ardour/track.h"
+#include "ardour/hx_capture.h"
 #include "ardour/triggerbox.h"
 #include "ardour/types_convert.h"
 #include "ardour/utils.h"
@@ -61,6 +62,8 @@
 
 using namespace std;
 using namespace ARDOUR;
+
+bool ARDOUR::hx_capture_region_fades = true;
 using namespace PBD;
 
 Track::Track (Session& sess, string name, PresentationInfo::Flag flag, TrackMode mode, DataType default_type)
@@ -1391,6 +1394,12 @@ Track::use_captured_audio_sources (SourceList& srcs, CaptureInfos const & captur
 		catch (failed_constructor& err) {
 			error << _("AudioDiskstream: could not create region for captured audio!") << endmsg;
 			continue; /* XXX is this OK? */
+		}
+
+		if (!hx_capture_region_fades) {
+			/* Hypnomix: "Create Fades on Clip Edges" is off: the take keeps its edges as recorded */
+			region->set_fade_in_active (false);
+			region->set_fade_out_active (false);
 		}
 
 		const timepos_t p ((*ci)->start + preroll_off);

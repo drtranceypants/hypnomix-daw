@@ -56,6 +56,14 @@ The server applies port changes immediately after committing the setting.
 - `session/autosave {path?}` (Hypnomix: writes the session's current state to its recovery file `<snapshot>.pending` with Ardour's pending save, so the session stays unsaved, keeps its snapshot name and the main `.ardour` file is not touched; with `path` the file is also copied there. Returns `{path, pendingPath, snapshotName, dirty, wasDirty, bytes}`. Safe while playing)
 - `track/set_gain {id|name, db}` (Hypnomix: the track's fader in dB, clamped to the fader's range; `clamped` says when it was)
 - `session/save_as`, `session/save_template`, `session/list_templates` (Hypnomix: Save As and session templates)
+- `session/get_record_format`, `session/set_record_format {file_type?, bit_depth?, create_fades?}` (Hypnomix, engine 0.5.0:
+  the format of new takes. `file_type` is `wav`, `aiff` or `flac`; `bit_depth` is `16`, `24` or `32` (32 = 32-bit float;
+  FLAC has no float, so FLAC with 32 records 24-bit FLAC and says so in `note`); `create_fades` gives each new take's region
+  its short fades at the edges (on by default) or none. Both answer `{fileType, bitDepth, float, extension, createFades,
+  dirty}`; the set also `changed`, `note` and `undoable: false`. The file type and bit depth are the session's native file
+  format (kept in the session file, as Ardour's own Session Properties keep it); Create Fades is for this run of the engine
+  only. It is the app's setting, sent on every open: a clean session stays clean, a dirty one stays dirty. Refused while
+  recording if it would change the format, and for an unknown value or argument, or with nothing to set.)
 
 ### Session Save As and Templates (Hypnomix)
 
@@ -168,7 +176,8 @@ launch shut the slot down again, it launches once more (proof: `hypnomix/tests/t
 - `region/get_info`
 - `region/move`
 - `region/copy`
-- `region/resize`
+- `region/resize` (a MIDI region's end may go past its notes: its source grows with it, so `region_resize_samples` can make
+  a MIDI clip longer, as the piano roll's whole-clip Dup does; an audio region still stops at the end of its file)
 - `region/split`
 - `region/set_gain`
 - `region/normalize`
@@ -503,7 +512,7 @@ Freeze and unfreeze audio tracks over MCP (`LIVE_GAPS` #23):
 
 | Tool | What it does | Persistence |
 |---|---|---|
-| `transport_set_click {enabled?, gain_db?, record_only?, emphasis?}` | Configures the HypnoMix metronome click (`gain_db` in `-40..+6` dB). Omitted fields stay unchanged. The click output connects to the first two physical outputs by default. | Engine-wide RC config (`clicking`, `click-gain`, `click-record-only`, `use-click-emphasis`), not saved with the session; the headless engine does not write its RC file on session save, so the app should send these again after opening a session. The click gain processor and click IO routing are written to the user config's `session_port.rc` on session save (not the session file). |
+| `transport_set_click {enabled?, gain_db?, record_only?, emphasis?}` | Configures the HypnoMix metronome click (`gain_db` in `-40..+6` dB). Omitted fields stay unchanged. The click output connects to the first two physical outputs by default. | Engine-wide RC config (`clicking`, `click-gain`, `click-record-only`, `use-click-emphasis`), not saved with the session, so it never marks a clean session unsaved (engine 0.5.0: turning the click on used to, which made a freshly opened, unchanged session report `dirty: true` once the app restored its click); the headless engine does not write its RC file on session save, so the app should send these again after opening a session. The click gain processor and click IO routing are written to the user config's `session_port.rc` on session save (not the session file). |
 | `transport_set_count_in {bars}` | Sets recording count-in length (`0`, `1`, `2`, or `4` bars; `0` disables count-in). | Saved per session (`count-in`, `count-in-bars`). |
 
 `transport_get_state` also includes `clickEnabled`, `clickGainDb`, `clickRecordOnly`, `clickEmphasis`, and `countInBars` alongside its existing fields.
@@ -836,6 +845,8 @@ VCA gain controls are not listed in `automation_list`: that tool addresses contr
 - `stems_export`: exports multiple tracks or buses as WAV stems in one batch job (`export_status` reports per-stem progress and peak/true-peak/LUFS analysis).
 - Supported `tap` values: `dry` (before plug-ins and fader), `pre_fader` (after plug-ins, before fader), `post_fader` (track output ports), and `via_master` (solos each route through the master bus with optional `include_master_chain`, restoring solo states afterward).
 - Supports `folder`, `name_pattern` (`{name}`, `{index}`, `{tap}`), `bit_depth` (`16`/`24`/`32`), `sample_rate` (SRC), `dither`, `tail_seconds`, `range` (`start_samples`/`end_samples`), and `wait_ms`. Refuses to overwrite existing files and refuses while the transport is rolling.
+- A MIDI track with no instrument has no audio to export: it is left out, listed in the job's `skipped` (`[{trackName, reason}]`, in the answer and in `export_status`), and the other tracks export (engine 0.5.0; before, the whole job was refused). A job whose every track is left out is refused, naming them.
+- Stems are WAV. The app encodes FLAC or MP3 stems from them with ffmpeg.
 
 ## Region Effects (Clip FX)
 

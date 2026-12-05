@@ -183,6 +183,10 @@ run ripple_time "$PY" hypnomix/tests/ripple_time_test.py --engine hypnomix/engin
 run plugin_presets "$PY" hypnomix/tests/plugin_presets_test.py --engine hypnomix/engine/engine-dev --port 5001 --scratch "$SCR/plugin-presets"
 # MIDI CC, pitch bend and pressure over MCP: midi_cc_list, midi_cc_write, midi_cc_clear, MPE isolation, undo, reopen
 run midi_cc "$PY" hypnomix/tests/midi_cc_test.py --engine hypnomix/engine/engine-dev --port 5013 --scratch "$SCR/midi-cc"
+# Record format (engine 0.5.0): session_get/set_record_format, FLAC / 16-bit takes, Create Fades, a clean session on open
+run record_format "$PY" hypnomix/tests/record_format_test.py --engine hypnomix/engine/engine-dev --port 5146 --scratch "$SCR/record-format"
+# A MIDI region made longer than its notes (the piano roll's whole-clip Dup), its undo steps, reopen
+run midi_region_extend "$PY" hypnomix/tests/midi_region_extend_test.py --engine hypnomix/engine/engine-dev --port 5147 --scratch "$SCR/midi-region-extend"
 
 # MCP tools smoke: needs a running engine on a throwaway session
 mcp_tools () {
