@@ -6134,13 +6134,15 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 			                                      && !(rec_state_pre == Trigger::Stopped && rec_state_post == Trigger::Stopped);
 
 			if (played_in_call) {
-				const samplepos_t span_start = rec_cycle_start + quantize_offset;
-				const samplepos_t span_end   = span_start + frames_covered;
-				const bool        discont    = (_arr_rec_last_end_sample > 0) && (std::abs (span_start - _arr_rec_last_end_sample) > 4);
-				const bool        restarted  = (_arr_rec_slot == rec_cur_slot)
+				const samplepos_t span_start  = rec_cycle_start + quantize_offset;
+				const samplepos_t span_end    = span_start + frames_covered;
+				const bool        discont     = (_arr_rec_last_end_sample > 0) && (std::abs (span_start - _arr_rec_last_end_sample) > 4);
+				const bool        retriggered = (rec_state_pre == Trigger::WaitingForRetrigger && rec_state_post != Trigger::WaitingForRetrigger);
+				const bool        restarted   = (_arr_rec_slot == rec_cur_slot)
 				                               && ((rec_loop_pre != _arr_rec_loop_cnt)
 				                                   || (rec_pi_pre < _arr_rec_last_process_index)
 				                                   || (rec_state_pre == Trigger::WaitingToStart)
+				                                   || retriggered
 				                                   || discont);
 
 				if (_arr_rec_slot >= 0 && (_arr_rec_slot != rec_cur_slot || restarted)) {
@@ -6156,9 +6158,9 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 					 * that stretches to fallback_end. */
 					if (_arr_rec_events.write_space () >= 2) {
 						samplepos_t clip_off = 0;
-						if (rec_state_pre != Trigger::WaitingToStart && rec_pi_pre > 0) {
+						if (!retriggered && rec_state_pre != Trigger::WaitingToStart && rec_pi_pre > 0) {
 							clip_off = rec_pi_pre;
-						} else if (rec_pi_post > (samplepos_t) frames_covered) {
+						} else if (!retriggered && rec_pi_post > (samplepos_t) frames_covered) {
 							clip_off = rec_pi_post - (samplepos_t) frames_covered;
 						}
 						CueRegionEvent ev (rec_cur_slot, span_start, clip_off, CueRegionEvent::Start, rec_gen);

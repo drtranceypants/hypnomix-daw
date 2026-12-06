@@ -476,6 +476,37 @@ try:
         "launch_style": "oneshot", "quantize": "bar", "stretchable": True,
     })
 
+    # 9. WaitingForRetrigger recording (Finding 8): re-launching a playing 'trigger' clip while recording
+    #    must split into 2 separate Arrangement regions (both with sourceStartSamples == 0).
+    clear_track_regions(aud_id)
+    clear_track_regions(mid_id)
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "launch_style": "trigger", "quantize": "beat"})
+    must("cue_set_props", {"track_id": mid_id, "slot": 0, "launch_style": "trigger", "quantize": "beat"})
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    must("transport_locate_sample", {"sample": 0})
+    must("cue_launch", {"track_id": aud_id, "slot": 0, "wait": False})
+    must("cue_launch", {"track_id": mid_id, "slot": 0, "wait": False})
+    wait_sample_past(int(0.6 * SR))   # past beat 2 (24000) -> retrigger will land on beat 3 (48000)
+    must("cue_launch", {"track_id": aud_id, "slot": 0, "wait": False})
+    must("cue_launch", {"track_id": mid_id, "slot": 0, "wait": False})
+    wait_sample_past(int(1.6 * SR))
+    must("transport_stop")
+    must("session_set_cue_record", {"enabled": False, "flush": False})
+    rt_aud = get_regions(aud_id)
+    rt_mid = get_regions(mid_id)
+    check("WaitingForRetrigger recording writes 2 Audio & 2 MIDI regions split at beat 3 with sourceStartSamples=0",
+          len(rt_aud) == 2 and len(rt_mid) == 2
+          and abs(rt_aud[0]["startSample"] - 0) <= 2048
+          and abs(rt_aud[0]["endSample"] - 48000) <= 2048
+          and abs(rt_aud[1]["startSample"] - 48000) <= 2048
+          and rt_aud[1].get("sourceStartSamples", -1) == 0
+          and abs(rt_mid[1]["startSample"] - 48000) <= 2048
+          and rt_mid[1].get("sourceStartSamples", -1) == 0,
+          f"aud={[(r['startSample'], r['endSample'], r.get('sourceStartSamples')) for r in rt_aud]} "
+          f"mid={[(r['startSample'], r['endSample'], r.get('sourceStartSamples')) for r in rt_mid]}")
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "launch_style": "oneshot", "quantize": "bar"})
+    must("cue_set_props", {"track_id": mid_id, "slot": 0, "launch_style": "oneshot", "quantize": "bar"})
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)
