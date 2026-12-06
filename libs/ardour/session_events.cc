@@ -248,6 +248,18 @@ SessionEventManager::merge_event (SessionEvent* ev)
 			if ((*i)->type == ev->type && (*i)->action_sample == ev->action_sample) {
 			  error << string_compose(_("Session: cannot have two events of type %1 at the same sample (%2)."),
 						  enum_2_string (ev->type), ev->action_sample) << endmsg;
+				/* Hypnomix: the event is dropped, so free it. It came from
+				 * the requesting thread's event pool (512 slots per RT
+				 * thread); a roll restarted at the same sample (rapid
+				 * stop/start) queued a duplicate TransportStateChange each
+				 * time and leaked a slot, until "POOL OUT OF MEMORY" ended
+				 * the engine. Same disposal as a cleared event.
+				 */
+				if (ev->event_loop) {
+					ev->event_loop->call_slot (MISSING_INVALIDATOR, std::bind (ev->rt_return, ev));
+				} else {
+					delete ev;
+				}
 				return;
 			}
 		}
