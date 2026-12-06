@@ -203,8 +203,13 @@ def main():
               r["meters"])
         e = m.error("tempo_set_meter", {"bar": 1, "remove": True})
         check("meter: the first meter cannot be removed", "first meter" in e, e)
-        e = m.error("tempo_set_meter", {"bar": 4, "divisions_per_bar": 40})
-        check("meter: 40 divisions refused", "1 to 32" in e, e)
+        for what, args, word in (
+                ("0 divisions refused", {"bar": 4, "divisions_per_bar": 0}, "1 to 99"),
+                ("100 divisions refused", {"bar": 4, "divisions_per_bar": 100}, "1 to 99"),
+                ("note_value 32 refused", {"bar": 4, "divisions_per_bar": 4, "note_value": 32}, "1, 2, 4, 8 or 16"),
+                ("note_value 3 refused", {"bar": 4, "divisions_per_bar": 4, "note_value": 3}, "1, 2, 4, 8 or 16")):
+            e = m.error("tempo_set_meter", args)
+            check("meter: " + what, word in e, e)
         m.call("session_undo")
         check("meter: undo puts the map back", summary(m.call("tempo_get_map")) == summary(before) and len(m.call("tempo_get_map")["meters"]) == 1)
         m.call("session_redo")
@@ -213,16 +218,27 @@ def main():
         m.call("session_undo")
         check("meter: the remove is one undo step", len(m.call("tempo_get_map")["meters"]) == 2)
         m.call("tempo_set_meter", {"bar": 3, "remove": True})
+        for dpb, nv in ((1, 1), (33, 2), (40, 4), (77, 8), (99, 16)):
+            r = m.call("tempo_set_meter", {"bar": 4, "divisions_per_bar": dpb, "note_value": nv})
+            m4 = next((x for x in r["meters"] if x["bbt"]["bar"] == 4), None)
+            check(f"meter: {dpb}/{nv} at bar 4 accepted",
+                  m4 is not None and m4["divisionsPerBar"] == dpb and m4["noteValue"] == nv,
+                  r["meters"])
 
         # ---------------------------------------------------------------- persist
-        ref = summary(m.call("tempo_get_map"))
+        ref_map = m.call("tempo_get_map")
+        ref = summary(ref_map)
+        ref_meters = [(x["bbt"]["bar"], x["divisionsPerBar"], x["noteValue"]) for x in ref_map["meters"]]
         m.call("session_save")
         stop(eng)
         eng = start(a.engine, [str(sess), "Demo"], a.port, log)
         if not check("reopen: engine READY", eng is not None):
             return fail
-        got = summary(m.call("tempo_get_map"))
-        check("persist: the same tempo map after reopening (ramp included)", got == ref, (ref, got))
+        got_map = m.call("tempo_get_map")
+        got = summary(got_map)
+        got_meters = [(x["bbt"]["bar"], x["divisionsPerBar"], x["noteValue"]) for x in got_map["meters"]]
+        check("persist: the same tempo map after reopening (ramp included)", got == ref and got_meters == ref_meters,
+              (ref, got, ref_meters, got_meters))
     except Exception as e:  # noqa: BLE001
         check("no exception", False, repr(e))
     finally:

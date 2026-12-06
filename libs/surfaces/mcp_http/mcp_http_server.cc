@@ -18397,12 +18397,12 @@ hx_tempo_set_meter (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 		return jsonrpc_error (id, -32602, "bar is a whole number from 1 (meter changes sit on a bar line)");
 	}
 	if (!remove) {
-		if (!dpb || *dpb < 1 || *dpb > 32 || *dpb != std::floor (*dpb)) {
-			return jsonrpc_error (id, -32602, "divisions_per_bar is a whole number from 1 to 32");
+		if (!dpb || *dpb < 1 || *dpb > 99 || *dpb != std::floor (*dpb)) {
+			return jsonrpc_error (id, -32602, "divisions_per_bar is a whole number from 1 to 99");
 		}
 		const int n = nv ? (int)*nv : 4;
-		if ((nv && n != *nv) || (n != 1 && n != 2 && n != 4 && n != 8 && n != 16 && n != 32)) {
-			return jsonrpc_error (id, -32602, "note_value is 1, 2, 4, 8, 16 or 32");
+		if ((nv && n != *nv) || (n != 1 && n != 2 && n != 4 && n != 8 && n != 16)) {
+			return jsonrpc_error (id, -32602, "note_value is 1, 2, 4, 8 or 16");
 		}
 	} else if (dpb || nv) {
 		return jsonrpc_error (id, -32602, "remove takes only bar");

@@ -8007,7 +8007,7 @@ R"mcp({
           "divisions_per_bar": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 32
+            "maximum": 99
           },
           "note_value": {
             "type": "integer",
@@ -8016,8 +8016,7 @@ R"mcp({
               2,
               4,
               8,
-              16,
-              32
+              16
             ],
             "default": 4
           },
