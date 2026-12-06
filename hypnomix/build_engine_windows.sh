@@ -408,6 +408,9 @@ for sub in export mcp midi_maps osc patchfiles rdf scripts templates web_surface
 		cp -rL "$TOP/share/$sub" "$KSHARE/"
 	fi
 done
+# Ardour's example/test Lua (_*.lua, __*.lua) is not installed on the Mac either; one carries a /home/user/ path the
+# app's kit check refuses
+find "$KSHARE/scripts" -maxdepth 1 -name '_*.lua' -delete 2>/dev/null || true
 for f in "$TOP"/share/*; do
 	[ -f "$f" ] || continue
 	base="$(basename "$f")"
