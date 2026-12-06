@@ -238,9 +238,9 @@ public:
 	 * @p rolling: the transport rolls (statistics). Not for the process thread. */
 	samplecnt_t read (std::shared_ptr<WarpPlan const> const& plan, Sample* buf, uint32_t chan, samplepos_t n, samplecnt_t cnt, bool rolling) const;
 
-	/** queue units of @p plan for prefetch: those overlapping natural [near - behind, near + ahead),
+	/** queue units of @p plan for prefetch: those overlapping natural [near_pos - behind, near_pos + ahead),
 	 * nearest first (ahead < 0: every unit) */
-	void   prefetch (std::shared_ptr<WarpPlan const> const& plan, samplepos_t near, samplecnt_t behind, samplecnt_t ahead) const;
+	void   prefetch (std::shared_ptr<WarpPlan const> const& plan, samplepos_t near_pos, samplecnt_t behind, samplecnt_t ahead) const;
 	size_t cached_units (std::shared_ptr<WarpPlan const> const& plan) const;
 	/** render every unit of @p plan on this thread (bake, tests); false on failure */
 	bool   render_all (std::shared_ptr<WarpPlan const> const& plan, std::string& err) const;

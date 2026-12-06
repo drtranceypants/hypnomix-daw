@@ -3203,11 +3203,11 @@ AudioRegion::warp_plan () const
 		WarpCache&   c     = WarpCache::instance ();
 		const size_t bytes = (size_t)p->stretched_samples () * srcs.size () * sizeof (float);
 		/* nearest the playhead first (the region's start when the playhead is before it) */
-		const samplepos_t near = S + std::max<samplepos_t> (0, std::min<samplepos_t> (L, _session.transport_sample () - P));
+		const samplepos_t near_pos = S + std::max<samplepos_t> (0, std::min<samplepos_t> (L, _session.transport_sample () - P));
 		if (bytes <= (c.budget_mb () << 20) / 2) {
-			_warp_reader->prefetch (p, near, 0, -1);
+			_warp_reader->prefetch (p, near_pos, 0, -1);
 		} else {
-			_warp_reader->prefetch (p, near, 0, (samplecnt_t) (c.prefetch_seconds () * rate));
+			_warp_reader->prefetch (p, near_pos, 0, (samplecnt_t) (c.prefetch_seconds () * rate));
 		}
 	}
 	return p;

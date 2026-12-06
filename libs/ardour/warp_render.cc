@@ -1145,7 +1145,7 @@ WarpReader::read (std::shared_ptr<WarpPlan const> const& p, Sample* buf, uint32_
 }
 
 void
-WarpReader::prefetch (std::shared_ptr<WarpPlan const> const& p, samplepos_t near, samplecnt_t behind, samplecnt_t ahead) const
+WarpReader::prefetch (std::shared_ptr<WarpPlan const> const& p, samplepos_t near_pos, samplecnt_t behind, samplecnt_t ahead) const
 {
 	if (!p) {
 		return;
@@ -1153,10 +1153,10 @@ WarpReader::prefetch (std::shared_ptr<WarpPlan const> const& p, samplepos_t near
 	WarpCache& c = WarpCache::instance ();
 	for (size_t u = 0; u < p->units.size (); ++u) {
 		WarpUnit const& wu = p->units[u];
-		if (ahead >= 0 && (wu.w1 <= near - behind || wu.w0 >= near + ahead)) {
+		if (ahead >= 0 && (wu.w1 <= near_pos - behind || wu.w0 >= near_pos + ahead)) {
 			continue;
 		}
-		const double dist = wu.w1 <= near ? (double)(near - wu.w1) * 2.0 : std::max (0.0, (double)(wu.w0 - near));
+		const double dist = wu.w1 <= near_pos ? (double)(near_pos - wu.w1) * 2.0 : std::max (0.0, (double)(wu.w0 - near_pos));
 		c.prefetch (wu.key, render_fn (p, u), dist);
 	}
 }
