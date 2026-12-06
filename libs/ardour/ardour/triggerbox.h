@@ -1147,7 +1147,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 
 	static std::atomic<int> active_trigger_boxes;
 	static std::atomic<bool> _cue_recording;
-	static bool roll_requested;
+	static std::atomic<bool> roll_requested;
 	static void maybe_request_roll (Session&);
 };
 

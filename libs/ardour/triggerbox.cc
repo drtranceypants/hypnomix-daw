@@ -1486,9 +1486,10 @@ AudioTrigger::AudioData::append (Sample const * src, samplecnt_t cnt, uint32_t c
 		return -1;
 	}
 	samplecnt_t to_copy = std::min (cnt, (capacity - _length));
-	memcpy (at (chan) + _length, src, cnt * sizeof (Sample));
+	/* Hypnomix: copy (and count) only what fits; copying cnt overran the buffer once it filled */
+	memcpy (at (chan) + _length, src, to_copy * sizeof (Sample));
 	if (chan == 0) {
-		_length += cnt;
+		_length += to_copy;
 	}
 	return to_copy;
 }
@@ -1915,6 +1916,22 @@ AudioTrigger::captured (SlotArmInfo& ai)
 	}
 
 	samplecnt_t pre_capture = ai.start_samples - ai.pre_start_samples;
+
+	/* Hypnomix: the arm info's start can lie before the sample where capture
+	 * actually began (start computed from a stale transport position, the
+	 * shared arm info re-armed from another thread, ...). A negative
+	 * pre_capture becomes a negative read offset, and the fades below then
+	 * write before the capture buffer: heap corruption on the audio thread.
+	 * Likewise a take stopped before its start has no data after the offset.
+	 */
+	if (pre_capture < 0) {
+		pre_capture = 0;
+	}
+	if (pre_capture >= ai.audio_buf.raw_length()) {
+		/* stopped before the take started: nothing usable */
+		disarm ();
+		return;
+	}
 
 	data = ai.audio_buf; /* move semantics */
 	data.set_read_offset (pre_capture);
@@ -2593,6 +2610,10 @@ MIDITrigger::captured (SlotArmInfo& ai)
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1/%2 captured %3 of MIDI\n", _box.order(), index(), ai.captured));
 
 	samplecnt_t pre_capture = ai.start_samples - ai.pre_start_samples;
+	/* Hypnomix: as AudioTrigger::captured(), never a negative pre-roll */
+	if (pre_capture < 0) {
+		pre_capture = 0;
+	}
 	samplecnt_t capture_adjust = pre_capture;
 	Track* trk = static_cast<Track*> (_box.owner());
 
@@ -3680,7 +3701,7 @@ std::atomic<bool> TriggerBox::_cue_recording (false);
 PBD::Signal<void()> TriggerBox::CueRecordingChanged;
 PBD::Signal<void(Trigger const *)> TriggerBox::RegionCaptured;
 PBD::Signal<void(Temporal::Beats)> TriggerBox::CountIn;
-bool TriggerBox::roll_requested = false;
+std::atomic<bool> TriggerBox::roll_requested (false);
 bool TriggerBox::_learning = false;
 TriggerBox::CustomMidiMap TriggerBox::_custom_midi_map;
 std::pair<int,int> TriggerBox::learning_for;
@@ -5074,7 +5095,11 @@ TriggerBox::clear_custom_midi_bindings ()
 void
 TriggerBox::maybe_request_roll (Session& s)
 {
-	if (!roll_requested) {
+	/* Hypnomix: set the flag, so one roll is requested per cycle, not one per
+	 * box per cycle (each is a SessionEvent from this thread's RT pool; while
+	 * the transport cannot start yet, 40+ boxes exhausted it within seconds:
+	 * "RT-n POOL OUT OF MEMORY" and the engine exits) */
+	if (!roll_requested.exchange (true)) {
 		s.request_roll ();
 	}
 }

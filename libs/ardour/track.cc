@@ -1487,10 +1487,25 @@ void
 Track::reorder_triggerbox_for_recording ()
 {
 	if (Config->get_monitoring_model() != SoftwareMonitoring) {
-		PBD::RWLock::ReaderLock lm (_processor_lock);
-		ProcessorList new_order (_processors);
-		lm.release ();
-		reorder_processors (new_order, nullptr);
+		if (AudioEngine::instance()->running ()) {
+			/* Hypnomix: RecEnableChanged is also emitted on a process thread
+			 * (TriggerBox::maybe_capture / ::finish_recording, inside
+			 * Route::process_output_buffers with _processor_lock held), so
+			 * do not call ::reorder_processors() here: it allocates, spins
+			 * (usleep) while a re-order is pending, can take the process lock,
+			 * and its queue path writes _pending_processor_order under a
+			 * *reader* lock, racing the GUI thread doing the same.
+			 * Re-placing the triggerbox only needs setup_invisible_processors(),
+			 * which the process thread applies (rt-safe, try-lock) when this
+			 * flag is set -- see Route::apply_processor_changes_rt().
+			 */
+			_pending_listen_change.store (1);
+		} else {
+			PBD::RWLock::ReaderLock lm (_processor_lock);
+			ProcessorList new_order (_processors);
+			lm.release ();
+			reorder_processors (new_order, nullptr);
+		}
 	}
 
 	update_input_meter ();
