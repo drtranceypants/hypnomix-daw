@@ -181,11 +181,12 @@ def main():
         check("track_empty_has_processors", isinstance(tlat0.get("processors"), list), tlat0)
 
         # 4. Add Hypnomix Saturator (48 samples reported latency)
+        # Pick the bundled HypnoMix Saturator by its URI: another installed plug-in with "Saturator" in its
+        # name (MPolySaturator, a VST3/AU Saturator) has a different latency and must not be chosen.
         avail = mcp.call("plugin_list_available", {"search": "Saturator"}).get("plugins", [])
-        sat_id = next(
-            (p["pluginId"] for p in avail if "saturator" in (p.get("pluginId", "") + p.get("name", "")).lower()),
-            "lv2:urn:hypnomix:saturator",
-        )
+        sat_ids = [p.get("pluginId", "") for p in avail if p.get("pluginId", "").endswith("urn:hypnomix:saturator")]
+        check("hx_saturator_available", bool(sat_ids), [p.get("pluginId") for p in avail])
+        sat_id = sat_ids[0] if sat_ids else "lv2:urn:hypnomix:saturator"
         mcp.call("plugin_add_by_plugin_id", {"id": tid, "pluginId": sat_id})
         time.sleep(0.2)
 

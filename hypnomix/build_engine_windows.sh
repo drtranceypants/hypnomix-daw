@@ -313,6 +313,7 @@ export LDFLAGS="-L${UCRT_WIN}/lib"
 if [ "$SKIP_CONFIGURE" -eq 0 ] && [ "$SKIP_BUILD" -eq 0 ]; then
 	echo "==> Configuring Ardour/Hypnomix engine (backends: $BACKENDS)"
 	python3 ./waf configure \
+		--program-name=Hypnomix \
 		--check-c-compiler=gcc \
 		--check-cxx-compiler=g++ \
 		--keepflags \

@@ -185,6 +185,8 @@ run plugin_presets "$PY" hypnomix/tests/plugin_presets_test.py --engine hypnomix
 run midi_cc "$PY" hypnomix/tests/midi_cc_test.py --engine hypnomix/engine/engine-dev --port 5013 --scratch "$SCR/midi-cc"
 # Record format (engine 0.5.0): session_get/set_record_format, FLAC / 16-bit takes, Create Fades, a clean session on open
 run record_format "$PY" hypnomix/tests/record_format_test.py --engine hypnomix/engine/engine-dev --port 5146 --scratch "$SCR/record-format"
+# Audio device (engine 0.5.0): audio_get_device / audio_set_device switch device, rate and buffer size live (Dummy generators)
+run audio_device "$PY" hypnomix/tests/audio_device_test.py --engine hypnomix/engine/engine-dev --port 5199 --scratch "$SCR/audio-device"
 # A MIDI region made longer than its notes (the piano roll's whole-clip Dup), its undo steps, reopen
 run midi_region_extend "$PY" hypnomix/tests/midi_region_extend_test.py --engine hypnomix/engine/engine-dev --port 5147 --scratch "$SCR/midi-region-extend"
 

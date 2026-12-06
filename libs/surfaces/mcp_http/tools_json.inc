@@ -12850,6 +12850,62 @@ R"mcp({
         "additionalProperties": true
       },
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "audio_get_device",
+      "description": "The running audio backend and its settings: input and output device, sample rate, buffer size, the session's sample rate, whether the buffer size can change while running, and the devices the backend offers now (enumerated again, so newly plugged devices show).",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "backend": { "type": "string" },
+          "running": { "type": "boolean" },
+          "separateIO": { "type": "boolean" },
+          "inputDevice": { "type": "string" },
+          "outputDevice": { "type": "string" },
+          "sampleRate": { "type": "number" },
+          "bufferSize": { "type": "integer" },
+          "sessionSampleRate": { "type": "integer" },
+          "canChangeBufferSizeLive": { "type": "boolean" },
+          "outputDevices": { "type": "array", "items": { "type": "string" } },
+          "inputDevices": { "type": "array", "items": { "type": "string" } }
+        },
+        "additionalProperties": true
+      },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+    },
+    {
+      "name": "audio_set_device",
+      "description": "Switch the audio output and/or input device, sample rate or buffer size with the session left open. A buffer size the backend can change while running changes in place (live true); anything else stops the transport and the engine, applies the settings and starts again (Ardour's Audio/MIDI Setup does the same). Device names are as audio_get_device lists them; 'None' turns a direction off on backends with separate input and output. Backends with one device for both directions (separateIO false) take device or output_device. A rate or buffer size the device does not offer is refused with the ones it does. If the new settings do not start, the previous ones are restored and the error says so. Hardware connections (track inputs, the master output) carry over by port name to a device that has none remembered: reconnected counts them, notReconnected names any the new device lacks. Refused while recording. Never edits the session or adds an undo step (a clean session stays clean).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output_device": { "type": "string", "description": "Output device name." },
+          "input_device": { "type": "string", "description": "Input device name, or 'None'." },
+          "device": { "type": "string", "description": "Same as output_device (for one-device backends)." },
+          "sample_rate": { "type": "number", "description": "Sample rate in Hz." },
+          "buffer_size": { "type": "integer", "description": "Buffer size in samples." }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "changed": { "type": "boolean" },
+          "live": { "type": "boolean" },
+          "running": { "type": "boolean" },
+          "inputDevice": { "type": "string" },
+          "outputDevice": { "type": "string" },
+          "sampleRate": { "type": "number" },
+          "bufferSize": { "type": "integer" },
+          "dirty": { "type": "boolean" },
+          "reconnected": { "type": "integer" },
+          "notReconnected": { "type": "array", "items": { "type": "string" } },
+          "undoable": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
     }
   ]
 }

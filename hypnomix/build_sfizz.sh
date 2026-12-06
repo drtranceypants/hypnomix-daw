@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the pinned sfizz LV2 plug-in (including LV2 editor UI) on macOS arm64
+# Build the pinned sfizz LV2 plug-in (including LV2 editor UI) on macOS (ARCH, default arm64; macOS 13.0+)
 # or Windows and copy sfizz.lv2 into the HypnoMix Studio engine kit's lib/LV2 directory.
 #
 # Usage:
@@ -87,9 +87,12 @@ case "$UNAME_S" in
     Darwin)
         PREFIX_FLAGS="-ffile-prefix-map=$HOME=/build -ffile-prefix-map=$TOP=/src -ffile-prefix-map=$BUILD_DIR=/build"
         CXX_COMPAT_FLAGS="-Wno-missing-template-arg-list-after-template-kw"
+        # ARCH (default arm64) and MACOSX_DEPLOYMENT_TARGET (default 13.0): the kit's architecture and minimum macOS
+        SF_ARCH="${ARCH:-arm64}"
         CMAKE_ARGS+=(
-            -DCMAKE_OSX_ARCHITECTURES=arm64
-            -DPROJECT_SYSTEM_PROCESSOR=aarch64
+            -DCMAKE_OSX_ARCHITECTURES="$SF_ARCH"
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+            -DPROJECT_SYSTEM_PROCESSOR="$([[ "$SF_ARCH" == arm64 ]] && echo aarch64 || echo x86_64)"
             "-DCMAKE_C_FLAGS=$PREFIX_FLAGS"
             "-DCMAKE_CXX_FLAGS=$PREFIX_FLAGS $CXX_COMPAT_FLAGS"
         )

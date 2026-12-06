@@ -172,6 +172,11 @@ env = dict(clean_env)
 env.update({"ARDOUR_DATA_PATH": kit + "/share", "ARDOUR_CONFIG_PATH": kit + "/share", "ARDOUR_INSTANT_XML_PATH": kit + "/share",
             "ARDOUR_DLL_PATH": kit + "/lib", "VAMP_PATH": kit + "/lib", "DYLD_PRINT_LIBRARIES": "1"})
 shutil.rmtree(session, ignore_errors=True)
+# A kit signed with the hardened runtime makes dyld ignore DYLD_* (no allow-dyld-environment-variables entitlement,
+# on purpose). Re-sign only this scratch copy's binary ad hoc, without the runtime flag, so the probe can see the loads.
+_eng = os.path.join(kit, "lib", "hypnomix-engine")
+if "runtime" in subprocess.run(["codesign", "-dv", _eng], capture_output=True, text=True).stderr:
+    subprocess.run(["codesign", "--force", "--sign", "-", _eng], capture_output=True)
 out2, err2 = os.path.join(scratch, "engine2.out"), os.path.join(scratch, "engine2.err")
 p2 = subprocess.Popen([os.path.join(kit, "lib", "hypnomix-engine")] + args[1:], env=env, cwd=scratch,
                       stdout=open(out2, "w"), stderr=open(err2, "w"))

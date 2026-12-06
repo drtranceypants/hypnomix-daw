@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Dragonfly Reverb (Hall, Room, Plate, Early Reflections) as headless macOS arm64 LV2
+# Build Dragonfly Reverb (Hall, Room, Plate, Early Reflections) as headless macOS LV2 (ARCH, default arm64)
 # DSP-only bundles (no UI, no other formats) and install them into <kit>/lib/LV2/.
 #
 # Usage:
@@ -57,15 +57,20 @@ fi
 
 PREFIX_MAP="-ffile-prefix-map=$SRC_DIR=. -ffile-prefix-map=$HOME=/build"
 JOBS=${JOBS:-4}
+# ARCH (default arm64) and MACOSX_DEPLOYMENT_TARGET (default 13.0): the kit's architecture and minimum macOS.
+ARCH=${ARCH:-arm64}
+MIN_MACOS=${MACOSX_DEPLOYMENT_TARGET:-13.0}
+export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
+TARGET_FLAGS="-arch $ARCH -mmacosx-version-min=$MIN_MACOS"
 
 for entry in "${PLUGINS[@]}"; do
   dir="${entry%%:*}"
-  echo "Building $dir (headless arm64 LV2 DSP)..."
+  echo "Building $dir (headless $ARCH LV2 DSP, macOS $MIN_MACOS+)..."
   make -j"$JOBS" -C "$SRC_DIR/plugins/$dir" lv2_dsp \
     HAVE_DGL=false \
-    CFLAGS="$PREFIX_MAP -arch arm64" \
-    CXXFLAGS="$PREFIX_MAP -arch arm64" \
-    LDFLAGS="-arch arm64"
+    CFLAGS="$PREFIX_MAP $TARGET_FLAGS" \
+    CXXFLAGS="$PREFIX_MAP $TARGET_FLAGS" \
+    LDFLAGS="$TARGET_FLAGS"
 done
 
 echo "Generating LV2 TTL manifests..."

@@ -1,0 +1,247 @@
+# Engine macOS arm64 (Apple silicon) build and smoke-test workflow: the darwin-arm64 HypnomixEngine kit for
+# macOS 13.0 or later.
+#
+#   gh workflow run engine-macos-arm64.yml -R drtranceypants/hypnomix-daw --ref <branch> [-f source_ref=<ref>]
+#
+# The third-party libraries are built from source for macOS 13.0 by hypnomix/build_deps_macos.sh (Homebrew
+# bottles carry the builder's macOS as their minimum, which is what made the 0.4/0.5 kits need macOS 26), cached
+# by the hash of that script and hypnomix/deps-macos.lock. Cold: about an hour on a standard runner; warm: the
+# engine build only. Every Mach-O in the kit is checked for minos <= 13.0 (hypnomix/check_minos.py) before
+# packaging finishes, and the kit is smoke-tested on the Dummy backend.
+#
+# When `source_ref` is supplied, the engine source comes from `source_ref` and the build/packaging/smoke recipe
+# files are overlaid from the workflow's own ref (`github.ref`), as in engine-macos-x64.yml.
+
+name: Engine macOS arm64 (Apple silicon)
+
+on:
+  push:
+    branches: [hypnomix, main]
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-arm64.yml'
+  pull_request:
+    paths:
+      - 'hypnomix/**'
+      - 'libs/**'
+      - 'wscript'
+      - 'tools/osx_packaging/**'
+      - '.github/workflows/engine-macos-arm64.yml'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Engine source ref/tag/SHA to build (defaults to the ref the workflow was dispatched on)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-macos-arm64-${{ github.ref }}-${{ inputs.source_ref || 'self' }}
+  cancel-in-progress: true
+
+env:
+  MIN_MACOS: '13.0'
+  DEPS_PREFIX: /Users/Shared/hypnomix-deps/arm64-13.0
+  EXTRA_KIT: /tmp/hypnomix-extra-lv2-arm64
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 2G
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+jobs:
+  build-and-test-macos-arm64:
+    name: Build & Smoke-Test macOS arm64 Engine Kit (macOS 13+)
+    runs-on: macos-15
+    timeout-minutes: 300
+
+    steps:
+      - name: Checkout engine source
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Checkout recipe ref for overlay
+        if: ${{ inputs.source_ref != '' }}
+        uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ github.ref }}
+          path: .recipe-overlay
+          fetch-depth: 1
+
+      - name: Overlay recipe files from workflow ref
+        if: ${{ inputs.source_ref != '' }}
+        run: |
+          set -euo pipefail
+          for f in \
+            hypnomix/build_engine_macos.sh \
+            hypnomix/build_deps_macos.sh \
+            hypnomix/deps-macos.lock \
+            hypnomix/check_minos.py \
+            hypnomix/fix_bundle.py \
+            hypnomix/build_dragonfly.sh \
+            hypnomix/build_sfizz.sh \
+            hypnomix/check_sfizz_licences.py \
+            hypnomix/tests/engine_smoke.py; do
+            cp ".recipe-overlay/$f" "$f"
+          done
+          chmod +x hypnomix/*.sh hypnomix/tests/engine_smoke.py
+          rm -rf .recipe-overlay
+
+      - name: Ensure version tag exists for waf git-describe
+        run: git -c user.name=ci -c user.email=ci@local tag -f -a 9.9 -m "9.9"
+
+      - name: Verify runner architecture
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          test "$(uname -m)" = "arm64"
+
+      - name: Install build tools (never linked into the kit)
+        run: |
+          set -euo pipefail
+          for t in pkg-config cmake ccache; do
+            command -v "$t" >/dev/null 2>&1 || brew install "$t" || echo "::warning::$t install failed"
+          done
+          command -v pkg-config && command -v cmake
+
+      - name: Restore arm64 macOS 13 dependency stack
+        id: cache-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.DEPS_PREFIX }}
+          key: deps-arm64-minos13-${{ hashFiles('hypnomix/build_deps_macos.sh', 'hypnomix/deps-macos.lock') }}-v1
+
+      - name: Build dependency stack from source (macOS 13.0, arm64)
+        run: |
+          set -euo pipefail
+          hypnomix/build_deps_macos.sh --arch arm64 --min-macos "$MIN_MACOS" --prefix "$DEPS_PREFIX" \
+            --jobs "$(sysctl -n hw.ncpu)"
+          rm -rf "$DEPS_PREFIX-work"
+
+      - name: Save arm64 macOS 13 dependency stack
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.DEPS_PREFIX }}
+          key: deps-arm64-minos13-${{ hashFiles('hypnomix/build_deps_macos.sh', 'hypnomix/deps-macos.lock') }}-v1
+
+      - name: Fetch sfizz-ui sources and compute cache keys
+        id: cache-keys
+        run: |
+          set -euo pipefail
+          git submodule update --init --recursive --depth 1 third_party/sfizz-ui
+          echo "clang=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
+          echo "sfizz=$(git -C third_party/sfizz-ui rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache bundled arm64 LV2 plug-ins (dragonfly-reverb, sfizz)
+        id: cache-lv2
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.EXTRA_KIT }}
+          key: lv2-arm64-minos13-clang${{ steps.cache-keys.outputs.clang }}-dragonfly3.2.10-sfizz${{ steps.cache-keys.outputs.sfizz }}-${{ hashFiles('hypnomix/build_dragonfly.sh', 'hypnomix/build_sfizz.sh') }}-v1
+
+      - name: Build bundled arm64 LV2 plug-ins (dragonfly-reverb, sfizz)
+        if: steps.cache-lv2.outputs.cache-hit != 'true'
+        env:
+          ARCH: arm64
+          MACOSX_DEPLOYMENT_TARGET: ${{ env.MIN_MACOS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$EXTRA_KIT/lib/LV2"
+          JOBS="$(sysctl -n hw.ncpu)" hypnomix/build_dragonfly.sh --lv2-dir "$EXTRA_KIT/lib/LV2"
+          hypnomix/build_sfizz.sh --kit "$EXTRA_KIT" --jobs "$(sysctl -n hw.ncpu)"
+          python3 hypnomix/check_minos.py --max-minos "$MIN_MACOS" --arch arm64 "$EXTRA_KIT"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-macos-arm64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-macos-arm64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos.sh') }}-
+            ccache-macos-arm64-clang${{ steps.cache-keys.outputs.clang }}-
+
+      - name: Build, package, sign, and verify arm64 HypnomixEngine kit
+        run: |
+          set -euo pipefail
+          if command -v ccache >/dev/null 2>&1; then
+            CCACHE_BIN="$RUNNER_TEMP/ccache-bin"
+            mkdir -p "$CCACHE_BIN"
+            ln -sf "$(command -v ccache)" "$CCACHE_BIN/clang"
+            ln -sf "$(command -v ccache)" "$CCACHE_BIN/clang++"
+            export CC="$CCACHE_BIN/clang"
+            export CXX="$CCACHE_BIN/clang++"
+            ccache -z || true
+          fi
+          if ! hypnomix/build_engine_macos.sh \
+            --arch arm64 \
+            --min-macos "$MIN_MACOS" \
+            --prefix "$DEPS_PREFIX" \
+            --output-dir "$PWD/tools/osx_packaging/HypnomixEngine-arm64" \
+            --tarball "$PWD/HypnomixEngine-darwin-arm64.tar.gz" \
+            --entitlements "$PWD/tools/osx_packaging/entitlements.plist" \
+            --extra-lv2-dir "$EXTRA_KIT/lib/LV2" \
+            --backends "dummy,coreaudio" \
+            --source-ref "${{ inputs.source_ref || github.ref_name }}" \
+            --jobs "$(sysctl -n hw.ncpu)"; then
+            echo "=== build/config.log (tail) ==="
+            tail -n 30 build/config.log 2>/dev/null || true
+            exit 1
+          fi
+
+      - name: Show ccache statistics
+        if: ${{ !cancelled() }}
+        run: ccache -s || true
+
+      - name: Save ccache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-macos-arm64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Check every Mach-O needs macOS 13.0 or older
+        run: python3 hypnomix/check_minos.py --max-minos "$MIN_MACOS" --arch arm64 "$PWD/tools/osx_packaging/HypnomixEngine-arm64"
+
+      - name: Run engine_smoke.py against arm64 kit
+        run: |
+          set -euo pipefail
+          KIT="$PWD/tools/osx_packaging/HypnomixEngine-arm64"
+          SMOKE_HOME="$RUNNER_TEMP/smoke-home"
+          mkdir -p "$SMOKE_HOME/hypnomix" "$SMOKE_HOME/app"
+          HOME="$SMOKE_HOME" \
+          HYPNOMIX_HOME="$SMOKE_HOME/hypnomix" \
+          HYPNOMIX_APP_HOME="$SMOKE_HOME/app" \
+          HYPNOMIX_DISKCARE=off \
+          python3 hypnomix/tests/engine_smoke.py \
+            --engine "$KIT/bin/hypnomix-engine" \
+            --check-bundled-lv2
+
+      - name: Record kit size and SHA-256
+        if: always()
+        run: |
+          set -euo pipefail
+          test -f HypnomixEngine-darwin-arm64.tar.gz
+          SIZE_BYTES=$(stat -f%z HypnomixEngine-darwin-arm64.tar.gz)
+          SHA256=$(awk '{print $1}' HypnomixEngine-darwin-arm64.tar.gz.sha256)
+          echo "darwin-arm64 tarball size: ${SIZE_BYTES} bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "darwin-arm64 tarball sha256: ${SHA256}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "darwin-arm64 minimum macOS: ${MIN_MACOS}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS arm64 engine kit artifact
+        if: always()
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: HypnomixEngine-darwin-arm64
+          path: |
+            HypnomixEngine-darwin-arm64.tar.gz
+            HypnomixEngine-darwin-arm64.tar.gz.sha256
+          retention-days: 14

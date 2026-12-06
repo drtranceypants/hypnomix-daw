@@ -171,7 +171,8 @@ compiler_flags_dictionaries['clang15-darwin'] = clang15_darwin_dict
 # Version stuff
 
 def fetch_git_revision_date ():
-    cmd = ["git", "describe", "HEAD"]
+    # Only numeric (Ardour version) tags: HypnoMix's own engine-v* tags would not parse as a version.
+    cmd = ["git", "describe", "--match", "[0-9]*", "HEAD"]
     output = subprocess.Popen(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE).communicate()[0].splitlines()
     rev = re.sub(r"^[A-Za-z0-9]*\+", "", output[0].decode('utf-8'))
 
@@ -261,7 +262,7 @@ def set_version (from_file = False):
     global PROGRAM_VERSION
     global rev_date
 
-    if not from_file and os.path.isdir (os.path.join(os.getcwd(), '.git')):
+    if not from_file and os.path.exists (os.path.join(os.getcwd(), '.git')):   # a file in a git worktree
         rev, rev_date = fetch_git_revision_date()
     else:
         rev, rev_date = fetch_tarball_revision_date()
@@ -710,10 +711,17 @@ int main() { return 0; }''',
                      "-mmacosx-version-min=10.13"))
             linker_flags.append("-mmacosx-version-min=10.13")
         else:
+            # HypnoMix: MACOSX_DEPLOYMENT_TARGET (e.g. 13.0, set by hypnomix/build_engine_macos.sh) raises the
+            # minimum macOS to match the dependency stack; upstream's 11.0 otherwise.
+            min_macos = os.environ.get('MACOSX_DEPLOYMENT_TARGET', '').strip() or '11.0'
+            if not re.match(r'^1[1-9](\.[0-9]+)?$|^2[0-9](\.[0-9]+)?$', min_macos):
+                conf.fatal('MACOSX_DEPLOYMENT_TARGET must be 11.0 or newer, got %s' % min_macos)
+            _mv = (min_macos.split('.') + ['0'])[:2]
+            # the SDK refuses a MAX_ALLOWED below the minimum (13.0 -> 130000)
             compiler_flags.extend(
-                    ("-DMAC_OS_X_VERSION_MAX_ALLOWED=110000",
-                     "-mmacosx-version-min=11.0"))
-            linker_flags.append("-mmacosx-version-min=11.0")
+                    ("-DMAC_OS_X_VERSION_MAX_ALLOWED=%d" % (int(_mv[0]) * 10000 + int(_mv[1]) * 100),
+                     "-mmacosx-version-min=" + min_macos))
+            linker_flags.append("-mmacosx-version-min=" + min_macos)
 
     #
     # save off CPU element in an env
@@ -1534,10 +1542,31 @@ namespace ARDOUR {
 const char* const ardour_config_info = "\\n\\
 ''')
 
+    # HypnoMix: libardour embeds this text, and a shipped engine kit must not name the builder's folders
+    # (the add-on archive builder refuses any /Users/<name>/ path). Replace the source tree, the home folder
+    # and any other home path with neutral placeholders; the meaning of the flags is unchanged.
+    _cfg_top = os.path.abspath(conf.path.abspath())
+    _cfg_home = os.path.expanduser('~')
+    def sanitize_config_text(text):
+        text = text.replace(_cfg_top, '<src>')
+        if _cfg_home and _cfg_home != '/':
+            text = text.replace(_cfg_home, '<home>')
+        text = re.sub(r'/Users/(?!Shared/)[^/\'"\s]+', '<home>', text)
+        text = re.sub(r'/home/[^/\'"\s]+', '<home>', text)
+        text = re.sub(r'[A-Za-z]:[\\/]+Users[\\/]+[^\\/\'"\s]+', '<home>', text)
+        try:
+            import getpass
+            _user = getpass.getuser()
+        except Exception:
+            _user = ''
+        if len(_user) >= 3:   # the login name inside another path (e.g. a temp folder named after it)
+            text = re.sub(r'(?<![A-Za-z0-9_])' + re.escape(_user) + r'(?![A-Za-z0-9_])', '<user>', text)
+        return text
+
     def write_config_text(title, val):
         autowaf.display_msg(conf, title, val)
         config_text.write(title + ': ')
-        config_text.write(str(val).replace ('"', '\\"'))
+        config_text.write(sanitize_config_text(str(val)).replace ('"', '\\"'))
         config_text.write("\\n\\\n")
 
     write_config_text('Build documentation',   conf.env['DOCS'])

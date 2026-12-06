@@ -27093,6 +27093,341 @@ hx_session_set_record_format (ARDOUR::Session& session, PBD::EventLoop* loop, co
 	});
 }
 
+/* ---- audio device: read and switch the backend's device, sample rate and buffer size live ----
+ *
+ * audio_get_device reports the running backend, its devices and settings. audio_set_device switches the
+ * output and/or input device, sample rate or buffer size with the session left open: a buffer size the
+ * backend can change while running is changed in place; anything else stops the engine (transport stopped
+ * first), applies the settings and starts it again, the way Ardour's Audio/MIDI Setup does. When the new
+ * settings do not start, the previous ones are put back and started; the error says whether that worked.
+ * A device change never edits or dirties the session. */
+
+static std::string
+hx_audio_device_list_json (const std::vector<ARDOUR::AudioBackend::DeviceStatus>& devs)
+{
+	std::ostringstream ss;
+	ss << "[";
+	for (size_t i = 0; i < devs.size (); ++i) {
+		ss << (i ? "," : "") << "\"" << json_escape (devs[i].name) << "\"";
+	}
+	ss << "]";
+	return ss.str ();
+}
+
+static std::string
+hx_audio_device_state_json (ARDOUR::Session* sess, ARDOUR::AudioEngine* ae, const std::shared_ptr<ARDOUR::AudioBackend>& be, bool changed, bool live)
+{
+	const bool sep_io = be->use_separate_input_and_output_devices ();
+	std::ostringstream ss;
+	ss << "{\"ok\":true"
+	   << ",\"changed\":" << (changed ? "true" : "false")
+	   << ",\"live\":" << (live ? "true" : "false")
+	   << ",\"running\":" << (ae->running () ? "true" : "false")
+	   << ",\"backend\":\"" << json_escape (be->name ()) << "\""
+	   << ",\"separateIO\":" << (sep_io ? "true" : "false");
+	if (sep_io) {
+		ss << ",\"inputDevice\":\"" << json_escape (be->input_device_name ()) << "\""
+		   << ",\"outputDevice\":\"" << json_escape (be->output_device_name ()) << "\"";
+	} else {
+		ss << ",\"inputDevice\":\"" << json_escape (be->device_name ()) << "\""
+		   << ",\"outputDevice\":\"" << json_escape (be->device_name ()) << "\"";
+	}
+	ss << ",\"sampleRate\":" << be->sample_rate ()
+	   << ",\"bufferSize\":" << be->buffer_size ()
+	   << ",\"sessionSampleRate\":" << (sess ? sess->nominal_sample_rate () : 0)
+	   << ",\"canChangeBufferSizeLive\":" << (be->can_change_buffer_size_when_running () ? "true" : "false");
+	if (sep_io) {
+		ss << ",\"outputDevices\":" << hx_audio_device_list_json (be->enumerate_output_devices ())
+		   << ",\"inputDevices\":" << hx_audio_device_list_json (be->enumerate_input_devices ());
+	} else {
+		const std::string devs = hx_audio_device_list_json (be->enumerate_devices ());
+		ss << ",\"outputDevices\":" << devs << ",\"inputDevices\":" << devs;
+	}
+	ss << ",\"dirty\":" << (sess && sess->dirty () ? "true" : "false") << ",\"undoable\":false}";
+	return ss.str ();
+}
+
+static std::string
+hx_audio_get_device (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, {}, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 10000, [sess, id] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		std::shared_ptr<ARDOUR::AudioBackend> be = ae ? ae->current_backend () : std::shared_ptr<ARDOUR::AudioBackend> ();
+		if (!ae || !be) {
+			return jsonrpc_error (id, -32000, "No active audio backend");
+		}
+		return hx_result (id, "Audio device: " + (be->use_separate_input_and_output_devices () ? be->output_device_name () : be->device_name ()),
+		                  hx_audio_device_state_json (sess, ae, be, false, false));
+	});
+}
+
+static std::string
+hx_audio_set_device (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string bad;
+	if (hx2_unknown_args (root, { "output_device", "outputDevice", "input_device", "inputDevice", "device",
+	                              "sample_rate", "sampleRate", "buffer_size", "bufferSize" }, bad)) {
+		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
+	}
+	const std::optional<std::string> opt_dev = hx_arg_string (root, { "device" });
+	std::optional<std::string>       opt_out = hx_arg_string (root, { "output_device", "outputDevice" });
+	const std::optional<std::string> opt_in  = hx_arg_string (root, { "input_device", "inputDevice" });
+	if (opt_dev && !opt_dev->empty ()) {
+		if (opt_out && !opt_out->empty () && *opt_out != *opt_dev) {
+			return jsonrpc_error (id, -32602, "device and output_device name different devices; send one");
+		}
+		opt_out = opt_dev;
+	}
+	std::optional<double> sr_opt, bs_opt;
+	if (!hx_arg_number (root, { "sample_rate", "sampleRate" }, sr_opt) || (sr_opt && (*sr_opt < 8000 || *sr_opt > 768000))) {
+		return jsonrpc_error (id, -32602, "sample_rate must be a number of Hz between 8000 and 768000");
+	}
+	if (!hx_arg_number (root, { "buffer_size", "bufferSize" }, bs_opt) || (bs_opt && (*bs_opt < 8 || *bs_opt > 65536 || *bs_opt != std::floor (*bs_opt)))) {
+		return jsonrpc_error (id, -32602, "buffer_size must be a whole number of samples between 8 and 65536");
+	}
+	if (!(opt_out && !opt_out->empty ()) && !(opt_in && !opt_in->empty ()) && !sr_opt && !bs_opt) {
+		return jsonrpc_error (id, -32602, "Nothing to change: send output_device, input_device, sample_rate and/or buffer_size");
+	}
+
+	ARDOUR::Session* sess = &session;
+	return hx_run_on_ui (loop, id, 30000, [sess, id, opt_out, opt_in, sr_opt, bs_opt] () -> std::string {
+		ARDOUR::AudioEngine* ae = ARDOUR::AudioEngine::instance ();
+		std::shared_ptr<ARDOUR::AudioBackend> be = ae ? ae->current_backend () : std::shared_ptr<ARDOUR::AudioBackend> ();
+		if (!ae || !be) {
+			return jsonrpc_error (id, -32000, "No active audio backend");
+		}
+		if (sess->actively_recording ()) {
+			return jsonrpc_error (id, -32000, "Recording: stop recording before changing the audio device");
+		}
+		const bool        sep_io   = be->use_separate_input_and_output_devices ();
+		const std::string prev_out = sep_io ? be->output_device_name () : be->device_name ();
+		const std::string prev_in  = sep_io ? be->input_device_name () : be->device_name ();
+		const float       prev_sr  = be->sample_rate ();
+		const uint32_t    prev_bs  = be->buffer_size ();
+
+		/* enumerate again, so a device plugged in since the engine started (USB, Bluetooth) is found */
+		const auto out_devs = sep_io ? be->enumerate_output_devices () : be->enumerate_devices ();
+		const auto in_devs  = sep_io ? be->enumerate_input_devices () : out_devs;
+		auto has_dev = [] (const std::vector<ARDOUR::AudioBackend::DeviceStatus>& list, const std::string& name) {
+			for (const auto& d : list) {
+				if (d.name == name) {
+					return true;
+				}
+			}
+			return false;
+		};
+		auto join_devs = [] (const std::vector<ARDOUR::AudioBackend::DeviceStatus>& list) {
+			std::string s;
+			for (const auto& d : list) {
+				s += (s.empty () ? "" : ", ") + d.name;
+			}
+			return s;
+		};
+
+		const std::string dev_none = ARDOUR::AudioBackend::get_standard_device_name (ARDOUR::AudioBackend::DeviceNone);
+		std::string want_out = prev_out;
+		std::string want_in  = prev_in;
+		if (opt_out && !opt_out->empty ()) {
+			want_out = (*opt_out == "None") ? dev_none : *opt_out;
+			if (!has_dev (out_devs, want_out)) {
+				return jsonrpc_error (id, -32602, "No output device named '" + want_out + "' (available: " + join_devs (out_devs) + ")");
+			}
+		}
+		if (opt_in && !opt_in->empty ()) {
+			want_in = (*opt_in == "None") ? dev_none : *opt_in;
+			if (!has_dev (in_devs, want_in)) {
+				return jsonrpc_error (id, -32602, "No input device named '" + want_in + "' (available: " + join_devs (in_devs) + ")");
+			}
+		}
+		if (!sep_io) {
+			/* one device for both directions: a lone input_device names it too */
+			const bool out_given = opt_out && !opt_out->empty ();
+			const bool in_given  = opt_in && !opt_in->empty ();
+			if (out_given && in_given && want_out != want_in) {
+				return jsonrpc_error (id, -32602, "The " + be->name () + " backend uses one device for input and output; '" + want_in + "' and '" + want_out + "' differ");
+			}
+			if (in_given && !out_given) {
+				want_out = want_in;
+			}
+			want_in = want_out;
+		}
+
+		const bool change_dev = (want_out != prev_out) || (want_in != prev_in);
+
+		/* the rate and buffer size the target device offers: keep the requested (or current) one when it is
+		 * there, otherwise take the nearest */
+		const auto avail_srs = sep_io ? be->available_sample_rates2 (want_in, want_out) : be->available_sample_rates (want_out);
+		float target_sr = sr_opt ? (float) *sr_opt : prev_sr;
+		if (!avail_srs.empty ()) {
+			float best = avail_srs[0];
+			for (float r : avail_srs) {
+				if (std::fabs (r - target_sr) < std::fabs (best - target_sr)) {
+					best = r;
+				}
+			}
+			if (sr_opt && std::fabs (best - target_sr) >= 1.0f) {
+				std::ostringstream m;
+				m << "Sample rate " << *sr_opt << " Hz is not offered by '" << want_out << "' (available:";
+				for (float r : avail_srs) {
+					m << " " << r;
+				}
+				m << ")";
+				return jsonrpc_error (id, -32602, m.str ());
+			}
+			target_sr = best;
+		}
+		const auto avail_bs = sep_io ? be->available_buffer_sizes2 (want_in, want_out) : be->available_buffer_sizes (want_out);
+		uint32_t target_bs = bs_opt ? (uint32_t) *bs_opt : prev_bs;
+		if (!avail_bs.empty () && std::find (avail_bs.begin (), avail_bs.end (), target_bs) == avail_bs.end ()) {
+			if (bs_opt) {
+				std::ostringstream m;
+				m << "Buffer size " << target_bs << " is not offered by '" << want_out << "' (available:";
+				for (uint32_t b : avail_bs) {
+					m << " " << b;
+				}
+				m << ")";
+				return jsonrpc_error (id, -32602, m.str ());
+			}
+			uint32_t best = avail_bs[0];
+			for (uint32_t b : avail_bs) {
+				if (std::abs ((long) b - (long) target_bs) < std::abs ((long) best - (long) target_bs)) {
+					best = b;
+				}
+			}
+			target_bs = best;
+		}
+		const bool change_sr = std::fabs (target_sr - prev_sr) >= 1.0f;
+		const bool change_bs = target_bs != prev_bs;
+
+		if (!change_dev && !change_sr && !change_bs) {
+			return hx_result (id, "Audio device unchanged", hx_audio_device_state_json (sess, ae, be, false, false));
+		}
+
+		/* buffer size alone, on a backend that can change it while running: no restart */
+		if (!change_dev && !change_sr && ae->running () && be->can_change_buffer_size_when_running ()) {
+			if (ae->set_buffer_size (target_bs) != 0) {
+				return jsonrpc_error (id, -32000, "Could not change the buffer size while running");
+			}
+			return hx_result (id, "Buffer size changed live", hx_audio_device_state_json (sess, ae, be, true, true));
+		}
+
+		const bool was_running = ae->running ();
+		/* The device, rate and buffer size are engine settings, not part of the session file: a restart re-registers
+		 * ports and recomputes latencies, which marks the session dirty, but there is nothing new to save. */
+		const bool was_dirty = sess->dirty ();
+
+		/* Ardour remembers connections to hardware per device, so a device it has not seen before would come up with
+		 * every track input and the master output disconnected. Note them now; after the restart, a port that has no
+		 * hardware connection on the new device gets the same port names again where the new device has them. */
+		std::vector<std::pair<std::shared_ptr<ARDOUR::Port>, std::vector<std::string> > > hw_links;
+		if (was_running) {
+			for (ARDOUR::DataType dt : { ARDOUR::DataType (ARDOUR::DataType::AUDIO), ARDOUR::DataType (ARDOUR::DataType::MIDI) }) {
+				ARDOUR::PortManager::PortList plist;
+				ae->get_ports (dt, plist);
+				for (auto const& p : plist) {
+					std::vector<std::string> c, phys;
+					p->get_connections (c);
+					for (auto const& n : c) {
+						if (ae->port_is_physical (n)) {
+							phys.push_back (n);
+						}
+					}
+					if (!phys.empty ()) {
+						hw_links.emplace_back (p, phys);
+					}
+				}
+			}
+		}
+		auto relink = [&] (int& relinked, std::vector<std::string>& lost) {
+			for (auto const& hl : hw_links) {
+				std::vector<std::string> now;
+				hl.first->get_connections (now);
+				bool has_hw = false;
+				for (auto const& n : now) {
+					has_hw = has_hw || ae->port_is_physical (n);
+				}
+				if (has_hw) {
+					continue; /* this device remembers its own connections */
+				}
+				for (auto const& n : hl.second) {
+					if (ae->port_is_physical (n) && hl.first->connect (n) == 0) {
+						++relinked;
+					} else {
+						lost.push_back (hl.first->name () + " -> " + n);
+					}
+				}
+			}
+		};
+
+		if (sess->transport_rolling ()) {
+			sess->request_stop ();
+		}
+		if (was_running && ae->stop () != 0) {
+			return jsonrpc_error (id, -32000, "Could not stop the audio engine to change the device");
+		}
+
+		auto apply = [&] (const std::string& in, const std::string& out, float sr, uint32_t bs) {
+			int err = 0;
+			if (sep_io) {
+				err |= be->set_input_device_name (in);
+				err |= be->set_output_device_name (out);
+			} else {
+				err |= be->set_device_name (out);
+			}
+			if (sr > 0.0f) {
+				err |= be->set_sample_rate (sr);
+			}
+			if (bs > 0) {
+				err |= be->set_buffer_size (bs);
+			}
+			return err;
+		};
+
+		int err = apply (want_in, want_out, target_sr, target_bs);
+		if (err == 0 && was_running) {
+			err = ae->start ();
+		}
+		if (err != 0) {
+			apply (prev_in, prev_out, prev_sr, prev_bs);
+			const bool restored = !was_running || ae->start () == 0;
+			if (restored && was_running) {
+				int relinked = 0;
+				std::vector<std::string> lost;
+				relink (relinked, lost);
+			}
+			if (!was_dirty) {
+				sess->set_clean ();
+			}
+			return jsonrpc_error (id, -32000, "Could not switch the audio device to '" + want_out + "'; " +
+			                      (restored ? "restored '" + prev_out + "'" : "the previous device '" + prev_out + "' did not start again either"));
+		}
+		int relinked = 0;
+		std::vector<std::string> lost;
+		if (was_running) {
+			relink (relinked, lost);
+		}
+		if (!was_dirty) {
+			sess->set_clean ();
+		}
+		std::string js = hx_audio_device_state_json (sess, ae, be, true, was_running);
+		std::ostringstream extra;
+		extra << ",\"reconnected\":" << relinked << ",\"notReconnected\":[";
+		for (size_t k = 0; k < lost.size (); ++k) {
+			extra << (k ? "," : "") << "\"" << json_escape (lost[k]) << "\"";
+		}
+		extra << "]";
+		if (!js.empty () && js.back () == '}') {
+			js.insert (js.size () - 1, extra.str ());
+		}
+		return hx_result (id, "Audio device switched to " + want_out, js);
+	});
+}
+
 static bool
 dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
@@ -27104,6 +27439,10 @@ dispatch_hx_engine_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 		response = hx_guarded (id, [&] () { return hx_session_get_record_format (session, loop, root, id); });
 	} else if (tool_name == "session/set_record_format" || tool_name == "session_set_record_format") {
 		response = hx_guarded (id, [&] () { return hx_session_set_record_format (session, loop, root, id); });
+	} else if (tool_name == "audio/get_device" || tool_name == "audio_get_device") {
+		response = hx_guarded (id, [&] () { return hx_audio_get_device (session, loop, root, id); });
+	} else if (tool_name == "audio/set_device" || tool_name == "audio_set_device") {
+		response = hx_guarded (id, [&] () { return hx_audio_set_device (session, loop, root, id); });
 	} else {
 		return false;
 	}

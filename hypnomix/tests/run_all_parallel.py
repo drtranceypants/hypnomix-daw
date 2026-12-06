@@ -61,6 +61,7 @@ def parse_run_all(real_home):
            "TOP": str(TOP), "SCR": "@SCR@"}
     gsrc = os.environ.get("GROUPS_SOURCE", str(real_home / "hypnomix-daw/test-sessions/e2e/Demo"))
     env["GSRC"] = gsrc
+    env["RHOME"] = str(real_home)   # run_all.sh: the real user's home (installed plug-ins), not the test HOME
 
     def expand(s):
         s = re.sub(r"\$\(basename \"?\$GSRC\"?\)", os.path.basename(gsrc), s)
@@ -84,6 +85,8 @@ def parse_run_all(real_home):
     active = lambda: all(a for a, _ in stack)
     while i < len(lines):
         raw = lines[i].strip(); i += 1
+        while raw.endswith("\\") and i < len(lines):  # a line continued with a backslash
+            raw = raw[:-1].rstrip() + " " + lines[i].strip(); i += 1
         if not raw or raw.startswith("#"):
             continue
         if re.match(r"\w+ \(\) \{", raw):                # a shell function (run, mcp_tools): skip to its closing brace
@@ -104,6 +107,8 @@ def parse_run_all(real_home):
         if m:
             out.append((m.group(1), None, m.group(2))); continue
         m = re.match(r"GSRC=", raw)
+        if m or raw.startswith(("RHOME=",)):
+            continue
         if m or raw.startswith(("fails=", "summary=", "set ", "cd ", "TOP=", "PY=", "SCR=", "mkdir ", "echo", "printf", "exit")):
             continue
         m = re.match(r"run (\S+) (.*)$", raw)

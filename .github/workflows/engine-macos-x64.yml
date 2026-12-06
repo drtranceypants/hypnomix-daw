@@ -79,11 +79,13 @@ jobs:
           set -euo pipefail
           for f in \
             hypnomix/build_engine_macos_x64.sh \
+            hypnomix/build_engine_macos.sh \
+            hypnomix/check_minos.py \
             hypnomix/fix_bundle.py \
             hypnomix/tests/engine_smoke.py; do
             cp ".recipe-overlay/$f" "$f"
           done
-          chmod +x hypnomix/build_engine_macos_x64.sh hypnomix/tests/engine_smoke.py
+          chmod +x hypnomix/build_engine_macos_x64.sh hypnomix/build_engine_macos.sh hypnomix/tests/engine_smoke.py
           rm -rf .recipe-overlay
 
       - name: Ensure version tag exists for waf git-describe
@@ -197,9 +199,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh', 'hypnomix/build_engine_macos.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-
+            ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh', 'hypnomix/build_engine_macos.sh') }}-
             ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-
 
       - name: Build bundled x86-64 LV2 plug-ins (dragonfly-reverb, sfizz)
@@ -360,7 +362,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-macos-x64-clang${{ steps.cache-keys.outputs.clang }}-${{ hashFiles('wscript', 'hypnomix/build_engine_macos_x64.sh', 'hypnomix/build_engine_macos.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Run engine_smoke.py against x86-64 kit
         run: |
