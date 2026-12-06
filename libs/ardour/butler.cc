@@ -279,6 +279,11 @@ Butler::thread_work ()
 
 		std::shared_ptr<IOTaskList> tl = _session.io_tasklist ();
 
+		if (!tl) {
+			/* Hypnomix: session teardown */
+			break;
+		}
+
 		for (i = rl_with_auditioner.begin (); !transport_work_requested () && should_run && i != rl_with_auditioner.end (); ++i) {
 			std::shared_ptr<Track> tr = std::dynamic_pointer_cast<Track> (*i);
 

@@ -770,11 +770,16 @@ Session::destroy ()
 	_io_graph_chain[0].reset ();
 	_io_graph_chain[1].reset ();
 
-	_io_tasklist.reset ();
-
+	/* Hypnomix: stop the butler before dropping the I/O task list. The
+	 * butler thread copies _io_tasklist on every refill pass; resetting it
+	 * first let a pass started during teardown call push_back() on a null
+	 * list (engine crash on session close).
+	 */
 	_butler->drop_references ();
 	delete _butler;
 	_butler = 0;
+
+	_io_tasklist.reset ();
 
 	if (click_data != default_click) {
 		delete [] click_data;
