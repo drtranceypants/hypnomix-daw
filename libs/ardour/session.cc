@@ -779,6 +779,15 @@ Session::destroy ()
 	delete _butler;
 	_butler = 0;
 
+	/* Hypnomix: with the engine and the butler gone nothing can queue
+	 * clip-capture work any more; let the shared trigger worker finish (or
+	 * drop) what it holds before the routes, trigger boxes and session
+	 * directory go away.
+	 */
+	if (TriggerBox::worker && !TriggerBox::worker->drain_for_session_end ()) {
+		warning << _("Session: trigger worker did not finish before session close") << endmsg;
+	}
+
 	_io_tasklist.reset ();
 
 	if (click_data != default_click) {

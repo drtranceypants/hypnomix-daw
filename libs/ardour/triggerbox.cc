@@ -6143,13 +6143,24 @@ TriggerBoxThread::thread_work ()
 			while (requests.read (&req, 1) == 1) {
 				switch (req->type) {
 				case SetRegion:
-					req->box->set_region (req->slot, req->region);
+					if (!_discard_session_work.load ()) {
+						req->box->set_region (req->slot, req->region);
+					}
 					break;
 				case DeleteTrigger:
 					delete_trigger (req->trigger);
 					break;
 				case BuildSourceAndRegion:
-					build_source (req->trigger, req->duration, req->position, req->pre_capture);
+					if (!_discard_session_work.load ()) {
+						build_source (req->trigger, req->duration, req->position, req->pre_capture);
+					}
+					break;
+				case Flush:
+					{
+						PBD::Mutex::Lock lm (_flush_lock);
+						_flushed = true;
+						_flush_cond.signal ();
+					}
 					break;
 				default:
 					break;
@@ -6162,7 +6173,7 @@ TriggerBoxThread::thread_work ()
 	return (void *) 0;
 }
 
-void
+bool
 TriggerBoxThread::queue_request (Request* req)
 {
 	char c = req->type;
@@ -6173,11 +6184,53 @@ TriggerBoxThread::queue_request (Request* req)
 
 	if (req->type != Quit) {
 		if (requests.write (&req, 1) != 1) {
-			return;
+			return false;
 		}
 	}
 
 	_xthread.deliver (c);
+	return true;
+}
+
+bool
+TriggerBoxThread::drain_for_session_end ()
+{
+	/* Hypnomix: on quit (SIGTERM) a clip recording that just finished could
+	 * still be building its source here while ~Session freed the session
+	 * directory and the trigger boxes (SIGSEGV in
+	 * SessionDirectory::sources_root_2X via build_audio_source). Wait for
+	 * the worker to reach a flush marker queued behind everything else,
+	 * skipping the session work still queued.
+	 */
+	_discard_session_work.store (true);
+	{
+		PBD::Mutex::Lock lm (_flush_lock);
+		_flushed = false;
+	}
+
+	bool ok = false;
+	Request* req = new Request (Flush);
+	for (int tries = 0; tries < 1000; ++tries) {
+		if (queue_request (req)) {
+			ok = true;
+			break;
+		}
+		Glib::usleep (10000); /* FIFO full: the worker is busy draining it */
+	}
+	if (!ok) {
+		delete req;
+	} else {
+		PBD::Mutex::Lock lm (_flush_lock);
+		while (!_flushed) {
+			if (!_flush_cond.wait_for (_flush_lock, std::chrono::milliseconds (10000))) {
+				ok = _flushed;
+				break;
+			}
+		}
+	}
+
+	_discard_session_work.store (false);
+	return ok;
 }
 
 void*

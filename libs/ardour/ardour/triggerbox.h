@@ -785,6 +785,14 @@ class LIBARDOUR_API TriggerBoxThread
 	void stop();
 	void wait_until_finished();
 
+	/* Hypnomix: called by Session::destroy once nothing can queue new work
+	 * (engine and butler gone). Finishes the request in progress, drops the
+	 * queued requests that would touch the session (build source, set
+	 * region) and returns when the worker is idle, so no request runs into a
+	 * Session that is being deleted. Returns false on timeout.
+	 */
+	bool drain_for_session_end ();
+
   private:
 	static void* _thread_work(void *arg);
 	void*         thread_work();
@@ -793,7 +801,8 @@ class LIBARDOUR_API TriggerBoxThread
 		Quit,
 		SetRegion,
 		DeleteTrigger,
-		BuildSourceAndRegion
+		BuildSourceAndRegion,
+		Flush
 	};
 
 	struct Request {
@@ -822,7 +831,11 @@ class LIBARDOUR_API TriggerBoxThread
 	PBD::RingBuffer<Request*>  requests;
 
 	CrossThreadChannel _xthread;
-	void queue_request (Request*);
+	std::atomic<bool>  _discard_session_work {false};
+	PBD::Mutex         _flush_lock;
+	PBD::Cond          _flush_cond;
+	bool               _flushed {false};
+	bool queue_request (Request*);
 	void delete_trigger (Trigger*);
 	void build_source (Trigger*, Temporal::timecnt_t const & duration, Temporal::timepos_t const &, samplecnt_t pre_capture);
 	void build_midi_source (MIDITrigger*, Temporal::timecnt_t const &, Temporal::timepos_t const &, samplecnt_t pre_capture);
