@@ -133,6 +133,7 @@ Route::Route (Session& sess, string name, PresentationInfo::Flag flag, DataType 
 	, _recordable (true)
 	, _comment_editor_window (0)
 	, _have_internal_generator (false)
+	, _cue_overrides_disk (false)
 	, _default_type (default_type)
 	, _instrument_fanned_out (false)
 	, _loop_location (NULL)
@@ -597,6 +598,13 @@ Route::process_output_buffers (BufferSet& bufs,
 		}
 
 		bufs.set_count (proc->output_streams());
+
+		if (proc == _triggerbox) {
+			/* Hypnomix: publish for monitoring_state () (read from any
+			 * thread) whether a slot plays or waits to start.
+			 */
+			_cue_overrides_disk.store (_triggerbox->currently_playing () != 0);
+		}
 
 		if (re_inject_oob_data) {
 			write_out_of_band_data (bufs, nframes);
@@ -6694,9 +6702,14 @@ Route::monitoring_state () const
 		return ms;
 	}
 
-	/* When TriggerBox is not empty, do not implicitly monitor Disk */
+	/* When TriggerBox is not empty, do not implicitly monitor Disk.
+	 * Hypnomix: only while a slot is actually playing or waiting to start
+	 * (as in Live). Upstream silenced the Arrangement as soon as any slot
+	 * held a clip, so a session with filled cue slots (e.g. Auto Scenes)
+	 * played total silence from the timeline.
+	 */
 	bool const tod = _session.config.get_triggerbox_overrides_disk_monitoring ();
-	MonitorState auto_monitor_disk = !tod || (_triggerbox && _triggerbox->empty ()) ? MonitoringDisk : MonitoringSilence;
+	MonitorState auto_monitor_disk = !tod || (_triggerbox && !_cue_overrides_disk.load ()) ? MonitoringDisk : MonitoringSilence;
 	MonitorState auto_monitor_mask = !tod || (_triggerbox && _triggerbox->empty ()) ? MonitoringCue : MonitoringInput;
 
 	switch (_session.config.get_session_monitoring ()) {
