@@ -9495,15 +9495,15 @@ hx_cue_slot_json (ARDOUR::Session& session, ARDOUR::TriggerPtr const& t, bool pl
 static std::string
 hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> const& tr, bool all_slots)
 {
-	std::shared_ptr<ARDOUR::TriggerBox> box = tr->triggerbox ();
-	ARDOUR::TriggerPtr                   cur = box->currently_playing ();
-	ARDOUR::TriggerPtr                   nxt = box->peek_next_trigger (); /* reads the launch queue, never takes from it */
+	std::shared_ptr<ARDOUR::TriggerBox>       box  = tr->triggerbox ();
+	const ARDOUR::TriggerBox::PlayingSnapshot snap = box->playing_snapshot ();
+	ARDOUR::TriggerPtr                        nxt  = box->peek_next_trigger (); /* reads the launch queue, never takes from it */
 	int queued_slot = nxt ? (int) nxt->index () : -1;
-	if (queued_slot < 0 && cur && (cur->state () == ARDOUR::Trigger::WaitingToStart || cur->state () == ARDOUR::Trigger::WaitingForRetrigger)) {
-		queued_slot = (int) cur->index ();
+	if (queued_slot < 0 && snap.slot >= 0 && (snap.state == ARDOUR::Trigger::WaitingToStart || snap.state == ARDOUR::Trigger::WaitingForRetrigger)) {
+		queued_slot = (int) snap.slot;
 	}
-	const bool queued_stop = cur && (cur->state () == ARDOUR::Trigger::WaitingToStop || cur->state () == ARDOUR::Trigger::Stopping);
-	const char* playing_state = cur ? hx_trigger_state_name (cur->state ()) : "stopped";
+	const bool queued_stop = snap.slot >= 0 && (snap.state == ARDOUR::Trigger::WaitingToStop || snap.state == ARDOUR::Trigger::Stopping);
+	const char* playing_state = (snap.slot >= 0) ? hx_trigger_state_name (snap.state) : "stopped";
 	const bool left_arr = tr->left_arrangement ();
 	const bool cue_ov   = tr->cue_overrides_disk ();
 	const bool differs  = left_arr || cue_ov;
@@ -9511,7 +9511,7 @@ hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> cons
 	ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"name\":\"" << json_escape (tr->name ()) << "\""
 	   << ",\"dataType\":\"" << (box->data_type () == ARDOUR::DataType::MIDI ? "midi" : "audio") << "\""
 	   << ",\"cueVisible\":" << (tr->presentation_info ().trigger_track () ? "true" : "false")
-	   << ",\"playingSlot\":" << (cur ? (int) cur->index () : -1)
+	   << ",\"playingSlot\":" << (int) snap.slot
 	   << ",\"playingState\":\"" << playing_state << "\""
 	   << ",\"queuedSlot\":" << queued_slot
 	   << ",\"queuedStop\":" << (queued_stop ? "true" : "false")
@@ -9526,7 +9526,7 @@ hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> cons
 		if (!t || (!all_slots && !t->the_region ())) {
 			continue;
 		}
-		ss << (first ? "" : ",") << hx_cue_slot_json (session, t, cur && cur.get () == t.get (), nxt && nxt.get () == t.get ());
+		ss << (first ? "" : ",") << hx_cue_slot_json (session, t, snap.slot == n, nxt && nxt.get () == t.get ());
 		first = false;
 	}
 	ss << "]}";
@@ -9581,7 +9581,7 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 				ARDOUR::TriggerPtr t = box->trigger (n);
 				clips += (t && t->the_region ()) ? 1 : 0;
 			}
-			playing += box->currently_playing () ? 1 : 0;
+			playing += (box->playing_slot () >= 0) ? 1 : 0;
 			ss << (i ? "," : "") << hx_cue_track_json (*sess, tracks[i], all_slots);
 		}
 		ss << "]}";
@@ -9779,13 +9779,13 @@ hx_cue_slot_reply (ARDOUR::Session& session, PBD::EventLoop* loop, const std::st
 		if (!t || !t->triggerbox ()) {
 			return jsonrpc_error (id, -32000, "The track went away");
 		}
-		ARDOUR::TriggerPtr tr  = t->triggerbox ()->trigger (slot);
-		ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
-		ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
+		ARDOUR::TriggerPtr tr       = t->triggerbox ()->trigger (slot);
+		const int32_t      cur_slot = t->triggerbox ()->playing_slot ();
+		ARDOUR::TriggerPtr nxt      = t->triggerbox ()->peek_next_trigger ();
 		if (!tr) {
 			return jsonrpc_error (id, -32000, "No such slot");
 		}
-		return hx_result (id, text, std::string ("{\"trackId\":\"") + json_escape (tid) + "\"," + hx_cue_slot_json (*sess, tr, cur && cur.get () == tr.get (), nxt && nxt.get () == tr.get ()).substr (1));
+		return hx_result (id, text, std::string ("{\"trackId\":\"") + json_escape (tid) + "\"," + hx_cue_slot_json (*sess, tr, cur_slot == (int32_t) slot, nxt && nxt.get () == tr.get ()).substr (1));
 	});
 }
 
@@ -9962,11 +9962,11 @@ hx_cue_set_props (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 			return jsonrpc_error (id, -32602, "The slot is empty: tempo, beats and name need a clip");
 		}
 		hx_cue_props_apply (tg, props);
-		ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
-		ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
+		const int32_t      cur_slot = t->triggerbox ()->playing_slot ();
+		ARDOUR::TriggerPtr nxt      = t->triggerbox ()->peek_next_trigger ();
 		return hx_result (id, "Slot settings changed",
 		                  std::string ("{\"trackId\":\"") + json_escape (tid) + "\","
-		                      + hx_cue_slot_json (*sess, tg, cur && cur.get () == tg.get (), nxt && nxt.get () == tg.get ()).substr (1));
+		                      + hx_cue_slot_json (*sess, tg, cur_slot == (int32_t) slot, nxt && nxt.get () == tg.get ()).substr (1));
 	});
 }
 
@@ -10024,11 +10024,11 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 		 * if transport is stopped and settled (avoiding duplicate StartRoll / TransportStateChange events). */
 		tg->bang (v);
 		if (!wait_cycle) {
-			ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
-			ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
+			const int32_t      cur_slot = t->triggerbox ()->playing_slot ();
+			ARDOUR::TriggerPtr nxt      = t->triggerbox ()->peek_next_trigger ();
 			return hx_result (id, "Launched: it starts on the slot's quantization",
 			                  std::string ("{\"trackId\":\"") + json_escape (tid) + "\","
-			                      + hx_cue_slot_json (*sess, tg, cur && cur.get () == tg.get (), (nxt && nxt.get () == tg.get ()) || true).substr (1));
+			                      + hx_cue_slot_json (*sess, tg, cur_slot == (int32_t) slot, (nxt && nxt.get () == tg.get ()) || true).substr (1));
 		}
 		return "ok";
 	});
@@ -10093,11 +10093,11 @@ hx_cue_unbang (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 		tg_ref = tg;
 		tg->unbang ();
 		if (!wait_cycle) {
-			ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
-			ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
+			const int32_t      cur_slot = t->triggerbox ()->playing_slot ();
+			ARDOUR::TriggerPtr nxt      = t->triggerbox ()->peek_next_trigger ();
 			return hx_result (id, "Slot released (unbanged)",
 			                  std::string ("{\"trackId\":\"") + json_escape (tid) + "\","
-			                      + hx_cue_slot_json (*sess, tg, cur && cur.get () == tg.get (), nxt && nxt.get () == tg.get ()).substr (1));
+			                      + hx_cue_slot_json (*sess, tg, cur_slot == (int32_t) slot, nxt && nxt.get () == tg.get ()).substr (1));
 		}
 		return "ok";
 	});
@@ -10186,10 +10186,11 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 				return jsonrpc_error (id, -32000, "The track went away");
 			}
 			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
-			if (box->currently_playing () || t->cue_overrides_disk ()) {
+			const bool is_playing = (box->playing_slot () >= 0);
+			if (is_playing || t->cue_overrides_disk ()) {
 				had_playing = true;
 			}
-			if (t->left_arrangement () || t->cue_overrides_disk () || box->currently_playing ()) {
+			if (t->left_arrangement () || t->cue_overrides_disk () || is_playing) {
 				cleared_ids.push_back (t->id ().to_s ());
 			}
 			t->back_to_arrangement ();
@@ -10201,10 +10202,11 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 				continue;
 			}
 			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
-			if (box->currently_playing () || t->cue_overrides_disk ()) {
+			const bool is_playing = (box->playing_slot () >= 0);
+			if (is_playing || t->cue_overrides_disk ()) {
 				had_playing = true;
 			}
-			if (t->left_arrangement () || t->cue_overrides_disk () || box->currently_playing ()) {
+			if (t->left_arrangement () || t->cue_overrides_disk () || is_playing) {
 				cleared_ids.push_back (t->id ().to_s ());
 			}
 			t->back_to_arrangement ();
@@ -10214,14 +10216,15 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 	if (step1 != "ok") {
 		return step1;
 	}
-	/* If any target track had an active clip, wait briefly (<= 35 ms) for the RT cycle to drop _currently_playing */
-	if (had_playing) {
+	/* Wait briefly (<= 35 ms) using RT-written atomics (never TriggerBox::currently_playing())
+	 * for the RT cycle to consume back_to_arrangement and clear the playing slot. */
+	if (had_playing || session.transport_state_rolling ()) {
 		const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (35);
 		while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
 			bool still_playing = false;
 			for (auto const& cid : cleared_ids) {
 				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, cid));
-				if (t && t->triggerbox () && t->triggerbox ()->currently_playing ()) {
+				if (t && t->triggerbox () && (t->triggerbox ()->playing_slot () >= 0 || t->triggerbox ()->back_to_arrangement_pending ())) {
 					still_playing = true;
 					break;
 				}

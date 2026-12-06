@@ -3989,6 +3989,7 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, _recount_slots (false)
 	, _actively_playing (false)
 	, _started_playing (false)
+	, _playing_snapshot (((uint64_t) (uint32_t) Trigger::Stopped << 32) | (uint64_t) (uint32_t) (int32_t) (-1))
 	, _locate_armed (false)
 	, _cancel_locate_armed (false)
 	, _fast_forwarding (false)
@@ -4482,6 +4483,7 @@ TriggerBox::fast_forward (CueEvents const & cues, samplepos_t transport_position
 		TriggerBox& tb;
 		~FfwdActiveGuard () {
 			tb._actively_playing.store (tb.compute_actively_playing ());
+			tb.publish_playing_snapshot ();
 		}
 	} ffwd_active_guard { *this };
 
@@ -5555,6 +5557,19 @@ TriggerBox::handle_stopped_trigger (BufferSet& bufs, pframes_t dest_offset)
 
 
 void
+TriggerBox::publish_playing_snapshot ()
+{
+	if (_currently_playing) {
+		const uint64_t slot = (uint64_t) (uint32_t) (int32_t) _currently_playing->index ();
+		const uint64_t st   = (uint64_t) (uint32_t) _currently_playing->state ();
+		_playing_snapshot.store ((st << 32) | slot);
+	} else {
+		const uint64_t none = ((uint64_t) (uint32_t) Trigger::Stopped << 32) | (uint64_t) (uint32_t) (int32_t) (-1);
+		_playing_snapshot.store (none);
+	}
+}
+
+void
 TriggerBox::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sample, double speed, pframes_t nframes, bool result_required)
 {
 	/* XXX a test to check if we have no usable slots would be good
@@ -5585,6 +5600,7 @@ TriggerBox::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		TriggerBox& tb;
 		~ActivelyPlayingGuard () {
 			tb._actively_playing.store (tb.compute_actively_playing ());
+			tb.publish_playing_snapshot ();
 		}
 	} actively_playing_guard { *this };
 
@@ -6455,6 +6471,7 @@ TriggerBox::realtime_handle_transport_stopped ()
 	_currently_playing = 0;
 	_actively_playing.store (false);
 	_started_playing.store (false);
+	publish_playing_snapshot ();
 
 	for (auto & trig : all_triggers) {
 		trig->disarm ();

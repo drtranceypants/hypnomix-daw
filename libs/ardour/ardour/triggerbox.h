@@ -996,6 +996,21 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 
 	TriggerPtr currently_playing() const { return _currently_playing; }
 
+	/* Hypnomix: RT-written atomic snapshot of the currently playing slot index
+	 * (-1 if none) and its Trigger::State, safe to read from UI/MCP/HTTP threads
+	 * without copying the non-atomic TriggerPtr _currently_playing.
+	 */
+	struct PlayingSnapshot {
+		int32_t        slot;
+		Trigger::State state;
+	};
+	PlayingSnapshot playing_snapshot () const {
+		const uint64_t v = _playing_snapshot.load ();
+		return PlayingSnapshot { (int32_t) (uint32_t) (v & 0xffffffffULL), (Trigger::State) (uint32_t) (v >> 32) };
+	}
+	int32_t playing_slot () const { return playing_snapshot ().slot; }
+	bool back_to_arrangement_pending () const { return _requests.back_to_arrangement.load (); }
+
 	TriggerPtr trigger_by_id (PBD::ID);
 
 	void clear_all_triggers ();
@@ -1128,6 +1143,8 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	std::atomic<bool>        _recount_slots;
 	std::atomic<bool>        _actively_playing;
 	std::atomic<bool>        _started_playing;
+	std::atomic<uint64_t>    _playing_snapshot;
+	void publish_playing_snapshot ();
 	bool                     _locate_armed;
 	bool                     _cancel_locate_armed;
 	bool                     _fast_forwarding;

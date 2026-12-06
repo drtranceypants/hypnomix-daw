@@ -208,6 +208,50 @@ try:
           cl["tracks"][0].get("sessionDiffersFromArrangement") is False,
           json.dumps(cl["tracks"][0]))
 
+    # 7. Atomic playing snapshot: concurrent launch + cue_back_to_arrangement + cue_list hammer (0 races/crashes)
+    # and verify mcp_http_server.cc never touches TriggerBox::currently_playing() off the RT thread.
+    must("cue_set_clip", {"track_id": ta, "slot": 0, "file": wav_a, "quantize": "none"})
+    import threading
+    hammer_errs = []
+    stop_hammer = threading.Event()
+    def poll_cue_list():
+        local_id = 50000
+        while not stop_hammer.is_set():
+            local_id += 1
+            try:
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": local_id, "method": "tools/call",
+                    "params": {"name": "cue_list", "arguments": {}},
+                }).encode()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{a.port}/mcp", data=body,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                )
+                json.loads(urllib.request.urlopen(req, timeout=10).read())
+            except Exception as exc:
+                hammer_errs.append(str(exc))
+                break
+    t_poll = threading.Thread(target=poll_cue_list, daemon=True)
+    t_poll.start()
+    bta_left_playing = 0
+    try:
+        for i in range(40):
+            tid = ta if (i % 2 == 0) else tb
+            must("cue_launch", {"track_id": tid, "slot": 0, "wait": False})
+            time.sleep(0.01)
+            must("cue_back_to_arrangement", {"track_id": tid})
+            cl_chk = must("cue_list", {"track_id": tid})
+            if cl_chk["tracks"][0].get("playingSlot") != -1:
+                bta_left_playing += 1
+    finally:
+        stop_hammer.set()
+        t_poll.join(timeout=5)
+    mcp_src = os.path.join(TOP, "libs", "surfaces", "mcp_http", "mcp_http_server.cc")
+    off_thread_cp = open(mcp_src, "r", encoding="utf-8").read().count("->currently_playing") if os.path.exists(mcp_src) else 0
+    check("Atomic playing snapshot: 40x concurrent launch/BTA/cue_list clean and 0 off-thread currently_playing() calls",
+          len(hammer_errs) == 0 and bta_left_playing == 0 and off_thread_cp == 0,
+          f"hammer_errs={len(hammer_errs)} bta_left_playing={bta_left_playing} off_thread_cp={off_thread_cp}")
+
     must("transport_stop")
 
 finally:
