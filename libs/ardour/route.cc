@@ -134,6 +134,8 @@ Route::Route (Session& sess, string name, PresentationInfo::Flag flag, DataType 
 	, _comment_editor_window (0)
 	, _have_internal_generator (false)
 	, _cue_overrides_disk (false)
+	, _left_arrangement (false)
+	, _bta_gen (0)
 	, _default_type (default_type)
 	, _instrument_fanned_out (false)
 	, _loop_location (NULL)
@@ -533,6 +535,8 @@ Route::process_output_buffers (BufferSet& bufs,
 	   and go ....
 	   ----------------------------------------------------------------------------------------- */
 
+	const uint32_t bta_before = _bta_gen.load ();
+
 	samplecnt_t latency = 0;
 
 	for (auto const & proc : _processors) {
@@ -601,9 +605,21 @@ Route::process_output_buffers (BufferSet& bufs,
 
 		if (proc == _triggerbox) {
 			/* Hypnomix: publish for monitoring_state () (read from any
-			 * thread) whether a slot plays or waits to start.
+			 * thread) whether a slot is overriding disk playback, and
+			 * latch _left_arrangement until back_to_arrangement () (or
+			 * all cue slots are cleared). Guarded by _bta_gen so a
+			 * concurrent back_to_arrangement () cannot be overwritten.
 			 */
-			_cue_overrides_disk.store (_triggerbox->currently_playing () != 0);
+			if (_bta_gen.load () == bta_before) {
+				const bool playing = _triggerbox->actively_playing ();
+				const bool started = _triggerbox->consume_started_playing ();
+				_cue_overrides_disk.store (playing);
+				if (playing || started) {
+					_left_arrangement.store (true);
+				} else if (_triggerbox->empty ()) {
+					_left_arrangement.store (false);
+				}
+			}
 		}
 
 		if (re_inject_oob_data) {
@@ -1834,6 +1850,26 @@ Route::stop_triggers (bool now)
 			_triggerbox->stop_all_quantized();
 		}
 	}
+}
+
+void
+Route::set_left_arrangement (bool yn)
+{
+	if (!yn) {
+		_bta_gen.fetch_add (1);
+	}
+	_left_arrangement.store (yn);
+}
+
+void
+Route::back_to_arrangement ()
+{
+	_bta_gen.fetch_add (1);
+	if (_triggerbox) {
+		_triggerbox->back_to_arrangement ();
+	}
+	_left_arrangement.store (false);
+	_cue_overrides_disk.store (false);
 }
 
 void
@@ -6703,13 +6739,14 @@ Route::monitoring_state () const
 	}
 
 	/* When TriggerBox is not empty, do not implicitly monitor Disk.
-	 * Hypnomix: only while a slot is actually playing or waiting to start
-	 * (as in Live). Upstream silenced the Arrangement as soon as any slot
-	 * held a clip, so a session with filled cue slots (e.g. Auto Scenes)
-	 * played total silence from the timeline.
+	 * Hypnomix: silence the Arrangement only while a Session slot overrides
+	 * disk playback or this route has latched _left_arrangement (Live
+	 * parity: once a Session clip takes over, the track stays off the
+	 * Arrangement even after the clip stops until Back to Arrangement).
 	 */
 	bool const tod = _session.config.get_triggerbox_overrides_disk_monitoring ();
-	MonitorState auto_monitor_disk = !tod || (_triggerbox && !_cue_overrides_disk.load ()) ? MonitoringDisk : MonitoringSilence;
+	bool const cue_takes_over = _triggerbox && (_cue_overrides_disk.load () || _left_arrangement.load ());
+	MonitorState auto_monitor_disk = !tod || !cue_takes_over ? MonitoringDisk : MonitoringSilence;
 	MonitorState auto_monitor_mask = !tod || (_triggerbox && _triggerbox->empty ()) ? MonitoringCue : MonitoringInput;
 
 	switch (_session.config.get_session_monitoring ()) {

@@ -223,6 +223,10 @@ public:
 	DiskIOPoint disk_io_point() const { return _disk_io_point; }
 
 	void stop_triggers (bool now);
+	bool cue_overrides_disk () const { return _cue_overrides_disk.load (); }
+	bool left_arrangement () const { return _left_arrangement.load (); }
+	void set_left_arrangement (bool yn);
+	void back_to_arrangement ();
 	void tempo_map_changed();
 
 	/* Processors */
@@ -681,11 +685,22 @@ protected:
 	RouteCommentEditor*  _comment_editor_window;
 
 	bool           _have_internal_generator;
-	/* Hypnomix: true while this track's TriggerBox has a slot playing or
-	 * waiting to start; written by the process thread right after the
-	 * TriggerBox runs, read by monitoring_state () from any thread.
+	/* Hypnomix: true while this track's TriggerBox has an active slot
+	 * overriding the Arrangement; written by the process thread around
+	 * TriggerBox::run (), read by monitoring_state () from any thread.
 	 */
 	std::atomic<bool> _cue_overrides_disk;
+	/* Hypnomix: per-route Live latch — set when a Session clip takes over
+	 * this track, stays true even after the clip stops until
+	 * back_to_arrangement () (or all cue slots are cleared). Included in
+	 * monitoring_state () alongside _cue_overrides_disk.
+	 */
+	std::atomic<bool> _left_arrangement;
+	/* Monotonic generation bumped by back_to_arrangement () / clearing
+	 * _left_arrangement so an in-flight process cycle cannot overwrite a
+	 * concurrent clear.
+	 */
+	std::atomic<uint32_t> _bta_gen;
 	DataType       _default_type;
 	InstrumentInfo _instrument_info;
 	bool           _instrument_fanned_out;

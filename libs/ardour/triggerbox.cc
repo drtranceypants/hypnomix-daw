@@ -3963,8 +3963,8 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, _active_scene (-1)
 	, _active_slots (0)
 	, _recount_slots (false)
-	, _overrides_disk (false)
-	, _session_differs (false)
+	, _actively_playing (false)
+	, _started_playing (false)
 	, _locate_armed (false)
 	, _cancel_locate_armed (false)
 	, _fast_forwarding (false)
@@ -5021,18 +5021,23 @@ TriggerBox::stop_all_immediately ()
 	_requests.stop_all = true;
 }
 
+bool
+TriggerBox::compute_actively_playing () const
+{
+	return _currently_playing != 0;
+}
+
 void
 TriggerBox::back_to_arrangement ()
 {
 	/* Hypnomix: hand this track back to its Arrangement playlist without
-	 * stopping the transport. Clear the latches immediately so UI/MCP queries
-	 * and Auto-monitoring see it right away, and stop any active/queued clip
-	 * on the next RT cycle.
+	 * stopping the transport. Clear RT-published flags immediately and stop
+	 * any active/queued clip on the next RT cycle.
 	 */
 	_requests.back_to_arrangement.store (true);
 	_requests.stop_all.store (true);
-	_session_differs.store (false);
-	_overrides_disk.store (false);
+	_started_playing.store (false);
+	_actively_playing.store (false);
 }
 
 void
@@ -5487,24 +5492,20 @@ TriggerBox::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		}
 		const bool was_empty = (_active_slots == 0);
 		_active_slots = n;
-		if (n == 0) {
-			_session_differs.store (false);
-		}
 		if (was_empty != (n == 0)) {
 			EmptyStatusChanged (); /* EMIT SIGNAL */
 		}
 	}
 
-	/* Hypnomix: publish whether this track overrides Arrangement (disk)
-	 * playback when this cycle ends (either a clip is playing/waiting or
-	 * Session precedence is latched until Back to Arrangement).
+	/* Hypnomix: publish active playback state for Route::_cue_overrides_disk
+	 * when this cycle ends, whichever way we return.
 	 */
-	struct OverridesDisk {
+	struct ActivelyPlayingGuard {
 		TriggerBox& tb;
-		~OverridesDisk () {
-			tb._overrides_disk.store (tb._currently_playing != 0 || tb._session_differs.load ());
+		~ActivelyPlayingGuard () {
+			tb._actively_playing.store (tb.compute_actively_playing ());
 		}
-	} overrides_disk_guard { *this };
+	} actively_playing_guard { *this };
 
 	/* STEP ONE: are we actually active? */
 
@@ -5606,7 +5607,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	bool allstop = _requests.stop_all.exchange (false);
 	if (back_to_arr) {
 		allstop = true;
-		_session_differs.store (false);
+		_started_playing.store (false);
 		_active_scene = -1;
 		_locate_armed = false;
 	}
@@ -5651,7 +5652,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 				} else {
 					stop_all_quantized ();  //empty slot, this should work as a Stop for the running clips
 					if (_active_slots > 0) {
-						_session_differs.store (true);
+						_started_playing.store (true);
 					}
 
 					//TODO:  can we set a flag so the UI reports that we are stopping?
@@ -5709,7 +5710,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		if ((_currently_playing = get_next_trigger()) != 0) {
 			maybe_swap_pending (_currently_playing->index());
 			_currently_playing->startup (bufs, 0);
-			_session_differs.store (true);
+			_started_playing.store (true);
 			send_property_change (Properties::currently_playing);
 			active_trigger_boxes.fetch_add (1);
 		}
@@ -5727,7 +5728,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 				_currently_playing = 0;
 				send_property_change (Properties::currently_playing);
 			}
-			_session_differs.store (false);
+			_started_playing.store (false);
 		}
 	}
 

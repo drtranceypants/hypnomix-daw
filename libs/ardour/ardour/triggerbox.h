@@ -949,16 +949,11 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool empty() const { return _active_slots == 0; }
 	PBD::Signal<void()> EmptyStatusChanged;
 
-	/* Hypnomix: per-track Session-vs-Arrangement precedence.
-	 * _session_differs latches true once a Session clip launches on this track
-	 * (or an empty scene stop-slot is launched on a track with clips) and stays
-	 * true after clips stop until back_to_arrangement() is called or all slots
-	 * are cleared. overrides_disk() is true whenever a clip is playing/queued
-	 * or _session_differs is set (read by Route::monitoring_state on
-	 * claude/silent-cues). Both are safe to read from any thread.
+	/* Hypnomix: RT-published playback state read by Route to maintain
+	 * _cue_overrides_disk and _left_arrangement without locking TriggerBox.
 	 */
-	bool overrides_disk () const { return _overrides_disk.load (); }
-	bool session_differs () const { return _session_differs.load (); }
+	bool actively_playing () const { return _actively_playing.load (); }
+	bool consume_started_playing () { return _started_playing.exchange (false); }
 	void back_to_arrangement ();
 
 	/* Hypnomix: a slot was emptied outside the RT pending-swap path (a
@@ -1127,8 +1122,8 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	int32_t                  _active_scene;
 	int32_t                  _active_slots;
 	std::atomic<bool>        _recount_slots;
-	std::atomic<bool>        _overrides_disk;
-	std::atomic<bool>        _session_differs;
+	std::atomic<bool>        _actively_playing;
+	std::atomic<bool>        _started_playing;
 	bool                     _locate_armed;
 	bool                     _cancel_locate_armed;
 	bool                     _fast_forwarding;
@@ -1138,6 +1133,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 
 	void maybe_capture (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sample, double speed, pframes_t nframes);
 	void set_armed (SlotArmInfo*);
+	bool compute_actively_playing () const;
 
 	/* These four are accessed (read/write) only from process() context */
 
