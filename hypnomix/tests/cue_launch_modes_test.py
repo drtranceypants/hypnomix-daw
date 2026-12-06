@@ -394,6 +394,66 @@ try:
           len(interior) >= 8 and all(abs(x - 1500) <= 4 for x in interior),
           f"n={len(rep_lens)} interior_sample={interior[:8]} min={min(interior) if interior else 0} max={max(interior) if interior else 0}")
 
+    # 9. Complete seqlock tear protection (#7 finish): all ui_state.generation writers use even/odd pairing,
+    #    readers reject odd generations (g & 1u), UIState::operator= does not clobber generation, and hammering
+    #    multi-word quantization + direct-set name/gain yields zero torn BBT triples.
+    valid_q_triples = {(1, 0, 0), (0, 1, 0), (0, 0, 480), (0, 0, 240), (-1, 0, 0)}
+    q_names = ("bar", "beat", "sixteenth", "thirtysecond", "none")
+    torn_reads = []
+    tear_errs = []
+    stop_tear = threading.Event()
+    must("cue_launch", {"track_id": aud_id, "slot": 0})
+    def hammer_multiword():
+        lid = 80000
+        idx = 0
+        while not stop_tear.is_set():
+            lid += 1
+            idx += 1
+            try:
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": lid, "method": "tools/call",
+                    "params": {"name": "cue_set_props", "arguments": {
+                        "track_id": aud_id, "slot": 1,
+                        "quantize": q_names[idx % len(q_names)],
+                        "gain_db": -1.0 if (idx % 2 == 0) else -3.0,
+                        "name": f"Seq{idx % 4}",
+                    }},
+                }).encode()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{a.port}/mcp", data=body,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                )
+                json.loads(urllib.request.urlopen(req, timeout=10).read())
+            except Exception as exc:
+                tear_errs.append(str(exc))
+                break
+    t_tear = threading.Thread(target=hammer_multiword, daemon=True)
+    t_tear.start()
+    try:
+        for _ in range(30):
+            cl_t = must("cue_list", {"track_id": aud_id})
+            for sl in cl_t["tracks"][0]["slots"]:
+                if sl.get("slot") == 1 and not sl.get("empty"):
+                    q = sl.get("quantization", {})
+                    triple = (q.get("bars"), q.get("beats"), q.get("ticks"))
+                    if triple not in valid_q_triples:
+                        torn_reads.append(triple)
+            time.sleep(0.01)
+    finally:
+        stop_tear.set()
+        t_tear.join(timeout=5)
+    tb_cc_txt = open(tb_cc, "r", encoding="utf-8").read() if os.path.exists(tb_cc) else ""
+    tb_h = os.path.join(TOP, "libs", "ardour", "ardour", "triggerbox.h")
+    tb_h_txt = open(tb_h, "r", encoding="utf-8").read() if os.path.exists(tb_h) else ""
+    single_inc_writers = tb_cc_txt.count("ui_state.generation.compare_exchange_strong (g, g+1)")
+    odd_reject_count = tb_cc_txt.count("while (g & 1u)")
+    op_eq_idx = tb_h_txt.find("UIState& operator=")
+    op_eq_clobbers = ("generation = 0;" in tb_h_txt[op_eq_idx:op_eq_idx + 220]) if op_eq_idx >= 0 else False
+    check("Seqlock tear protection: all ui_state writers paired, getters reject odd generation, 0 torn reads",
+          len(tear_errs) == 0 and len(torn_reads) == 0 and single_inc_writers == 0 and odd_reject_count >= 2 and not op_eq_clobbers,
+          f"errs={len(tear_errs)} torn={torn_reads[:4]} single_inc_writers={single_inc_writers} "
+          f"odd_reject={odd_reject_count} op_eq_clobbers={op_eq_clobbers}")
+
     must("tempo_set_points", {"points": [{"bar": 1, "bpm": 120}], "mode": "replace-all"})
     must("cue_set_global_quantize", {"quantize": "bar"})
     must("cue_stop", {"now": True})

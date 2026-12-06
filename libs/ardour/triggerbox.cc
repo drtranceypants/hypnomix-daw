@@ -388,14 +388,30 @@ Trigger::get_ui_state (Trigger::UIState &state) const
 	state.tempo = segment_tempo();
 }
 
+static inline unsigned int
+ui_state_write_begin (std::atomic<unsigned int>& gen)
+{
+	unsigned int g = gen.load (std::memory_order_relaxed);
+	for (;;) {
+		g &= ~1u;
+		if (gen.compare_exchange_weak (g, g + 1u, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+			return g + 1u;
+		}
+	}
+}
+
+static inline void
+ui_state_write_end (std::atomic<unsigned int>& gen, unsigned int odd_g)
+{
+	gen.store (odd_g + 1u, std::memory_order_release);
+}
+
 void
 Trigger::set_ui_state (Trigger::UIState &state)
 {
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 	ui_state = state;
-
-	/* increment ui_state generation so vals will get loaded when the trigger stops */
-	unsigned int g = ui_state.generation.load();
-	while (!ui_state.generation.compare_exchange_strong (g, g+1));
+	ui_state_write_end (ui_state.generation, odd_g);
 
 	/* tempo is currently outside the scope of ui_state */
 	if (state.tempo > 0) {
@@ -410,7 +426,10 @@ Trigger::update_properties ()
 
 	unsigned int g;
 
-	while ((g = ui_state.generation.load()) != last_property_generation) {
+	while ((g = ui_state.generation.load (std::memory_order_acquire)) != last_property_generation) {
+		if (g & 1u) {
+			continue;
+		}
 
 		StretchMode old_stretch = _stretch_mode;
 
@@ -455,6 +474,10 @@ Trigger::update_properties ()
 			}
 		}
 
+		std::atomic_thread_fence (std::memory_order_acquire);
+		if (ui_state.generation.load (std::memory_order_relaxed) != g) {
+			continue;
+		}
 		last_property_generation = g;
 	}
 
@@ -469,6 +492,7 @@ Trigger::copy_to_ui_state ()
 {
 	/* usable only at object creation */
 
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 	ui_state.launch_style = _launch_style;
 	ui_state.follow_action0 = _follow_action0;
 	ui_state.follow_action1 = _follow_action1;
@@ -494,6 +518,7 @@ Trigger::copy_to_ui_state ()
 			ui_state.patch_change[i] = _patch_change[i];
 		}
 	}
+	ui_state_write_end (ui_state.generation, odd_g);
 }
 
 void
@@ -535,9 +560,9 @@ Trigger::will_not_follow () const
 void \
 Trigger::set_ ## name (type val) \
 { \
-	ui_state.generation.fetch_add (1, std::memory_order_acq_rel); \
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation); \
 	ui_state.name = val; \
-	ui_state.generation.fetch_add (1, std::memory_order_release); \
+	ui_state_write_end (ui_state.generation, odd_g); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -548,7 +573,9 @@ Trigger::name () const \
 	unsigned int g; \
 	type val; \
 	do { \
-		g = ui_state.generation.load (std::memory_order_acquire); \
+		do { \
+			g = ui_state.generation.load (std::memory_order_acquire); \
+		} while (g & 1u); \
 		val = ui_state.name; \
 		std::atomic_thread_fence (std::memory_order_acquire); \
 	} while (ui_state.generation.load (std::memory_order_relaxed) != g); \
@@ -559,9 +586,9 @@ Trigger::name () const \
 void \
 Trigger::set_ ## name (type const & val) \
 { \
-	ui_state.generation.fetch_add (1, std::memory_order_acq_rel); \
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation); \
 	ui_state.name = val; \
-	ui_state.generation.fetch_add (1, std::memory_order_release); \
+	ui_state_write_end (ui_state.generation, odd_g); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -572,7 +599,9 @@ Trigger::name () const \
 	unsigned int g; \
 	type val; \
 	do { \
-		g = ui_state.generation.load (std::memory_order_acquire); \
+		do { \
+			g = ui_state.generation.load (std::memory_order_acquire); \
+		} while (g & 1u); \
 		val = ui_state.name; \
 		std::atomic_thread_fence (std::memory_order_acquire); \
 	} while (ui_state.generation.load (std::memory_order_relaxed) != g); \
@@ -600,9 +629,9 @@ Trigger::set_ ## name (type val) \
 { \
 	if (_ ## name == val) { return; } \
 	_ ## name = val; \
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation); \
 	ui_state.name = val; \
-	unsigned int g = ui_state.generation.load(); \
-	do { ui_state.name = val; } while (!ui_state.generation.compare_exchange_strong (g, g+1)); \
+	ui_state_write_end (ui_state.generation, odd_g); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -619,9 +648,9 @@ Trigger::set_ ## name (type const & val) \
 { \
 	if (_ ## name == val) { return; } \
 	_ ## name = val; \
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation); \
 	ui_state.name = val; \
-	unsigned int g = ui_state.generation.load(); \
-	do { ui_state.name = val; } while (!ui_state.generation.compare_exchange_strong (g, g+1)); \
+	ui_state_write_end (ui_state.generation, odd_g); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -2804,11 +2833,9 @@ MIDITrigger::set_used_channels (Evoral::SMF::UsedChannels used)
 {
 	if (ui_state.used_channels != used) {
 
-		/* increment ui_state generation so vals will get loaded when the trigger stops */
-		unsigned int g = ui_state.generation.load();
-		while (!ui_state.generation.compare_exchange_strong (g, g+1));
-
+		const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 		ui_state.used_channels = used;
+		ui_state_write_end (ui_state.generation, odd_g);
 
 		send_property_change (ARDOUR::Properties::used_channels);
 		_box.session().set_dirty();
@@ -2861,11 +2888,9 @@ MIDITrigger::set_patch_change (Evoral::PatchChange<MidiBuffer::TimeType> const &
 	/* specifically, we need to make sure and set the ui_state as well as the internal property, so the triggerbox won't overwrite these changes when it loads the trigger state */
 	assert (pc.is_set());
 
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 	ui_state.patch_change[pc.channel()] = pc;
-
-	/* increment ui_state generation so vals will get loaded when the trigger stops */
-	unsigned int g = ui_state.generation.load();
-	while (!ui_state.generation.compare_exchange_strong (g, g+1));
+	ui_state_write_end (ui_state.generation, odd_g);
 
 	send_property_change (Properties::patch_change);
 }
@@ -2875,15 +2900,13 @@ MIDITrigger::unset_all_patch_changes ()
 {
 	/* this must recreate the behavior of TRIGGER_SET, but it requires special handling because its an array */
 	/* specifically, we need to make sure and set the ui_state as well as the internal property, so the triggerbox won't overwrite these changes when it loads the trigger state */
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 	for (uint8_t chn = 0; chn < 16; ++chn) {
 		if (ui_state.patch_change[chn].is_set ()) {
 			ui_state.patch_change[chn].unset ();
 		}
 	}
-
-	/* increment ui_state generation so vals will get loaded when the trigger stops */
-	unsigned int g = ui_state.generation.load();
-	while (!ui_state.generation.compare_exchange_strong (g, g+1));
+	ui_state_write_end (ui_state.generation, odd_g);
 
 	send_property_change (Properties::patch_change);
 }
@@ -2895,13 +2918,11 @@ MIDITrigger::unset_patch_change (uint8_t channel)
 	/* specifically, we need to make sure and set the ui_state as well as the internal property, so the triggerbox won't overwrite these changes when it loads the trigger state */
 	assert (channel < 16);
 
-	/* increment ui_state generation so vals will get loaded when the trigger stops */
-	unsigned int g = ui_state.generation.load();
-	while (!ui_state.generation.compare_exchange_strong (g, g+1));
-
+	const unsigned int odd_g = ui_state_write_begin (ui_state.generation);
 	if (ui_state.patch_change[channel].is_set()) {
 		ui_state.patch_change[channel].unset ();
 	}
+	ui_state_write_end (ui_state.generation, odd_g);
 
 	send_property_change (Properties::patch_change);
 }

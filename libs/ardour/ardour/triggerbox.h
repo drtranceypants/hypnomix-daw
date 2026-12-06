@@ -204,9 +204,7 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 
 		UIState& operator= (UIState const & other) {
 
-			/* we do not copy generation */
-
-			generation = 0;
+			/* preserve existing seqlock generation parity; callers manage generation */
 
 			launch_style = other.launch_style;
 			follow_action0 = other.follow_action0;
