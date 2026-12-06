@@ -309,6 +309,51 @@ try:
           and after_cancel_mid == before_cancel_mid,
           f"rolling={st_cancel.get('rolling')} aud={before_cancel_aud}->{after_cancel_aud} mid={before_cancel_mid}->{after_cancel_mid}")
 
+    # 6. Single-thread region flush (Finding 3): concurrent transport_stop + UI-thread undoable commands
+    # must never run begin_reversible_command concurrently from Butler and UI threads.
+    import threading
+    race_errs = []
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "none"})
+    for i in range(12):
+        must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+        must("transport_locate_sample", {"sample": (10 + i * 2) * BAR})
+        must("cue_launch", {"track_id": aud_id, "slot": 0})
+        time.sleep(0.12)
+        t_ui_err = []
+        def ui_edit(idx=i):
+            try:
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": 90000 + idx, "method": "tools/call",
+                    "params": {"name": "tempo_set_meter", "arguments": {"bar": 2, "divisions_per_bar": 3 if (idx % 2 == 0) else 4, "note_value": 4}},
+                }).encode()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{a.port}/mcp", data=body,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                )
+                r = json.loads(urllib.request.urlopen(req, timeout=15).read())
+                if "error" in r or r.get("result", {}).get("isError"):
+                    t_ui_err.append(str(r))
+            except Exception as exc:
+                t_ui_err.append(str(exc))
+        th = threading.Thread(target=ui_edit)
+        th.start()
+        must("transport_stop")
+        th.join(timeout=15)
+        race_errs.extend(t_ui_err)
+    st_src = os.path.join(TOP, "libs", "ardour", "session_transport.cc")
+    butler_direct_flush = open(st_src, "r", encoding="utf-8").read().count("flush_arrangement_regions (") if os.path.exists(st_src) else 0
+    # Subtract calls to request_flush_arrangement_regions (which queue to UI loop)
+    if os.path.exists(st_src):
+        st_txt = open(st_src, "r", encoding="utf-8").read()
+        butler_direct_flush = st_txt.count("TriggerBox::flush_arrangement_regions")
+    log_txt = open(log_path, "r", encoding="utf-8", errors="replace").read()
+    has_hist_err = ("abort_reversible_command" in log_txt) or ("transaction already" in log_txt.lower())
+    check("Single-thread flush: 12x concurrent stop + UI undoable edit clean and 0 direct Butler flushes",
+          len(race_errs) == 0 and not has_hist_err and butler_direct_flush == 0,
+          f"race_errs={len(race_errs)} hist_err={has_hist_err} butler_direct_flush={butler_direct_flush}")
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "bar"})
+    must("tempo_set_meter", {"bar": 2, "remove": True})
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

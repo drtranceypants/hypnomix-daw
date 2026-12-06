@@ -924,6 +924,8 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool has_arrangement_record_events () const { return _arr_rec_events.read_space () > 0; }
 	void drain_arrangement_record_events (std::vector<CueRegionEvent>& out, bool reset_open_if_pending = false);
 	static int flush_arrangement_regions (Session& session, samplepos_t fallback_end);
+	static void request_flush_arrangement_regions (Session& session, samplepos_t fallback_end);
+	static bool arr_rec_flush_pending ();
 
 	void set_record_enabled (bool yn);
 	bool rec_enabled() const;
@@ -1237,6 +1239,10 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static std::atomic<bool> _cue_record_regions;
 	static std::atomic<bool> _cue_record_markers;
 	static PBD::Mutex        _arr_rec_flush_mutex;
+	static PBD::Mutex        _ui_loop_mutex;
+	static PBD::EventLoop*   _ui_event_loop;
+	static std::shared_ptr<std::atomic<bool>> _ui_session_alive;
+	static std::atomic<int>  _pending_arr_flushes;
 	static std::atomic<uint64_t> _global_quantization_packed;
 	static std::atomic<bool> roll_requested;
 	static std::atomic<int> _roll_in_flight;

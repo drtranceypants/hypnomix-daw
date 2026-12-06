@@ -31,6 +31,7 @@
 
 #include "pbd/basename.h"
 #include "pbd/compose.h"
+#include "pbd/event_loop.h"
 #include "pbd/failed_constructor.h"
 #include "pbd/pthread_utils.h"
 #include "pbd/types_convert.h"
@@ -3898,6 +3899,10 @@ std::atomic<bool> TriggerBox::_cue_recording (false);
 std::atomic<bool> TriggerBox::_cue_record_regions (true);
 std::atomic<bool> TriggerBox::_cue_record_markers (true);
 PBD::Mutex TriggerBox::_arr_rec_flush_mutex;
+PBD::Mutex TriggerBox::_ui_loop_mutex;
+PBD::EventLoop* TriggerBox::_ui_event_loop (nullptr);
+std::shared_ptr<std::atomic<bool>> TriggerBox::_ui_session_alive;
+std::atomic<int> TriggerBox::_pending_arr_flushes (0);
 std::atomic<uint64_t> TriggerBox::_global_quantization_packed ((uint64_t (uint16_t (1)) << 48));
 
 Temporal::BBT_Offset
@@ -3966,6 +3971,25 @@ TriggerBox::static_init (Session & s)
 	std::string const& dtip (Config->get_default_trigger_input_port());
 	if (!dtip.empty () && s.engine().get_port_by_name (dtip)) {
 		s.trigger_input_port()->connect (dtip);
+	}
+	{
+		PBD::Mutex::Lock lm (_ui_loop_mutex);
+		if (_ui_session_alive) {
+			_ui_session_alive->store (false);
+		}
+		_ui_event_loop    = PBD::EventLoop::get_event_loop_for_thread ();
+		_ui_session_alive = std::make_shared<std::atomic<bool>> (true);
+		std::shared_ptr<std::atomic<bool>> alive_tok = _ui_session_alive;
+		auto mark_dead = [alive_tok] () {
+			PBD::Mutex::Lock lm2 (_ui_loop_mutex);
+			alive_tok->store (false);
+			if (_ui_session_alive == alive_tok) {
+				_ui_event_loop = nullptr;
+				_ui_session_alive.reset ();
+			}
+		};
+		Port::PortSignalDrop.connect_same_thread (static_connections, mark_dead);
+		s.DropReferences.connect_same_thread (static_connections, mark_dead);
 	}
 }
 
@@ -6487,6 +6511,44 @@ TriggerBox::drain_arrangement_record_events (std::vector<CueRegionEvent>& out, b
 	}
 	if (reset_open_if_pending) {
 		_arr_rec_reset_req.store (true);
+	}
+}
+
+bool
+TriggerBox::arr_rec_flush_pending ()
+{
+	return _pending_arr_flushes.load () > 0;
+}
+
+void
+TriggerBox::request_flush_arrangement_regions (Session& session, samplepos_t fallback_end)
+{
+	PBD::EventLoop*                    loop = nullptr;
+	std::shared_ptr<std::atomic<bool>> alive_tok;
+	{
+		PBD::Mutex::Lock lm (_ui_loop_mutex);
+		loop      = _ui_event_loop;
+		alive_tok = _ui_session_alive;
+	}
+	if (!loop || !alive_tok || !alive_tok->load ()) {
+		return;
+	}
+	if (PBD::EventLoop::get_event_loop_for_thread () == loop) {
+		if (!session.deletion_in_progress ()) {
+			flush_arrangement_regions (session, fallback_end);
+		}
+		return;
+	}
+	Session* sess = &session;
+	_pending_arr_flushes.fetch_add (1);
+	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [sess, fallback_end, alive_tok] () {
+		if (alive_tok->load () && !sess->deletion_in_progress ()) {
+			TriggerBox::flush_arrangement_regions (*sess, fallback_end);
+		}
+		_pending_arr_flushes.fetch_sub (1);
+	});
+	if (!queued) {
+		_pending_arr_flushes.fetch_sub (1);
 	}
 }
 

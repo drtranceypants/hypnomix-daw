@@ -1454,6 +1454,7 @@ Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_
 	/* This must be called while _transport_sample still reflects where we stopped
 	 */
 
+	const samplepos_t arr_flush_stop_sample = _transport_sample;
 	flush_cue_recording ();
 
 	if (did_record) {
@@ -1496,6 +1497,15 @@ Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_
 			string newname = config.get_take_name();
 			config.set_take_name(bump_name_number (newname));
 		}
+	}
+
+	/* Hypnomix: marshal Session-to-Arrangement region flushing onto the UI
+	 * event loop strictly after any did_record HistoryOwner transaction above
+	 * has committed, so begin_reversible_command() is never entered from two
+	 * threads concurrently.
+	 */
+	if (TriggerBox::cue_record_regions ()) {
+		TriggerBox::request_flush_arrangement_regions (*this, arr_flush_stop_sample);
 	}
 
 	if (_engine.running()) {
@@ -2261,13 +2271,6 @@ Session::actual_speed() const
 void
 Session::flush_cue_recording ()
 {
-	/* Hypnomix: always flush recorded Session-to-Arrangement regions first
-	 * (captured via either cue_recording or global Arrangement record-enable).
-	 */
-	if (TriggerBox::cue_record_regions ()) {
-		TriggerBox::flush_arrangement_regions (*this, _transport_sample);
-	}
-
 	/* if the user canceled cue recording before stopping *and* didn't record any cues, leave cues unchanged */
 	if (!TriggerBox::cue_recording() && !TriggerBox::cue_records.read_space()) {
 		return;

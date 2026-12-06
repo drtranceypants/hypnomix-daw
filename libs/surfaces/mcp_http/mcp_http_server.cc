@@ -3723,7 +3723,8 @@ static bool
 hx_transport_stop_settled (ARDOUR::Session& session)
 {
 	return session.transport_stopped () && !session.transport_locating () && !session.transport_stop_work_pending ()
-	    && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ();
+	    && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()
+	    && !ARDOUR::TriggerBox::arr_rec_flush_pending ();
 }
 
 static bool
@@ -23324,7 +23325,7 @@ handle_transport_set_record_enable_tool (ARDOUR::Session& session, PBD::EventLoo
 					return "ok";
 				});
 			} else {
-				session_regions = ARDOUR::TriggerBox::flush_arrangement_regions (session, session.transport_sample ());
+				ARDOUR::TriggerBox::request_flush_arrangement_regions (session, session.transport_sample ());
 			}
 		}
 	}
