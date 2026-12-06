@@ -955,7 +955,9 @@ Session::request_stop (bool abort, bool clear_state, TransportRequestSource orig
 		DEBUG_TRACE (DEBUG::Transport, string_compose ("Request transport stop, audible %3 transport %4 abort = %1, clear state = %2\n", abort, clear_state, audible_sample(), _transport_sample));
 	}
 
+	TriggerBox::begin_stop_request ();
 	queue_event (ev);
+	TriggerBox::end_stop_request ();
 }
 
 void

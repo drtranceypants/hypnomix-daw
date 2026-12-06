@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <memory>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #include <glibmm.h>
@@ -3926,6 +3927,12 @@ PBD::Signal<void()> TriggerBox::CueRecordingChanged;
 PBD::Signal<void(Trigger const *)> TriggerBox::RegionCaptured;
 PBD::Signal<void(Temporal::Beats)> TriggerBox::CountIn;
 std::atomic<bool> TriggerBox::roll_requested (false);
+std::atomic<int> TriggerBox::_roll_in_flight (0);
+std::atomic<int> TriggerBox::_stop_in_flight (0);
+std::atomic<uint64_t> TriggerBox::_stop_enqueued_seq (0);
+std::atomic<uint64_t> TriggerBox::_stop_acked_seq (0);
+uint64_t TriggerBox::_stop_seen_prev1 (0);
+uint64_t TriggerBox::_stop_seen_prev2 (0);
 bool TriggerBox::_learning = false;
 TriggerBox::CustomMidiMap TriggerBox::_custom_midi_map;
 std::pair<int,int> TriggerBox::learning_for;
@@ -5448,19 +5455,54 @@ TriggerBox::clear_custom_midi_bindings ()
 }
 
 void
+TriggerBox::begin_stop_request ()
+{
+	_stop_in_flight.fetch_add (1);
+	while (_roll_in_flight.load () > 0) {
+		std::this_thread::yield ();
+	}
+}
+
+void
+TriggerBox::end_stop_request ()
+{
+	_stop_enqueued_seq.fetch_add (1);
+	_stop_in_flight.fetch_sub (1);
+}
+
+bool
+TriggerBox::stop_request_pending ()
+{
+	return _stop_in_flight.load () > 0
+	    || _stop_enqueued_seq.load () != _stop_acked_seq.load ();
+}
+
+uint64_t
+TriggerBox::stop_request_seq ()
+{
+	return _stop_enqueued_seq.load ();
+}
+
+void
 TriggerBox::maybe_request_roll (Session& s)
 {
-	/* Hypnomix: set the flag, so one roll is requested per cycle, not one per
-	 * box per cycle (each is a SessionEvent from this thread's RT pool; while
-	 * the transport cannot start yet, 40+ boxes exhausted it within seconds:
-	 * "RT-n POOL OUT OF MEMORY" and the engine exits) */
-	if (s.stop_request_pending ()) {
-		/* Hypnomix: a stop is on its way to the process thread; a roll
-		 * requested now would land right after it and restart the transport */
+	/* Hypnomix: only request a roll when transport is truly stopped and
+	 * settled (never during latency preroll, count-in, declick, locate, or
+	 * pending stop). Combine Session's bounded stop_request_pending() with
+	 * TriggerBox's _roll_in_flight / stop_request_pending() bracket so a
+	 * concurrent Session::request_stop() can never have StartRoll queued
+	 * behind EndRoll.
+	 */
+	if (!s.transport_stopped () || s.transport_locating () || s.transport_work_pending ()
+	    || s.stop_request_pending () || stop_request_pending ()) {
 		return;
 	}
 	if (!roll_requested.exchange (true)) {
-		s.request_roll ();
+		_roll_in_flight.fetch_add (1);
+		if (!s.stop_request_pending () && !stop_request_pending ()) {
+			s.request_roll ();
+		}
+		_roll_in_flight.fetch_sub (1);
 	}
 }
 
@@ -5468,6 +5510,14 @@ void
 TriggerBox::begin_process_cycle ()
 {
 	roll_requested = false;
+	/* 3-step shift register: process_with_events() + process_without_events()
+	 * can call begin_process_cycle() at most twice in a single audio cycle,
+	 * so advancing through prev1 -> prev2 -> acked guarantees at least one
+	 * full pending_events.read() has drained every EndRoll up to acked.
+	 */
+	_stop_acked_seq.store (_stop_seen_prev2);
+	_stop_seen_prev2 = _stop_seen_prev1;
+	_stop_seen_prev1 = _stop_enqueued_seq.load ();
 }
 
 
@@ -5623,7 +5673,8 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 * cleanly at the start of declick and never latch Session precedence or
 	 * open phantom regions during declick.
 	 */
-	const bool stopping_transport = _session.transport_stopped_or_stopping () && !_session.transport_stopped ();
+	const bool stopping_transport = (_session.transport_stopped_or_stopping () && !_session.transport_stopped ())
+	                                || _session.stop_request_pending () || stop_request_pending ();
 	const bool rec_arr_regions = (speed > 0.0) && !stopping_transport && _cue_record_regions.load () && (_cue_recording.load () || _session.actively_recording ());
 	auto close_arr_rec_span = [this] (samplepos_t at_s) {
 		if (_arr_rec_slot >= 0) {
@@ -5736,7 +5787,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 * already cleared the queue once). They would start after the stop,
 	 * ask for a roll, and the transport ignored the stop.
 	 */
-	if (_session.transport_stopped_or_stopping () && !_session.transport_stopped ()) {
+	if (stopping_transport) {
 		explicit_queue.reset ();
 	}
 
@@ -5826,8 +5877,8 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 			 * runs right after the stop: the transport ignored stop.
 			 * The stop's butler half shuts such slots down.
 			 */
-			if (_session.transport_stopped_or_stopping () &&
-			    (!_session.transport_stopped () || _session.transport_work_pending ())) {
+			if (!_session.transport_stopped () || _session.transport_locating () || _session.transport_work_pending ()
+			    || _session.stop_request_pending () || stop_request_pending ()) {
 				return;
 			}
 			maybe_request_roll (_session);

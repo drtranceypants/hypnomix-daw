@@ -1076,6 +1076,10 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static void init ();
 	static void static_init (Session&);
 	static void begin_process_cycle ();
+	static void begin_stop_request ();
+	static void end_stop_request ();
+	static bool stop_request_pending ();
+	static uint64_t stop_request_seq ();
 
 	static TriggerBoxThread* worker;
 
@@ -1218,6 +1222,12 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static PBD::Mutex        _arr_rec_flush_mutex;
 	static std::atomic<uint64_t> _global_quantization_packed;
 	static std::atomic<bool> roll_requested;
+	static std::atomic<int> _roll_in_flight;
+	static std::atomic<int> _stop_in_flight;
+	static std::atomic<uint64_t> _stop_enqueued_seq;
+	static std::atomic<uint64_t> _stop_acked_seq;
+	static uint64_t _stop_seen_prev1;
+	static uint64_t _stop_seen_prev2;
 	static void maybe_request_roll (Session&);
 
 	PBD::RingBuffer<CueRegionEvent> _arr_rec_events;

@@ -3722,7 +3722,8 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 static bool
 hx_transport_stop_settled (ARDOUR::Session& session)
 {
-	return session.transport_stopped () && !session.transport_locating () && !session.transport_stop_work_pending ();
+	return session.transport_stopped () && !session.transport_locating () && !session.transport_stop_work_pending ()
+	    && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ();
 }
 
 static bool
@@ -3765,10 +3766,10 @@ hx_wait_process_cycles (int timeout_ms)
 static bool
 hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
 {
-	if (!session.transport_stopped_or_stopping () || hx_transport_stop_settled (session)) {
+	if ((!session.transport_stopped_or_stopping () && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) || hx_transport_stop_settled (session)) {
 		return true;
 	}
-	return hx_wait_transport ([&session] () { return !session.transport_stopped_or_stopping () || hx_transport_stop_settled (session); }, timeout_ms);
+	return hx_wait_transport ([&session] () { return (!session.transport_stopped_or_stopping () && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) || hx_transport_stop_settled (session); }, timeout_ms);
 }
 
 static std::string
@@ -10006,7 +10007,8 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 	if (!hx_wait_pending_stop (session, 5000)) {
 		return jsonrpc_error (id, -32000, "The transport is still stopping after 5 s; launch again once it has stopped");
 	}
-	const bool         was_rolling = session.transport_state_rolling ();
+	const bool         was_rolling       = session.transport_state_rolling ();
+	const uint64_t     stop_seq_at_entry = ARDOUR::TriggerBox::stop_request_seq ();
 	ARDOUR::TriggerPtr tg_ref;
 	std::string        done = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v, wait_cycle, id, &tg_ref] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
@@ -10018,11 +10020,9 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 			return jsonrpc_error (id, -32602, "The slot is empty (cue_stop stops a track's clip)");
 		}
 		tg_ref = tg;
-		/* bang = a click on the slot; also request_roll immediately when stopped and settled so audio starts on cycle 1 */
+		/* bang = a click on the slot; TriggerBox::maybe_request_roll() requests a single roll on the RT thread
+		 * if transport is stopped and settled (avoiding duplicate StartRoll / TransportStateChange events). */
 		tg->bang (v);
-		if (sess->transport_stopped () && !sess->transport_work_pending ()) {
-			sess->request_roll ();
-		}
 		if (!wait_cycle) {
 			ARDOUR::TriggerPtr cur = t->triggerbox ()->currently_playing ();
 			ARDOUR::TriggerPtr nxt = t->triggerbox ()->peek_next_trigger ();
@@ -10039,23 +10039,27 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 	 * instead of sleeping an unconditional 60 ms. */
 	hx_wait_trigger_bang_consumed (tg_ref, 30);
 	/* Hypnomix: a stop requested just before the launch (still in the session's event queue) shuts the slot
-	 * down again when it lands. If the transport was rolling at the launch and has stopped since, let the stop
-	 * finish; if it took the clip with it (slot stopped, transport stopped), launch once more. */
-	if (was_rolling && session.transport_stopped_or_stopping ()) {
-		hx_wait_pending_stop (session, 2000);
-		std::string again = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v, &tg_ref] () -> std::string {
-			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
-			ARDOUR::TriggerPtr             tg = (t && t->triggerbox ()) ? t->triggerbox ()->trigger (slot) : ARDOUR::TriggerPtr ();
-			if (tg && tg->playable () && tg->state () == ARDOUR::Trigger::Stopped && !sess->transport_state_rolling ()) {
-				tg_ref = tg;
-				tg->bang (v);
-				sess->request_roll ();
-				return "again";
+	 * down again when it lands. If the transport was rolling at the launch and has stopped since — and no NEW
+	 * stop was requested after this launch entered — let the stop finish and re-bang once (without calling
+	 * request_roll directly). */
+	if (was_rolling && session.transport_stopped_or_stopping () && ARDOUR::TriggerBox::stop_request_seq () == stop_seq_at_entry) {
+		hx_wait_pending_stop (session, 5000);
+		if (ARDOUR::TriggerBox::stop_request_seq () == stop_seq_at_entry) {
+			std::string again = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, v, &tg_ref] () -> std::string {
+				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+				ARDOUR::TriggerPtr             tg = (t && t->triggerbox ()) ? t->triggerbox ()->trigger (slot) : ARDOUR::TriggerPtr ();
+				if (tg && tg->playable () && tg->state () == ARDOUR::Trigger::Stopped
+				    && sess->transport_stopped () && !sess->transport_stop_work_pending ()
+				    && !sess->stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) {
+					tg_ref = tg;
+					tg->bang (v);
+					return "again";
+				}
+				return "ok";
+			});
+			if (again == "again") {
+				hx_wait_trigger_bang_consumed (tg_ref, 30);
 			}
-			return "ok";
-		});
-		if (again == "again") {
-			hx_wait_trigger_bang_consumed (tg_ref, 30);
 		}
 	}
 	return hx_cue_slot_reply (session, loop, id, tid, slot, "Launched: it starts on the slot's quantization");
@@ -10259,13 +10263,12 @@ hx_scene_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	if (!hx_arg_number (root, { "scene", "row" }, v) || !v || *v < 0 || *v != std::floor (*v) || *v >= ARDOUR::TriggerBox::default_triggers_per_box) {
 		return jsonrpc_error (id, -32602, string_compose ("scene must be an integer from 0 to %1", ARDOUR::TriggerBox::default_triggers_per_box - 1));
 	}
-	if (!hx_wait_pending_stop (session, 2000)) {
-		return jsonrpc_error (id, -32000, "The transport is still stopping after 2 s; launch again once it has stopped");
+	/* Hypnomix: a stop still finishing would shut the launched slots down again */
+	if (!hx_wait_pending_stop (session, 5000)) {
+		return jsonrpc_error (id, -32000, "The transport is still stopping after 5 s; launch again once it has stopped");
 	}
 	const int32_t    scene = (int32_t) *v;
 	ARDOUR::Session* sess  = &session;
-	/* Hypnomix: a stop still finishing would shut the launched slots down again */
-	hx_wait_pending_stop (session, 5000);
 	return hx_run_on_ui (loop, id, 10000, [sess, scene, id] () -> std::string {
 		/* every track's slot in this row starts on its quantization (cue-isolated slots excepted); the transport rolls */
 		sess->trigger_cue_row (scene);

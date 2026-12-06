@@ -315,6 +315,38 @@ try:
           and info_can.get("leftArrangement") is False,
           f"rolling={cl_can.get('rolling')} slot={td_can.get('playingSlot')} flags={td_can.get('leftArrangement')}/{td_can.get('cueOverridesDisk')}")
 
+    # 8. Rapid cue_launch(wait=False) / scene_launch -> transport_stop race check:
+    # must never queue StartRoll behind EndRoll (>1s stop hang) and a normal cold cue_launch must not emit duplicate TransportStateChange.
+    out_log = os.path.join(sess, "engine.out")
+    tsc_cold_before = open(out_log, "rb").read().decode("utf-8", "replace").count("cannot have two events of type TransportStateChange")
+    for i in range(6):
+        mcp("cue_launch", {"track_id": drums, "slot": 0, "wait": False})
+        time.sleep(0.20)  # let transport roll past 2048-sample latency preroll
+        mcp("transport_stop")
+    tsc_cold_after = open(out_log, "rb").read().decode("utf-8", "replace").count("cannot have two events of type TransportStateChange")
+    stop_times_ms = []
+    stop_errors = []
+    for i in range(120):
+        delay = (i % 10) * 0.005  # sweep 0..45 ms across the 21.3 ms audio cycle
+        if i % 2 == 0:
+            mcp("cue_launch", {"track_id": drums, "slot": 0, "wait": False})
+        else:
+            mcp("scene_launch", {"scene": 0})
+        if delay > 0:
+            time.sleep(delay)
+        t_s0 = time.perf_counter()
+        try:
+            mcp("transport_stop")
+            stop_times_ms.append((time.perf_counter() - t_s0) * 1000.0)
+        except Exception as exc:
+            stop_times_ms.append((time.perf_counter() - t_s0) * 1000.0)
+            stop_errors.append(f"iter {i}: {exc}")
+    max_stop = max(stop_times_ms) if stop_times_ms else 0.0
+    check("120x rapid cue_launch(wait=False)/scene_launch -> transport_stop has 0 hangs (>1s), 0 errors, and 0 duplicate cold-launch TransportStateChange",
+          len(stop_errors) == 0 and max_stop < 1000.0 and (tsc_cold_after - tsc_cold_before) == 0,
+          f"errors={len(stop_errors)} max_stop_ms={max_stop:.1f} cold_dup_tsc={tsc_cold_after - tsc_cold_before}"
+          + (f" first_err={stop_errors[0]}" if stop_errors else ""))
+
     mcp("transport_stop")
 
 finally:
