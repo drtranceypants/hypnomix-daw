@@ -1045,6 +1045,15 @@ DiskWriter::reset_capture ()
 	_accumulated_capture_offset = 0;
 	_capture_start_sample.reset ();
 	_was_recording = false;
+	/* Hypnomix: forget the cached record status too, so the next run()
+	 * works it out again and sets a new capture start. A seek as the
+	 * transport starts rolling with record on (tracks armed, global record)
+	 * cleared the start here but left _last_possibly_recording at "fully
+	 * enabled"; check_record_status saw no change, the take began without a
+	 * start and DiskWriter::run threw bad_optional_access on the audio
+	 * thread (engine exit 70).
+	 */
+	_last_possibly_recording = 0;
 }
 
 int
