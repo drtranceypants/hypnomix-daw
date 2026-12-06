@@ -2335,6 +2335,21 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 				// cerr << "FS#X from avail " << avail << " nf " << nframes << " = " << from_stretcher << endl;
 			}
 
+			/* Hypnomix: unconditionally bound from_stretcher to the remaining
+			 * final_process_index budget so stretched clips whose musical/Repeat
+			 * end falls before usable_length stop on the exact sample instead of
+			 * overshooting to the next audio-buffer multiple.
+			 */
+			const samplecnt_t remaining_pi = std::max<samplecnt_t> (0, final_process_index - process_index);
+			if (from_stretcher > remaining_pi) {
+				from_stretcher = (pframes_t) remaining_pi;
+			}
+			if (from_stretcher == 0 && remaining_pi == 0) {
+				_state = Stopped;
+				_loop_cnt++;
+				break;
+			}
+
 			/* fetch the stretch */
 			samplecnt_t this_retrieve = _stretcher->retrieve (&bufp[0], from_stretcher);
 			retrieved += this_retrieve;

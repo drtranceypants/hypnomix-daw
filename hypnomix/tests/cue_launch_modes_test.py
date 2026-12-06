@@ -371,6 +371,30 @@ try:
           len(prop_errs) == 0 and s_after_sw > s_before_sw and not has_broken_seqlock,
           f"errs={len(prop_errs)} advanced={s_after_sw - s_before_sw} has_broken_seqlock={has_broken_seqlock}")
 
+    # 8. Stretched Repeat accuracy (Finding 9): stretchable=True Repeat 1/32 at 240 BPM (repeat_len=1500 samples)
+    #    must not overshoot to 1024-sample buffer multiples (2048-2320 samples).
+    must("cue_stop", {"now": True})
+    must("transport_stop")
+    must("tempo_set_points", {"points": [{"bar": 1, "bpm": 240}], "mode": "replace-all"})
+    must("cue_set_props", {
+        "track_id": aud_id, "slot": 0,
+        "launch_style": "repeat", "quantize": "thirtysecond", "stretchable": True,
+    })
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    must("transport_locate_sample", {"sample": 0})
+    must("cue_launch", {"track_id": aud_id, "slot": 0})
+    time.sleep(0.55)  # ~17 repeats at 1500 samples (31.25 ms) each
+    must("cue_stop", {"track_id": aud_id, "now": True})
+    must("transport_stop")
+    must("session_set_cue_record", {"enabled": False, "flush": False})
+    rep_regs = must("track_get_regions", {"id": aud_id}).get("regions", [])
+    rep_lens = [r["lengthSamples"] for r in rep_regs]
+    interior = rep_lens[:-1] if len(rep_lens) > 1 else rep_lens
+    check("Stretched Repeat 1/32 at 240 BPM produces exact 1500-sample steps (no buffer-multiple overshoot)",
+          len(interior) >= 8 and all(abs(x - 1500) <= 4 for x in interior),
+          f"n={len(rep_lens)} interior_sample={interior[:8]} min={min(interior) if interior else 0} max={max(interior) if interior else 0}")
+
+    must("tempo_set_points", {"points": [{"bar": 1, "bpm": 120}], "mode": "replace-all"})
     must("cue_set_global_quantize", {"quantize": "bar"})
     must("cue_stop", {"now": True})
     must("transport_stop")
