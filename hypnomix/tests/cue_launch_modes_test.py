@@ -320,6 +320,57 @@ try:
           sw_done and (time.perf_counter() - t_sw) < 0.85 and sw_sample < 2 * BAR,
           f"sw_done={sw_done} dt={time.perf_counter() - t_sw:.3f}s sample={sw_sample} (2*BAR={2*BAR})")
 
+    # 7. TRIGGER_UI_SET seqlock safety (Finding 7): rapid cue_set_props while RT begin_switch() reads nxt->quantization()
+    #    must never spin forever; verify transport continues advancing cleanly and broken non-reloading seqlock is gone.
+    import threading
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "none", "legato": False})
+    must("cue_set_props", {"track_id": aud_id, "slot": 1, "quantize": "none", "legato": False})
+    must("cue_launch", {"track_id": aud_id, "slot": 0})
+    prop_errs = []
+    stop_props = threading.Event()
+    def hammer_props():
+        lid = 70000
+        q_cycle = ("none", "sixteenth", "eighth", "beat")
+        idx = 0
+        while not stop_props.is_set():
+            lid += 1
+            idx += 1
+            try:
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": lid, "method": "tools/call",
+                    "params": {"name": "cue_set_props", "arguments": {
+                        "track_id": aud_id, "slot": 1,
+                        "quantize": q_cycle[idx % len(q_cycle)],
+                        "legato": (idx % 2 == 0),
+                    }},
+                }).encode()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{a.port}/mcp", data=body,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                )
+                json.loads(urllib.request.urlopen(req, timeout=10).read())
+            except Exception as exc:
+                prop_errs.append(str(exc))
+                break
+    t_prop = threading.Thread(target=hammer_props, daemon=True)
+    t_prop.start()
+    s_before_sw = must("transport_get_state")["sample"]
+    try:
+        for i in range(40):
+            must("cue_launch", {"track_id": aud_id, "slot": i % 2, "wait": False})
+            if i % 10 == 0:
+                must("session_save")
+            time.sleep(0.01)
+    finally:
+        stop_props.set()
+        t_prop.join(timeout=5)
+    s_after_sw = must("transport_get_state")["sample"]
+    tb_cc = os.path.join(TOP, "libs", "ardour", "triggerbox.cc")
+    has_broken_seqlock = ("do { val = ui_state.name; } while (ui_state.generation.load () != g);" in open(tb_cc, "r", encoding="utf-8").read()) if os.path.exists(tb_cc) else False
+    check("TRIGGER_UI_SET seqlock reloads g inside loop and never freezes RT during concurrent cue_set_props + switches",
+          len(prop_errs) == 0 and s_after_sw > s_before_sw and not has_broken_seqlock,
+          f"errs={len(prop_errs)} advanced={s_after_sw - s_before_sw} has_broken_seqlock={has_broken_seqlock}")
+
     must("cue_set_global_quantize", {"quantize": "bar"})
     must("cue_stop", {"now": True})
     must("transport_stop")

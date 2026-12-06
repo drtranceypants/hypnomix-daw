@@ -535,8 +535,9 @@ Trigger::will_not_follow () const
 void \
 Trigger::set_ ## name (type val) \
 { \
-	unsigned int g = ui_state.generation.load(); \
-	do { ui_state.name = val; } while (!ui_state.generation.compare_exchange_strong (g, g+1)); \
+	ui_state.generation.fetch_add (1, std::memory_order_acq_rel); \
+	ui_state.name = val; \
+	ui_state.generation.fetch_add (1, std::memory_order_release); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -544,11 +545,13 @@ Trigger::set_ ## name (type val) \
 type \
 Trigger::name () const \
 { \
-	unsigned int g = ui_state.generation.load (); \
+	unsigned int g; \
 	type val; \
-\
-	do { val = ui_state.name; } while (ui_state.generation.load () != g); \
-\
+	do { \
+		g = ui_state.generation.load (std::memory_order_acquire); \
+		val = ui_state.name; \
+		std::atomic_thread_fence (std::memory_order_acquire); \
+	} while (ui_state.generation.load (std::memory_order_relaxed) != g); \
 	return val; \
 }
 
@@ -556,8 +559,9 @@ Trigger::name () const \
 void \
 Trigger::set_ ## name (type const & val) \
 { \
-	unsigned int g = ui_state.generation.load(); \
-	do { ui_state.name = val; } while (!ui_state.generation.compare_exchange_strong (g, g+1)); \
+	ui_state.generation.fetch_add (1, std::memory_order_acq_rel); \
+	ui_state.name = val; \
+	ui_state.generation.fetch_add (1, std::memory_order_release); \
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("trigger %1 property& cas-set: %2 gen %3\n", index(), _ ## name.property_name(), ui_state.generation.load())); \
 	send_property_change (Properties::name); /* EMIT SIGNAL */ \
 	_box.session().set_dirty (); \
@@ -565,11 +569,13 @@ Trigger::set_ ## name (type const & val) \
 type \
 Trigger::name () const \
 { \
-	unsigned int g = ui_state.generation.load (); \
+	unsigned int g; \
 	type val; \
-\
-	do { val = ui_state.name; } while (ui_state.generation.load () != g); \
-\
+	do { \
+		g = ui_state.generation.load (std::memory_order_acquire); \
+		val = ui_state.name; \
+		std::atomic_thread_fence (std::memory_order_acquire); \
+	} while (ui_state.generation.load (std::memory_order_relaxed) != g); \
 	return val; \
 }
 
