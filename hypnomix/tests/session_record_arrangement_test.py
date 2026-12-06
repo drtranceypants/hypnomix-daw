@@ -290,6 +290,25 @@ try:
           cap_trim.get("startSample") == 7 * BAR and cap_trim.get("lengthSamples") == BAR // 2,
           json.dumps(cap_trim))
 
+    # 5. Stop immediately canceling a queued launch (before bar boundary) writes 0 phantom regions
+    before_cancel_aud = len(get_regions(aud_id))
+    before_cancel_mid = len(get_regions(mid_id))
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    must("transport_locate_sample", {"sample": int(0.15 * BAR)})
+    must("transport_play")
+    time.sleep(0.05)
+    must("scene_launch", {"scene": 0})
+    must("transport_stop")
+    time.sleep(0.1)
+    st_cancel = must("transport_get_state")
+    after_cancel_aud = len(get_regions(aud_id))
+    after_cancel_mid = len(get_regions(mid_id))
+    check("Stop canceling a scene launch made just before it stays stopped and writes 0 phantom regions",
+          st_cancel.get("rolling") is False
+          and after_cancel_aud == before_cancel_aud
+          and after_cancel_mid == before_cancel_mid,
+          f"rolling={st_cancel.get('rolling')} aud={before_cancel_aud}->{after_cancel_aud} mid={before_cancel_mid}->{after_cancel_mid}")
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

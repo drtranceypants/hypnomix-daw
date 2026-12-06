@@ -10018,9 +10018,9 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 			return jsonrpc_error (id, -32602, "The slot is empty (cue_stop stops a track's clip)");
 		}
 		tg_ref = tg;
-		/* bang = a click on the slot; also request_roll immediately when stopped so audio starts on cycle 1 */
+		/* bang = a click on the slot; also request_roll immediately when stopped and settled so audio starts on cycle 1 */
 		tg->bang (v);
-		if (!sess->transport_state_rolling ()) {
+		if (sess->transport_stopped () && !sess->transport_work_pending ()) {
 			sess->request_roll ();
 		}
 		if (!wait_cycle) {

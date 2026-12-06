@@ -5618,7 +5618,13 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		_arr_rec_last_end_sample = 0;
 	}
 
-	const bool rec_arr_regions = (speed > 0.0) && _cue_record_regions.load () && (_cue_recording.load () || _session.actively_recording ());
+	/* Hypnomix: while the transport declicks to a stop (f1a779c5c0), a stop
+	 * cancels any cue/scene launch made just before it; stop recording spans
+	 * cleanly at the start of declick and never latch Session precedence or
+	 * open phantom regions during declick.
+	 */
+	const bool stopping_transport = _session.transport_stopped_or_stopping () && !_session.transport_stopped ();
+	const bool rec_arr_regions = (speed > 0.0) && !stopping_transport && _cue_record_regions.load () && (_cue_recording.load () || _session.actively_recording ());
 	auto close_arr_rec_span = [this] (samplepos_t at_s) {
 		if (_arr_rec_slot >= 0) {
 			const samplepos_t stop_s = (_arr_rec_last_end_sample > 0 && at_s < _arr_rec_last_end_sample) ? _arr_rec_last_end_sample : at_s;
@@ -5671,7 +5677,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 * our corresponding slot
 	 */
 
-	if (_active_scene >= 0) {
+	if (_active_scene >= 0 && !stopping_transport) {
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("tb noticed active scene %1\n", _active_scene));
 		if (_active_scene < (int32_t) all_triggers.size()) {
 			if (!all_triggers[_active_scene]->cue_isolated()) {
@@ -5682,7 +5688,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 					all_triggers[_active_scene]->bang ();
 				} else {
 					stop_all_quantized ();  //empty slot, this should work as a Stop for the running clips
-					if (_active_slots > 0) {
+					if (_active_slots > 0 && !_session.transport_stopped_or_stopping ()) {
 						_started_playing.store (true);
 					}
 
@@ -6394,6 +6400,7 @@ TriggerBox::realtime_handle_transport_stopped ()
 
 	Processor::realtime_handle_transport_stopped ();
 	stop_all ();
+	_active_scene = -1;
 	_currently_playing = 0;
 	_actively_playing.store (false);
 	_started_playing.store (false);

@@ -296,6 +296,25 @@ try:
     check("Stop + Back to Arrangement + restart rolls Drums Arrangement immediately (> -20 dB)",
           pk_end > -20.0, f"pk={pk_end:.1f} dB")
 
+    # 7. Stop immediately after a queued launch from settled stopped state cancels the launch without latching leftArrangement
+    mcp("transport_stop")
+    mcp("cue_back_to_arrangement")
+    mcp("transport_locate_sample", {"sample": 20 * BAR + 4096})
+    time.sleep(0.1)  # let locate settle into Stopped
+    mcp("scene_launch", {"scene": 1})
+    mcp("transport_stop")
+    time.sleep(0.15)
+    cl_can = mcp("cue_list", {"track_id": drums})
+    td_can = cl_can["tracks"][0]
+    info_can = mcp("track_get_info", {"id": drums})
+    check("Stop canceling a scene launch made just before it stays stopped and does not latch leftArrangement",
+          cl_can.get("rolling") is False
+          and td_can.get("playingSlot") == -1
+          and td_can.get("leftArrangement") is False
+          and td_can.get("cueOverridesDisk") is False
+          and info_can.get("leftArrangement") is False,
+          f"rolling={cl_can.get('rolling')} slot={td_can.get('playingSlot')} flags={td_can.get('leftArrangement')}/{td_can.get('cueOverridesDisk')}")
+
     mcp("transport_stop")
 
 finally:
