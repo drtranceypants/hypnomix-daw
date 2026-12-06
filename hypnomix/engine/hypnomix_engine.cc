@@ -50,6 +50,10 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <typeinfo>
+#ifndef _WIN32
+#include <cxxabi.h>
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -515,15 +519,41 @@ on_plugin_hang (const char* plugin_id)
  * an abort. On the main loop, glibmm hands it to on_main_loop_exception (inside its catch block); on any
  * other thread (e.g. the MCP service thread) it reaches std::terminate. */
 static string
+demangle_type (const char* mangled)
+{
+	if (!mangled) {
+		return "(unknown)";
+	}
+#ifndef _WIN32
+	int   status = 0;
+	char* dem    = abi::__cxa_demangle (mangled, nullptr, nullptr, &status);
+	if (status == 0 && dem) {
+		string out (dem);
+		free (dem);
+		return out;
+	}
+	if (dem) {
+		free (dem);
+	}
+#endif
+	return mangled;
+}
+
+static string
 current_exception_text ()
 {
 	try {
 		throw;
 	} catch (std::exception const& e) {
-		return e.what ();
+		return demangle_type (typeid (e).name ()) + ": " + e.what ();
 	} catch (Glib::Exception const& e) {
-		return e.what ();
+		return demangle_type (typeid (e).name ()) + ": " + e.what ();
 	} catch (...) {
+#ifndef _WIN32
+		if (std::type_info const* ti = abi::__cxa_current_exception_type ()) {
+			return demangle_type (ti->name ()) + " (not a std::exception)";
+		}
+#endif
 		return "an exception that is not a std::exception";
 	}
 }
@@ -537,13 +567,27 @@ on_main_loop_exception ()
 static void
 on_terminate ()
 {
-	const bool main = pthread_equal (pthread_self (), main_thread);
-	string     what = "std::terminate was called";
+	const bool main       = pthread_equal (pthread_self (), main_thread);
+	const int  stop_state = stopping_by.load ();
+	string     what       = "std::terminate was called";
 	if (std::current_exception ()) {
 		what = "uncaught exception on " + string (main ? "the main thread" : "a worker thread") + ": " + current_exception_text ();
 	}
+	/* Always log the exception type and message to stderr first, including when
+	 * main () is already shutting down (stopping_by == 2) and recover_and_exit ()
+	 * returns without logging. */
+	std::cerr << "[ERROR]: hypnomix-engine terminate (stopping_by=" << stop_state << "): " << what << std::endl;
+	std::cerr.flush ();
 	recover_and_exit (EXIT_EXCEPTION, what);
-	abort (); /* main () is already shutting down: fail as before */
+	/* Safety net: recover_and_exit () returns only when stopping_by == 2 (main ()
+	 * is already tearing down on quit, after any requested save). Exit 0 instead
+	 * of abort () so the app never sees a crash on quit; terminate outside
+	 * shutdown is never masked because recover_and_exit () exits 70 above. */
+	if (stopping_by.load () == 2) {
+		fflush (stdout);
+		::_exit (0);
+	}
+	abort ();
 }
 
 /* HYPNOMIX_ENGINE_CHECK_THREADS=1 (tests): the session's own signals for edits (routes added, undo history,
