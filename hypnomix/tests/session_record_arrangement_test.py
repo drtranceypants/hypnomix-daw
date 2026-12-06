@@ -440,6 +440,42 @@ try:
     must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "bar"})
     must("cue_set_props", {"track_id": mid_id, "slot": 0, "quantize": "bar"})
 
+    # 8. Ring overflow safety (Finding 5): exceeding ring capacity must drop & count cleanly
+    #    (never stretching the last region to fallback_end) and report droppedRecordingEvents in cue_list & log.
+    clear_track_regions(aud_id)
+    clear_track_regions(mid_id)
+    must("tempo_set_points", {"points": [{"bar": 1, "bpm": 400}], "mode": "replace-all"})
+    must("cue_set_props", {
+        "track_id": aud_id, "slot": 0,
+        "launch_style": "repeat", "quantize": "thirtysecond", "stretchable": False,
+    })
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    must("transport_locate_sample", {"sample": 0})
+    must("cue_launch", {"track_id": aud_id, "slot": 0})
+    wait_sample_past(int(10.2 * SR))  # ~544 repeats at 900 samples/repeat (> 511 pairs)
+    cl_ovf = must("cue_list", {"track_id": aud_id})
+    must("cue_stop", {"track_id": aud_id, "now": True})
+    must("transport_stop")
+    must("session_set_cue_record", {"enabled": False, "flush": False})
+    ovf_regs = get_regions(aud_id)
+    ovf_lens = [r["lengthSamples"] for r in ovf_regs]
+    max_ovf_len = max(ovf_lens) if ovf_lens else 0
+    dropped_top = cl_ovf.get("droppedRecordingEvents", -1)
+    dropped_tr = cl_ovf["tracks"][0].get("droppedRecordingEvents", -1)
+    log_ovf = open(log_path, "r", encoding="utf-8", errors="replace").read()
+    check("Ring overflow drops & counts cleanly without stretching final region (reported in cue_list + log)",
+          len(ovf_regs) >= 250
+          and max_ovf_len <= 1800
+          and dropped_top > 0
+          and dropped_tr > 0
+          and "dropped" in log_ovf.lower(),
+          f"n={len(ovf_regs)} max_len={max_ovf_len} last3={ovf_lens[-3:]} dropped_top={dropped_top} dropped_tr={dropped_tr}")
+    must("tempo_set_points", {"points": [{"bar": 1, "bpm": 120}], "mode": "replace-all"})
+    must("cue_set_props", {
+        "track_id": aud_id, "slot": 0,
+        "launch_style": "oneshot", "quantize": "bar", "stretchable": True,
+    })
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

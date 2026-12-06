@@ -9521,6 +9521,7 @@ hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> cons
 	   << ",\"leftArrangement\":" << (left_arr ? "true" : "false")
 	   << ",\"cueOverridesDisk\":" << (cue_ov ? "true" : "false")
 	   << ",\"sessionDiffersFromArrangement\":" << (differs ? "true" : "false")
+	   << ",\"droppedRecordingEvents\":" << box->arr_rec_dropped ()
 	   << ",\"slotCount\":" << ARDOUR::TriggerBox::default_triggers_per_box
 	   << ",\"slots\":[";
 	bool first = true;
@@ -9561,10 +9562,12 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		std::ostringstream ss;
 		int clips = 0, playing = 0;
 		bool any_session_differs = false;
+		uint64_t total_dropped_rec = 0;
 		for (size_t i = 0; i < tracks.size (); ++i) {
 			if (tracks[i]->left_arrangement () || tracks[i]->cue_overrides_disk ()) {
 				any_session_differs = true;
 			}
+			total_dropped_rec += tracks[i]->triggerbox ()->arr_rec_dropped ();
 		}
 		ss << "{\"rolling\":" << (sess->transport_rolling () ? "true" : "false")
 		   << ",\"sample\":" << sess->transport_sample ()
@@ -9577,6 +9580,7 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		   << ",\"arrangementRecording\":" << (sess->actively_recording () ? "true" : "false")
 		   << ",\"writeRegions\":" << (ARDOUR::TriggerBox::cue_record_regions () ? "true" : "false")
 		   << ",\"writeMarkers\":" << (ARDOUR::TriggerBox::cue_record_markers () ? "true" : "false")
+		   << ",\"droppedRecordingEvents\":" << total_dropped_rec
 		   << ",\"tracks\":[";
 		for (size_t i = 0; i < tracks.size (); ++i) {
 			std::shared_ptr<ARDOUR::TriggerBox> box = tracks[i]->triggerbox ();

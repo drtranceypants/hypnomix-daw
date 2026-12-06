@@ -3903,6 +3903,7 @@ PBD::Mutex TriggerBox::_ui_loop_mutex;
 PBD::EventLoop* TriggerBox::_ui_event_loop (nullptr);
 std::shared_ptr<std::atomic<bool>> TriggerBox::_ui_session_alive;
 std::atomic<int> TriggerBox::_pending_arr_flushes (0);
+std::atomic<uint64_t> TriggerBox::_arr_rec_gen (1);
 std::atomic<uint64_t> TriggerBox::_global_quantization_packed ((uint64_t (uint16_t (1)) << 48));
 
 Temporal::BBT_Offset
@@ -4021,12 +4022,15 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, requests (1024)
 	, _arm_info (nullptr)
 	, _gui_feed_fifo (std::min<size_t> (64000, std::max<size_t> (s.sample_rate() / 10, 2 * AudioEngine::instance()->raw_buffer_size (DataType::MIDI))))
-	, _arr_rec_events (512)
+	, _arr_rec_events (1024)
 	, _arr_rec_slot (-1)
 	, _arr_rec_loop_cnt (0)
 	, _arr_rec_last_process_index (0)
 	, _arr_rec_last_end_sample (0)
-	, _arr_rec_reset_req (false)
+	, _arr_rec_open_gen (0)
+	, _arr_rec_min_gen (1)
+	, _arr_rec_dropped (0)
+	, _arr_rec_dropped_logged (0)
 {
 	set_display_to_user (false);
 
@@ -5702,7 +5706,8 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	maybe_capture (bufs, start_sample, end_sample, speed, nframes);
 
-	if (_arr_rec_reset_req.exchange (false)) {
+	const uint64_t rec_gen = _arr_rec_gen.load ();
+	if (_arr_rec_slot >= 0 && _arr_rec_open_gen != rec_gen) {
 		_arr_rec_slot = -1;
 		_arr_rec_last_process_index = 0;
 		_arr_rec_last_end_sample = 0;
@@ -5719,8 +5724,10 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	auto close_arr_rec_span = [this] (samplepos_t at_s) {
 		if (_arr_rec_slot >= 0) {
 			const samplepos_t stop_s = (_arr_rec_last_end_sample > 0 && at_s < _arr_rec_last_end_sample) ? _arr_rec_last_end_sample : at_s;
-			CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop);
-			_arr_rec_events.write (&ev, 1);
+			CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop, _arr_rec_open_gen);
+			if (_arr_rec_events.write (&ev, 1) != 1) {
+				_arr_rec_dropped.fetch_add (1);
+			}
 			_arr_rec_slot = -1;
 			_arr_rec_last_process_index = 0;
 			_arr_rec_last_end_sample = 0;
@@ -6136,16 +6143,27 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 				}
 
 				if (_arr_rec_slot < 0) {
-					samplepos_t clip_off = 0;
-					if (rec_state_pre != Trigger::WaitingToStart && rec_pi_pre > 0) {
-						clip_off = rec_pi_pre;
-					} else if (rec_pi_post > (samplepos_t) frames_covered) {
-						clip_off = rec_pi_post - (samplepos_t) frames_covered;
+					/* Reserve at least 2 slots (Start + matching Stop) so ring overflow
+					 * drops and counts the new span rather than leaving an unclosed Start
+					 * that stretches to fallback_end. */
+					if (_arr_rec_events.write_space () >= 2) {
+						samplepos_t clip_off = 0;
+						if (rec_state_pre != Trigger::WaitingToStart && rec_pi_pre > 0) {
+							clip_off = rec_pi_pre;
+						} else if (rec_pi_post > (samplepos_t) frames_covered) {
+							clip_off = rec_pi_post - (samplepos_t) frames_covered;
+						}
+						CueRegionEvent ev (rec_cur_slot, span_start, clip_off, CueRegionEvent::Start, rec_gen);
+						if (_arr_rec_events.write (&ev, 1) == 1) {
+							_arr_rec_slot = rec_cur_slot;
+							_arr_rec_loop_cnt = rec_loop_pre;
+							_arr_rec_open_gen = rec_gen;
+						} else {
+							_arr_rec_dropped.fetch_add (1);
+						}
+					} else {
+						_arr_rec_dropped.fetch_add (1);
 					}
-					CueRegionEvent ev (rec_cur_slot, span_start, clip_off, CueRegionEvent::Start);
-					_arr_rec_events.write (&ev, 1);
-					_arr_rec_slot = rec_cur_slot;
-					_arr_rec_loop_cnt = rec_loop_pre;
 				}
 
 				_arr_rec_last_end_sample = span_end;
@@ -6482,8 +6500,10 @@ TriggerBox::realtime_handle_transport_stopped ()
 {
 	if (_arr_rec_slot >= 0) {
 		const samplepos_t stop_s = (_arr_rec_last_end_sample > 0) ? _arr_rec_last_end_sample : _session.transport_sample ();
-		CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop);
-		_arr_rec_events.write (&ev, 1);
+		CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop, _arr_rec_open_gen);
+		if (_arr_rec_events.write (&ev, 1) != 1) {
+			_arr_rec_dropped.fetch_add (1);
+		}
 		_arr_rec_slot = -1;
 		_arr_rec_last_process_index = 0;
 		_arr_rec_last_end_sample = 0;
@@ -6503,14 +6523,13 @@ TriggerBox::realtime_handle_transport_stopped ()
 }
 
 void
-TriggerBox::drain_arrangement_record_events (std::vector<CueRegionEvent>& out, bool reset_open_if_pending)
+TriggerBox::drain_arrangement_record_events (std::vector<CueRegionEvent>& out)
 {
 	CueRegionEvent ev;
 	while (_arr_rec_events.read (&ev, 1) == 1) {
-		out.push_back (ev);
-	}
-	if (reset_open_if_pending) {
-		_arr_rec_reset_req.store (true);
+		if (ev.gen >= _arr_rec_min_gen) {
+			out.push_back (ev);
+		}
 	}
 }
 
@@ -6573,7 +6592,16 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 	const bool      use_pou = punch && session.config.get_punch_out ();
 
 	std::shared_ptr<RouteList const> rl = session.get_routes ();
-	std::vector<TrackSpans>          all_track_spans;
+	if (!rl) {
+		return 0;
+	}
+
+	/* Advance recording generation before draining so any late in-flight RT
+	 * Start event stamped with the previous generation will be ignored on
+	 * future flushes instead of leaking an orphaned Start. */
+	const uint64_t next_gen = _arr_rec_gen.fetch_add (1) + 1;
+
+	std::vector<TrackSpans> all_track_spans;
 
 	for (auto const& r : *rl) {
 		std::shared_ptr<Track> tr = std::dynamic_pointer_cast<Track> (r);
@@ -6581,12 +6609,17 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 			continue;
 		}
 		std::shared_ptr<TriggerBox> box = tr->triggerbox ();
-		if (!box->has_arrangement_record_events ()) {
-			continue;
+
+		const uint64_t dropped = box->_arr_rec_dropped.load ();
+		if (dropped > box->_arr_rec_dropped_logged) {
+			warning << string_compose (_("TriggerBox (%1): dropped %2 Session-to-Arrangement recording event(s) due to ring overflow"),
+			                           tr->name (), dropped - box->_arr_rec_dropped_logged) << endmsg;
+			box->_arr_rec_dropped_logged = dropped;
 		}
 
 		std::vector<CueRegionEvent> raw;
-		box->drain_arrangement_record_events (raw, false);
+		box->drain_arrangement_record_events (raw);
+		box->_arr_rec_min_gen = next_gen;
 		if (raw.empty ()) {
 			continue;
 		}
@@ -6605,8 +6638,8 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 						ts.spans.push_back (cur_span);
 					}
 				}
-				open                 = true;
-				cur_span.slot        = ev.slot;
+				open                  = true;
+				cur_span.slot         = ev.slot;
 				cur_span.start_sample = ev.when;
 				cur_span.end_sample   = ev.when;
 				cur_span.clip_offset  = std::max<samplepos_t> (0, ev.clip_offset);
@@ -6622,9 +6655,7 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 		}
 
 		if (open) {
-			/* Recording was stopped/disabled while rolling: close the open span at fallback_end
-			 * and tell the RT thread not to emit a duplicate span for it. */
-			box->_arr_rec_reset_req.store (true);
+			/* Recording was stopped/disabled while rolling: close the open span at fallback_end. */
 			cur_span.end_sample = std::max (cur_span.start_sample, fallback_end);
 			if (cur_span.end_sample > cur_span.start_sample) {
 				ts.spans.push_back (cur_span);
@@ -6676,6 +6707,7 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 
 		pl->clear_changes ();
 		pl->clear_owned_changes ();
+		pl->freeze ();
 		bool track_modified = false;
 
 		for (auto const& sp : ts.spans) {
@@ -6773,6 +6805,7 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 			}
 		}
 
+		pl->thaw ();
 		if (track_modified) {
 			pl->rdiff_and_add_command (&session);
 		}

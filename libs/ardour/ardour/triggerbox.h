@@ -870,10 +870,11 @@ struct CueRegionEvent {
 	samplepos_t when;
 	samplepos_t clip_offset;
 	Kind        kind;
+	uint64_t    gen;
 
-	CueRegionEvent () : slot (-1), when (0), clip_offset (0), kind (Stop) {}
-	CueRegionEvent (int32_t s, samplepos_t w, samplepos_t off, Kind k)
-		: slot (s), when (w), clip_offset (off), kind (k) {}
+	CueRegionEvent () : slot (-1), when (0), clip_offset (0), kind (Stop), gen (0) {}
+	CueRegionEvent (int32_t s, samplepos_t w, samplepos_t off, Kind k, uint64_t g = 0)
+		: slot (s), when (w), clip_offset (off), kind (k), gen (g) {}
 };
 
 struct SlotArmInfo {
@@ -922,7 +923,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static void set_cue_record_markers (bool yn) { _cue_record_markers.store (yn); }
 
 	bool has_arrangement_record_events () const { return _arr_rec_events.read_space () > 0; }
-	void drain_arrangement_record_events (std::vector<CueRegionEvent>& out, bool reset_open_if_pending = false);
+	uint64_t arr_rec_dropped () const { return _arr_rec_dropped.load (); }
 	static int flush_arrangement_regions (Session& session, samplepos_t fallback_end);
 	static void request_flush_arrangement_regions (Session& session, samplepos_t fallback_end);
 	static bool arr_rec_flush_pending ();
@@ -1253,12 +1254,19 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static uint64_t _stop_seen_prev2;
 	static void maybe_request_roll (Session&);
 
+	static std::atomic<uint64_t>    _arr_rec_gen;
+
+	void drain_arrangement_record_events (std::vector<CueRegionEvent>& out);
+
 	PBD::RingBuffer<CueRegionEvent> _arr_rec_events;
 	int32_t                         _arr_rec_slot;
 	uint32_t                        _arr_rec_loop_cnt;
 	samplepos_t                     _arr_rec_last_process_index;
 	samplepos_t                     _arr_rec_last_end_sample;
-	std::atomic<bool>               _arr_rec_reset_req;
+	uint64_t                        _arr_rec_open_gen;
+	uint64_t                        _arr_rec_min_gen;
+	std::atomic<uint64_t>           _arr_rec_dropped;
+	uint64_t                        _arr_rec_dropped_logged;
 };
 
 class TriggerReference
