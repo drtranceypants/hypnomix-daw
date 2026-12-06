@@ -681,6 +681,11 @@ protected:
 	RouteCommentEditor*  _comment_editor_window;
 
 	bool           _have_internal_generator;
+	/* Hypnomix: true while this track's TriggerBox has a slot playing or
+	 * waiting to start; written by the process thread right after the
+	 * TriggerBox runs, read by monitoring_state () from any thread.
+	 */
+	std::atomic<bool> _cue_overrides_disk;
 	DataType       _default_type;
 	InstrumentInfo _instrument_info;
 	bool           _instrument_fanned_out;
