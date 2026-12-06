@@ -3805,6 +3805,8 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, _active_scene (-1)
 	, _active_slots (0)
 	, _recount_slots (false)
+	, _overrides_disk (false)
+	, _session_differs (false)
 	, _locate_armed (false)
 	, _cancel_locate_armed (false)
 	, _fast_forwarding (false)
@@ -4851,6 +4853,20 @@ TriggerBox::stop_all_immediately ()
 }
 
 void
+TriggerBox::back_to_arrangement ()
+{
+	/* Hypnomix: hand this track back to its Arrangement playlist without
+	 * stopping the transport. Clear the latches immediately so UI/MCP queries
+	 * and Auto-monitoring see it right away, and stop any active/queued clip
+	 * on the next RT cycle.
+	 */
+	_requests.back_to_arrangement.store (true);
+	_requests.stop_all.store (true);
+	_session_differs.store (false);
+	_overrides_disk.store (false);
+}
+
+void
 TriggerBox::clear_all_triggers ()
 {
 	for (uint64_t n = 0; n < all_triggers.size(); ++n) {
@@ -5302,10 +5318,24 @@ TriggerBox::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_samp
 		}
 		const bool was_empty = (_active_slots == 0);
 		_active_slots = n;
+		if (n == 0) {
+			_session_differs.store (false);
+		}
 		if (was_empty != (n == 0)) {
 			EmptyStatusChanged (); /* EMIT SIGNAL */
 		}
 	}
+
+	/* Hypnomix: publish whether this track overrides Arrangement (disk)
+	 * playback when this cycle ends (either a clip is playing/waiting or
+	 * Session precedence is latched until Back to Arrangement).
+	 */
+	struct OverridesDisk {
+		TriggerBox& tb;
+		~OverridesDisk () {
+			tb._overrides_disk.store (tb._currently_playing != 0 || tb._session_differs.load ());
+		}
+	} overrides_disk_guard { *this };
 
 	/* STEP ONE: are we actually active? */
 
@@ -5403,11 +5433,18 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		close_arr_rec_span (start_sample);
 	}
 
+	const bool back_to_arr = _requests.back_to_arrangement.exchange (false);
 	bool allstop = _requests.stop_all.exchange (false);
+	if (back_to_arr) {
+		allstop = true;
+		_session_differs.store (false);
+		_active_scene = -1;
+		_locate_armed = false;
+	}
 	bool    was_recorded;
 	int32_t cue_bang = _session.first_cue_within (start_sample, end_sample, was_recorded);
 
-	if (!_cue_recording || !was_recorded) {
+	if (!back_to_arr && (!_cue_recording || !was_recorded)) {
 
 		if (cue_bang == CueRecord::stop_all) {
 
@@ -5444,6 +5481,9 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 					all_triggers[_active_scene]->bang ();
 				} else {
 					stop_all_quantized ();  //empty slot, this should work as a Stop for the running clips
+					if (_active_slots > 0) {
+						_session_differs.store (true);
+					}
 
 					//TODO:  can we set a flag so the UI reports that we are stopping?
 				}
@@ -5500,6 +5540,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		if ((_currently_playing = get_next_trigger()) != 0) {
 			maybe_swap_pending (_currently_playing->index());
 			_currently_playing->startup (bufs, 0);
+			_session_differs.store (true);
 			send_property_change (Properties::currently_playing);
 			active_trigger_boxes.fetch_add (1);
 		}
@@ -5510,6 +5551,15 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	if (allstop) {
 		stop_all ();
+		if (back_to_arr) {
+			if (_currently_playing) {
+				close_arr_rec_span (start_sample);
+				_currently_playing->shutdown (bufs, 0);
+				_currently_playing = 0;
+				send_property_change (Properties::currently_playing);
+			}
+			_session_differs.store (false);
+		}
 	}
 
 	if (_locate_armed && _cancel_locate_armed) {

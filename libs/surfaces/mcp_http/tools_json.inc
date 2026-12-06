@@ -5990,6 +5990,25 @@ R"mcp({
       }
     },
     {
+      "name": "cue_back_to_arrangement",
+      "title": "Back to Arrangement",
+      "description": "Return all tracks (or one track when track_id is given) from Session view precedence back to their Arrangement playlists without stopping the transport. Stops any active or queued Session clips on the target track(s) and clears their sessionDiffersFromArrangement latch. Alias: session_back_to_arrangement.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Optional track id (decimal string from tracks_list). Omit to return every track to the Arrangement."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "scene_launch",
       "title": "Launch Scene",
       "description": "Launch a scene: every track's clip in that slot row starts on its quantization (a track whose slot in the row is empty stops its clip; cue-isolated slots are left alone). Starts the transport if it is stopped. Refused (-32003) while an export runs.",

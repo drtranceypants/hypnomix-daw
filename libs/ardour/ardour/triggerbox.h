@@ -944,6 +944,18 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool empty() const { return _active_slots == 0; }
 	PBD::Signal<void()> EmptyStatusChanged;
 
+	/* Hypnomix: per-track Session-vs-Arrangement precedence.
+	 * _session_differs latches true once a Session clip launches on this track
+	 * (or an empty scene stop-slot is launched on a track with clips) and stays
+	 * true after clips stop until back_to_arrangement() is called or all slots
+	 * are cleared. overrides_disk() is true whenever a clip is playing/queued
+	 * or _session_differs is set (read by Route::monitoring_state on
+	 * claude/silent-cues). Both are safe to read from any thread.
+	 */
+	bool overrides_disk () const { return _overrides_disk.load (); }
+	bool session_differs () const { return _session_differs.load (); }
+	void back_to_arrangement ();
+
 	/* Hypnomix: a slot was emptied outside the RT pending-swap path (a
 	 * stopped trigger cleared from the UI): recount the playable slots in
 	 * the next process cycle so empty() (and with it Arrangement playback)
@@ -1078,8 +1090,9 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
   private:
 	struct Requests {
 		std::atomic<bool> stop_all;
+		std::atomic<bool> back_to_arrangement;
 
-		Requests () : stop_all (false) {}
+		Requests () : stop_all (false), back_to_arrangement (false) {}
 	};
 
 	static Temporal::BBT_Offset _assumed_trigger_duration;
@@ -1099,6 +1112,8 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	int32_t                  _active_scene;
 	int32_t                  _active_slots;
 	std::atomic<bool>        _recount_slots;
+	std::atomic<bool>        _overrides_disk;
+	std::atomic<bool>        _session_differs;
 	bool                     _locate_armed;
 	bool                     _cancel_locate_armed;
 	bool                     _fast_forwarding;

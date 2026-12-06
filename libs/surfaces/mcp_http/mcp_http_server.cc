@@ -303,7 +303,8 @@ canonical_tool_name (std::string tool_name)
 		{"midi_note/add_bbt", "midi_note/add"},
 		{"midi_note/import_json_into_region", "midi_note/import_json"},
 		{"midi_note/import_json_to_new_region_samples", "midi_note/import_json"},
-		{"midi_note/import_json_to_new_region_bbt", "midi_note/import_json"}
+		{"midi_note/import_json_to_new_region_bbt", "midi_note/import_json"},
+		{"session/back_to_arrangement", "cue/back_to_arrangement"}
 	};
 
 	const struct {
@@ -9450,6 +9451,7 @@ hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> cons
 	   << ",\"cueVisible\":" << (tr->presentation_info ().trigger_track () ? "true" : "false")
 	   << ",\"playingSlot\":" << (cur ? (int) cur->index () : -1)
 	   << ",\"queuedSlot\":" << (nxt ? (int) nxt->index () : -1)
+	   << ",\"sessionDiffersFromArrangement\":" << ((box->session_differs () || cur != 0) ? "true" : "false")
 	   << ",\"slotCount\":" << ARDOUR::TriggerBox::default_triggers_per_box
 	   << ",\"slots\":[";
 	bool first = true;
@@ -9489,10 +9491,18 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		}
 		std::ostringstream ss;
 		int clips = 0, playing = 0;
+		bool any_session_differs = false;
+		for (size_t i = 0; i < tracks.size (); ++i) {
+			std::shared_ptr<ARDOUR::TriggerBox> box = tracks[i]->triggerbox ();
+			if (box->session_differs () || box->currently_playing () != 0) {
+				any_session_differs = true;
+			}
+		}
 		ss << "{\"rolling\":" << (sess->transport_rolling () ? "true" : "false")
 		   << ",\"sample\":" << sess->transport_sample ()
 		   << ",\"sampleRate\":" << (long long) sess->sample_rate ()
 		   << ",\"scenes\":" << ARDOUR::TriggerBox::default_triggers_per_box
+		   << ",\"sessionDiffersFromArrangement\":" << (any_session_differs ? "true" : "false")
 		   << ",\"tracks\":[";
 		for (size_t i = 0; i < tracks.size (); ++i) {
 			std::shared_ptr<ARDOUR::TriggerBox> box = tracks[i]->triggerbox ();
@@ -9959,6 +9969,95 @@ hx_cue_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		return hx_result (id, now ? "The track's clip stopped" : "The track's clip stops at its quantization",
 		                  std::string ("{\"trackId\":\"") + json_escape (tid) + "\",\"now\":" + (now ? "true" : "false") + "}");
 	});
+}
+
+static std::string
+hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	const std::string tid = hx_route_id_arg (root);
+	if (!tid.empty ()) {
+		std::string err;
+		if (!hx_cue_track (session, root, err)) {
+			return jsonrpc_error (id, -32602, err);
+		}
+	}
+	ARDOUR::Session* sess = &session;
+	std::vector<std::string> cleared_ids;
+	bool had_playing = false;
+	std::string step1 = hx_run_on_ui (loop, id, 10000, [sess, tid, id, &cleared_ids, &had_playing] () -> std::string {
+		if (!tid.empty ()) {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+			if (!t || !t->triggerbox ()) {
+				return jsonrpc_error (id, -32000, "The track went away");
+			}
+			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+			if (box->currently_playing ()) {
+				had_playing = true;
+			}
+			if (box->session_differs () || box->currently_playing ()) {
+				cleared_ids.push_back (t->id ().to_s ());
+			}
+			box->back_to_arrangement ();
+			return "ok";
+		}
+		for (auto const& r : hx_ordered_routes (*sess)) {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+			if (!t || !t->triggerbox ()) {
+				continue;
+			}
+			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
+			if (box->currently_playing ()) {
+				had_playing = true;
+			}
+			if (box->session_differs () || box->currently_playing ()) {
+				cleared_ids.push_back (t->id ().to_s ());
+			}
+			box->back_to_arrangement ();
+		}
+		return "ok";
+	});
+	if (step1 != "ok") {
+		return step1;
+	}
+	/* If any target track had an active clip, wait briefly (<= 30 ms) for the RT cycle to drop _currently_playing */
+	if (had_playing) {
+		const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (35);
+		while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+			bool still_playing = false;
+			for (auto const& cid : cleared_ids) {
+				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, cid));
+				if (t && t->triggerbox () && t->triggerbox ()->currently_playing ()) {
+					still_playing = true;
+					break;
+				}
+			}
+			if (!still_playing) {
+				break;
+			}
+			std::this_thread::sleep_for (std::chrono::milliseconds (2));
+		}
+	}
+	bool any_differs = false;
+	for (auto const& r : hx_ordered_routes (session)) {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+		if (t && t->triggerbox () && (t->triggerbox ()->session_differs () || t->triggerbox ()->currently_playing ())) {
+			any_differs = true;
+			break;
+		}
+	}
+	std::ostringstream ss;
+	ss << "{\"all\":" << (tid.empty () ? "true" : "false");
+	if (!tid.empty ()) {
+		ss << ",\"trackId\":\"" << json_escape (tid) << "\"";
+	}
+	ss << ",\"tracksCleared\":[";
+	for (size_t i = 0; i < cleared_ids.size (); ++i) {
+		ss << (i ? "," : "") << "\"" << json_escape (cleared_ids[i]) << "\"";
+	}
+	ss << "],\"rolling\":" << (session.transport_rolling () ? "true" : "false")
+	   << ",\"sessionDiffersFromArrangement\":" << (any_differs ? "true" : "false")
+	   << "}";
+	return hx_result (id, tid.empty () ? "All tracks returned to Arrangement" : "Track returned to Arrangement", ss.str ());
 }
 
 static std::string
@@ -10471,7 +10570,7 @@ static bool
 dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	/* like transport_*: launching rolls the transport, which would cut a running bounce short */
-	if (tool_name == "cue/launch" || tool_name == "cue/stop" || tool_name == "scene/launch") {
+	if (tool_name == "cue/launch" || tool_name == "cue/stop" || tool_name == "cue/back_to_arrangement" || tool_name == "scene/launch") {
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		if (hx_export_active) {
 			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): clips cannot be launched or stopped until it finishes; check export_status");
@@ -10488,6 +10587,8 @@ dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop,
 		response = hx_cue_launch (session, loop, root, id);
 	} else if (tool_name == "cue/stop") {
 		response = hx_cue_stop (session, loop, root, id);
+	} else if (tool_name == "cue/back_to_arrangement") {
+		response = hx_cue_back_to_arrangement (session, loop, root, id);
 	} else if (tool_name == "scene/launch") {
 		response = hx_scene_launch (session, loop, root, id);
 	} else if (tool_name == "ab/list") {
