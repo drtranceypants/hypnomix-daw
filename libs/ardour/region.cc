@@ -1556,7 +1556,7 @@ Region::_set_state (const XMLNode& node, int version, PropertyChange& what_chang
 	 * punches/capture passes were carried out.
 	 */
 
-	if (!_sources.empty() && _type == DataType::AUDIO) {
+	if (!_sources.empty() && _type == DataType::AUDIO && !length_may_exceed_source ()) {
 		/* both region and source length must be audio time for this to
 		   actually be a case of a destructive track/region. And also
 		   for the operator>() in the 3rd conditional clause to be
@@ -1964,7 +1964,7 @@ Region::source_length (uint32_t n) const
 bool
 Region::verify_length (timecnt_t& len)
 {
-	if (source() && source()->length_mutable()) {
+	if ((source() && source()->length_mutable()) || length_may_exceed_source ()) {
 		return true;
 	}
 
@@ -1984,7 +1984,7 @@ Region::verify_length (timecnt_t& len)
 bool
 Region::verify_start_and_length (timepos_t const & new_start, timecnt_t& new_length)
 {
-	if (source() && source()->length_mutable()) {
+	if ((source() && source()->length_mutable()) || length_may_exceed_source ()) {
 		return true;
 	}
 
@@ -2002,7 +2002,7 @@ Region::verify_start_and_length (timepos_t const & new_start, timecnt_t& new_len
 bool
 Region::verify_start (timepos_t const & pos)
 {
-	if (source() && source()->length_mutable()) {
+	if ((source() && source()->length_mutable()) || length_may_exceed_source ()) {
 		return true;
 	}
 

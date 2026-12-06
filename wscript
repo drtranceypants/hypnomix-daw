@@ -401,6 +401,7 @@ children = [
         'libs/plugins/hx-reverb.lv2',
         'libs/plugins/hx-deess.lv2',
         'libs/plugins/hx-probe.lv2',
+        'libs/plugins/hx-simpler.lv2',
         'libs/plugins/hx-sampler.lv2',
         #'libs/plugins/a-vapor.lv2',
         # arch independent data

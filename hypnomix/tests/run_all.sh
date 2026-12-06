@@ -47,6 +47,9 @@ fi
 run warp "$PY" hypnomix/tests/warp/warp_test.py --engine hypnomix/engine/engine-dev --port 4923 --session "$SCR/warp"
 # the warp audio comparison helper (r4-warp-compare), on synthetic signals only
 run warp_compare "$PY" hypnomix/tests/warp/compare_test.py
+# Warp maps, phase B (LIVE_GAPS #1/#2): live warp in the region read path, modes, regions following the tempo,
+# real-time bounce, locate, loop, save/reopen, undo, CPU budget (hypnomix/WARP.md)
+run warp_rt "$PY" hypnomix/tests/warp/warp_rt_test.py --engine hypnomix/engine/engine-dev --port 4975 --scratch "$SCR/warp-rt"
 run takes "$PY" hypnomix/tests/takes/takes_test.py --engine hypnomix/engine/engine-dev --port 4931 --session "$SCR/takes/Demo" --record
 # sidechains and group tracks over MCP, on a clone of a real session (GROUPS_SOURCE, default the e2e Demo copy)
 GSRC=${GROUPS_SOURCE:-$HOME/hypnomix-daw/test-sessions/e2e/Demo}
@@ -203,6 +206,8 @@ mcp_tools () {
 }
 run mcp_tools mcp_tools
 run e2e_hollow "$PY" hypnomix/tests/e2e_hollow.py --port 4927 --out "$SCR/e2e" --no-scan
+# HypnoMix Simpler (hx-simpler.lv2): classic / one-shot / slice playback of a single sample
+run hx_simpler "$PY" hypnomix/tests/test_hx_simpler.py --engine hypnomix/engine/engine-dev --port 5121 --scratch "$SCR/hx-simpler"
 # sfizz SFZ sampler LV2 (built by hypnomix/build_sfizz.sh): skipped when no built sfizz.lv2 is present
 if test -d build/sfizz/sfizz.lv2 || test -d tools/osx_packaging/HypnomixEngine/lib/LV2/sfizz.lv2; then
 	run sfizz_plugin "$PY" hypnomix/tests/sfizz_plugin_test.py --engine hypnomix/engine/engine-dev --port 5120 --scratch "$SCR/sfizz"

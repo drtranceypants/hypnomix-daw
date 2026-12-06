@@ -1,8 +1,13 @@
-# Warp maps, phase A: Live's warp markers in Hypnomix
+# Warp maps: Live's warp markers in Hypnomix
 
-Branch `warp` (from `mcp-tools`). Build-plan step 2 of `LIVE_GAPS.md` (gap #1, the largest): an editable,
-non-destructive warp map on an audio region, rendered offline. Phase B (real-time warp in
-`AudioRegion::read_at`, regions that follow tempo) is not built.
+Build-plan step 2 (phase A, offline renders) and step 9 (phase B, live warp and regions that follow the tempo) of
+`LIVE_GAPS.md`, gaps #1 and #2: an editable, non-destructive warp map on an audio region, with warp modes and audio
+that follows the tempo map.
+
+"Live" here means what the plan asked for: the region is stretched **in its read path, on the fly, with no files**;
+an edit is heard within a second, a tempo change needs no re-render command. It does not mean RubberBand's
+real-time mode: every stretched piece is rendered with RubberBand's OFFLINE mode (study pass + keyframe map, the
+accurate one) on background threads and kept in RAM. The process (audio) thread never stretches anything.
 
 ## What a warp map is
 
@@ -15,99 +20,160 @@ A list of anchors on a region, like Live's warp markers. Each anchor says: the o
   `alignset` already writes them one beat outside the clip).
 - Speeds are limited to 0.25x .. 4x per segment, and both times must increase (audio never plays backwards).
 
-Stored in the region's XML, in frames of the ORIGINAL source (so moving, trimming, splitting and copying the
-region keep it valid):
+Anchors are kept in frames of the ORIGINAL source: `natural` is where the anchor sits on the region as if it were
+not warped (timeline sample = region position + natural - region start), `source` is the original frame that plays
+there. So moving, trimming, splitting and copying the region keep the map valid.
 
-```xml
-<Region ... master-source-0="315" master-source-1="316">
-  ...
-  <WarpMap original-sources="315 316">
-    <Anchor natural="485100" source="485100"/>
-    <Anchor natural="534933" source="533610"/>
-    <Anchor natural="732060" source="732060"/>
-  </WarpMap>
-</Region>
-```
+## Two engines
 
-`natural` is where the anchor sits on the region as if it were not warped (timeline sample = region position +
-natural - region start); `source` is the original frame that plays there.
+| | live (default) | render (phase A) |
+|---|---|---|
+| what plays | the region's own original files, stretched in the read path | full-length files in `interchange/<session>/audiofiles/warped/` |
+| region id | unchanged (edited in place) | a new region replaces the old one |
+| saved as | the region property `warp="v=2;mode=...;follow=...;a=natural:source,..."` | `<WarpMap original-sources="..."><Anchor natural source/>` |
+| modes | smooth, mixed, crisp, repitch | smooth |
+| follows the tempo | yes (`region_set_follow_tempo`) | no |
+| disk | nothing | a copy of the original per warp |
 
-## How it plays (phase A)
+Both engines cut the map into the same pieces and render each stretched piece with the same code
+(`libs/ardour/warp_render.cc`), so **a live warp and a render of the same anchors are the same samples**
+(`warp_rt_test.py` checks it with tolerance 0). `region_bake_warp` turns a live warp into files when wanted (to
+send a session elsewhere, say); `warp_set_options default_engine` picks the engine new warps use.
 
-`ARDOUR::RegionWarp::apply` (`libs/ardour/region_warp.cc`):
+Sessions saved before phase B load as before: a `<WarpMap>` region still plays its render, an unwarped region has
+no `warp` attribute at all and reads exactly as before (no warp code runs for it).
 
-1. Finds the ORIGINAL sources (the map's `original-sources`, which are also the region's master sources), never
-   an earlier render. Every change re-renders from the original take, as the user's "always start from scratch"
-   rule asks.
-2. Splits the map into speed-1 spans (unmoved, or shifted by a whole number of samples) and stretched clusters.
-3. Copies every speed-1 span sample for sample from the original (a whole-sample shift is a copy too, so a
-   moved phrase that is only shifted is bit-identical to the original, just later).
-4. Renders each stretched cluster with RubberBand (R3 "finer" engine, offline, channels together, the keyframe
-   map from the anchors, 0.5 s of context on each side), and joins it to the copies with 4 ms linear crossfades
-   placed inside the stretched span.
-5. Writes a full-length file per channel to `interchange/<session>/audiofiles/warped/<name>.warpN.wav` (the same
-   length as the original, so region start/length stay valid), and replaces the region in its playlist by a copy
-   that plays the render: position, start, length, gain, envelope, fades and region FX unchanged; the map and the
-   original sources (master sources) go with it. One undo step ("warp region").
-6. An empty map (or `RegionWarp::clear`) puts a region on the original sources back: the original audio, sample for
-   sample. One undo step ("clear region warp").
+## How it plays
 
-The session's audio search path now includes `audiofiles/warped/` so renders are found on reload.
+`WarpPlan::build` cuts the anchors into pieces:
 
-## Why the copy stitch (the "Not verified" question in LIVE_GAPS.md)
+1. **Copies**: every speed-1 span (unmoved, or moved by a whole number of samples) is read straight from the
+   original file, sample for sample. A phrase that is only shifted is bit-identical to the original, just later.
+2. **Units**: a run of consecutive stretched segments (a phase A "cluster") is one unit when it spans at most 30 s.
+   A longer run is cut into 2-8 s units at its quietest anchors (anchors are added every second inside long
+   segments to give it cut points; the mapping moves by at most half a sample). Each unit is rendered with
+   RubberBand (R3 "finer", offline, channels together, keyframes from the anchors, 0.5 s of speed-1 context on
+   each side) and joined to the copies with 4 ms linear crossfades inside the stretched span, as in phase A.
+3. **Joins** between two units of a long run: a short crossfade between the two renders (both include the overlap),
+   10 ms, or 2 ms where the original is quiet (below -50 dBFS) and always 2 ms in crisp mode.
 
-Confirmed by test, `hypnomix/tests/warp/setmapping_check.py` (the same calls as `LuaAPI::Rubberband::set_mapping`
-/ `process`, Homebrew RubberBand 4.0.0, 10 s of the Hollow vocal, a phrase moved 30 ms, ratio 1):
-**RubberBand re-synthesises every sample, moved or not.** In the unmoved head and tail 0.0% of samples are
-identical, for every engine, even with an identity-only map:
+A unit is a pure function of (original audio, the anchors it uses, mode): its cache key is a hash of those, not of
+where the region sits, so a moved region, a copy of the region, undo and redo all find units already rendered.
 
-| engine | max diff, unmoved head | max diff, unmoved tail | moved phrase lag (target 30 ms) |
+**Read path.** `AudioRegion::read_from_sources` (the one place every read meets: disk reader refills, loops,
+bounces, exports, analysis) asks the region's `WarpReader` for natural frames instead of the raw files when the
+region has a live warp: copies come from the file, units from the cache (`WarpCache`, 256 MB by default,
+least-recently-used units dropped first). These reads run on the butler and the session's I/O worker threads, never
+on the process thread.
+
+**Prefetch.** Two background threads (below the audio threads and the GUI in priority) render units ahead of time:
+when a warp is set, every unit if they fit in half the cache, else those within `prefetch_seconds` (10 s) of the
+region start, nearest the playhead first; again for every live region when a session opens and after a tempo
+change moves a following region; and while playing, each read queues the units within 10 s ahead of what it read. A unit the read path
+needs that is not ready yet is rendered on the reading thread (counted in `warp_status` as `inline`, and as
+`inlineWhileRolling` when the transport rolls); a read that waits for a unit a prefetch thread is still rendering
+is counted as `waitedWhileRolling` when the transport rolls. Both should stay 0, the tests check them.
+
+**Locate, loop, export.** Nothing is stateful in the read path (no stretcher per region), so a locate into the
+middle of a unit, a loop over a warp and an export read exactly the same samples as straight playback. The tests
+check this with tolerance 0 (outside the engine's own declicks at transport start and before a loop point, which
+are the same on unwarped audio).
+
+## Following the tempo
+
+`region_set_follow_tempo {region_id, on, clip_bpm?, mode?}` gives a region a clip tempo (default: the session tempo
+at the region now, so switching on changes nothing). From then on the region's clip beats are pinned to session
+quarters: clip beat 0 sits on quarter `qref`, clip beat b is original frame `sref + b * rate * 60 / bpm`.
+
+When the tempo map changes (`tempo_set_points`, the editor, undo of either), every following region is re-placed
+(its position is the sample of its first quarter, its length that of its last) and its anchors are rebuilt from the
+map: one anchor per quarter, collinear ones merged, so a span where the session tempo equals the clip tempo is one
+copy (bit-identical) and a constant different tempo is one stretched unit. Speeds outside 0.25x .. 4x are clamped
+(`outOfRange` in the replies). Moving a following region moves it to new beats (`qref` follows the move). Undo of
+a tempo change puts each following region back exactly, to the sample (a small history keyed by the tempo map
+remembers where it was). A following region may be longer than its source (a slower tempo stretches it).
+
+`tempo_set_points` replies list the regions that followed: `followRegions:[{regionId, positionSamples,
+lengthSamples, outOfRange}]`.
+
+## Modes
+
+| mode | RubberBand | joins between units | for |
 |---|---|---|---|
-| R2 default | 4.7e-2 | 8.4e-1 | 33.24 ms |
-| R2 percussive (what LuaAPI gives for `percussive=false`: the flag is inverted) | 2.6e-2 | 7.6e-1 | 32.63 ms |
-| R3 finer | 1.1e-2 | 2.2e-1 (identity map: 8.2e-6) | 30.07 ms |
+| smooth | R3 finer, standard window, channels together | 10 ms (2 ms where quiet) | vocals, pads, mixes (phase A's sound) |
+| mixed | R3 finer, short window | 10 ms (2 ms where quiet) | guitars, keys, bass; lighter |
+| crisp | R3 finer, short window | 2 ms | drums |
+| repitch | none: varispeed, the original read along the warp map (4-point cubic) | none needed (the map is continuous) | Live's Re-Pitch: the pitch rises and falls with the speed, like tape |
 
-So the original must be stitched back outside the stretched spans (done), and R3 is the engine to use (R2 lands
-2.5-3 ms late). Also found: `LuaAPI::Rubberband::retrieve` stops when `available()` returns 0; with R2 that
-drops the tail (437165 of 441000 samples here). The warp render drains until `available()` returns -1.
+R2 is not used: its keyframes land 2.5-3 ms late (measured in phase A), and R3 ignores the R2 transient options the
+cue slots use. Spans that play at speed 1 are copies in every mode.
+
+## Accuracy (measured)
+
+- Speed-1 spans: bit-identical to the original in both engines (tolerance 0).
+- The warp map of a following region: every clip beat on its quarter of the tempo map within 1 sample, on a
+  constant tempo and across a ramp.
+- Stretched audio: RubberBand R3 itself places onsets off its keyframe map by roughly `16-30 ms x (1 - speed)`
+  (measured on a burst train with a stand-alone program against RubberBand 4.0.0, outside the engine: +3.2 ms at
+  0.8x, -3.5 ms at 1.2x, -23 ms at 2x for smooth; short-window modes about 1.5x that). For the tempo changes music
+  uses (a few percent) that is 0.5-2 ms; `warp_rt_test.py` allows median 4 ms, 90th percentile 6 ms, max 16 ms
+  for a clip following 126 BPM and a 120 -> 132 BPM ramp. Smooth sometimes softens a drum attack (the worst burst,
+  15 ms by the threshold measure): use crisp for drums. Phase A's mild-stretch figures (median 0.34 ms at about
+  +-1.5 %) are unchanged.
 
 ## MCP tools
 
-`region_get_warp {region_id}`, `region_set_warp {region_id, anchors:[{source_time, timeline_time}]}`,
-`region_clear_warp {region_id}` (schemas in `libs/surfaces/mcp_http/tools_json.inc`, table in its `README.md`).
-Setting or clearing returns the NEW region id (the region is replaced) with `previousRegionId`.
+- `region_get_warp {region_id}`: anchors, `engine` (`live`, `render` or null), `mode`, `followTempo` (+ `clipBpm`,
+  `startQuarter`, `endQuarter`, `effectiveAnchors`), `units {count, cached, stretchedSeconds, joinSamples}`,
+  `speedRange`, `outOfRange`, `envelopeNotRemapped`, `playingSources`, `originalSources`.
+- `region_set_warp {region_id, anchors, engine?, mode?}`: live (default) in place, or render (new region id,
+  `previousRegionId`). `[]` with live clears the warp.
+- `region_clear_warp {region_id}`, `region_set_warp_mode {region_id, mode}`, `region_set_follow_tempo {region_id,
+  on?, clip_bpm?, mode?}`, `region_bake_warp {region_id}`: one undo step each.
+- `warp_status {wait_idle_ms?, reset?}` and `warp_set_options {cache_mb?, prefetch_seconds?, default_engine?}`
+  (this run of the engine only; not saved, not an undo step, the session is not marked changed).
+- `track_bounce` gains `realtime` (play the range at real-time pace instead of freewheeling).
+- Region listings (`track_get_regions`, ...) show `warped`, `warpEngine` and `followTempo`.
 
-## Test
+Schemas: `libs/surfaces/mcp_http/tools_json.inc`; table: its `README.md`.
 
-`hypnomix/tests/warp/warp_test.py` (needs the engine built with `hypnomix/engine`; default port 4893):
-a new 44.1 kHz session with the Hollow vocal stem, then
+## Tests
 
-- a phrase moved 30 ms later: 0-11.0 s and 16.6 s-end bit-identical to the original, the moved span the
-  original shifted by exactly 1323 samples, word onsets 0.00 ms off target;
-- one undo step back to the original region, redo;
-- re-warp of the warped region (a stretch): rendered from the original, unmoved spans bit-identical;
-- a synthetic burst track stretched and squeezed: 55 bursts, median 0.34 ms, worst 1.50 ms from where the map
-  puts them (the `docs/ALIGN.md` measure: within 1.5 ms median);
-- no clicks at the joins, split keeps the map on both halves, bad maps refused;
-- save, quit, reopen: the map, the render and the original sources persist; a bounce of the warped track is the
-  render sample for sample;
-- clear: the region plays the original files again (a bounce is the original sample for sample), undo/redo.
-
-Result 2026-11-26: 47 passed, 0 failed.
+- `hypnomix/tests/warp/warp_test.py` (phase A, engine `render`; a vocal stem, port 4893): a phrase moved 30 ms
+  later bit-identical outside the move, undo/redo, re-warp from the original, burst accuracy, joins, split, save
+  and reopen, clear. Its render is bit-identical to round 3's after the core moved to `warp_render.cc`.
+- `hypnomix/tests/warp/warp_rt_test.py` (phase B; synthetic clips only, port 4975; `--skip-cpu` leaves out the
+  slow budget part):
+  1. an unwarped region bounces as the original, sample for sample;
+  2. a live warp is in place and writes no files; its bounce equals the phase A render of the same anchors
+     (tolerance 0); unmoved and whole-sample-moved spans are the original bit for bit;
+  3. a real-time bounce, and one starting (locating) inside a stretched unit, equal the offline bounce;
+  4. undo/redo of the live warp, modes (crisp differs only in stretched spans; repitch keeps unmoved spans bit for
+     bit and a stretched span is the original resampled along the map, within 1e-4; back to smooth gives the same
+     samples), undo of a mode;
+  5. follow the tempo: on changes nothing; 126 BPM and a 120 -> 132 BPM ramp keep the beats (map within 1 sample,
+     audio within the tolerance above); other regions do not change; undo puts the region back exactly; a move
+     moves the audio by the same samples;
+  6. bake gives files with the same samples; undo returns to the live warp;
+  7. save and reopen: the live warp and the following region come back and play the same; only live-warped
+     regions carry a `warp` attribute;
+  8. a loop over a warp, recorded through the Dummy backend's loopback: every pass equals the offline bounce;
+  9. CPU: 8 stereo tracks with 58 s of stretch each (cut into units) pre-render faster than real time on the two
+     prefetch threads, then 30 s of real-time playback with no xruns and no renders on the disk threads.
 
 ## Not done / known limits
 
-- Phase A only: offline renders, no real-time stretch, no "follows tempo" (#2), no warp handles in any UI.
-- hypnomix (Python) does not write Ardour warp maps yet (`alignset`, `tighten`, `tempomap --conform`).
-- Each render is a full-length copy of the original (a 7.6 min stereo stem: about 160 MB as float); old renders
-  are never deleted (Session > Clean-up does not look in `warped/`).
-- The original must be at the session's sample rate.
-- Warping replaces the region (new id), like Ardour's own Time-FX; anything holding the old id must re-read it.
-- On a stretched vocal the cross-correlation onset measure is noisy (phase-vocoder smearing); the accuracy of
-  stretched spans is checked on the burst track instead.
+- No warp handles in a UI yet; hypnomix (Python) does not write warp maps yet (`alignset`, `tighten`,
+  `tempomap --conform`).
+- The gain envelope and the waveform are not remapped through the warp: the envelope stays where it was on the
+  timeline (`envelopeNotRemapped:true`), and peaks show the original audio, not the stretched one.
+- A region whose audio is replaced by an effect that makes a new file (the editor's Time-FX, normalise to a new
+  source, and so on) loses its live warp: the new region plays the processed file unwarped.
+- Baking a following region gives a plain render that no longer follows the tempo.
+- The cache options are per run of the engine (not saved). The cache is per process: two sessions open one after
+  the other start cold.
+- The original must be at the session's sample rate. Each phase A render is a full-length copy of the original and
+  renders are never deleted automatically (Session > Clean-up does not look in `warped/`).
+- Accuracy at the extremes (from phase A, still true): a 4x squeeze puts bursts 9-16 ms late, a 0.25x stretch
+  smears the transient at the next anchor backwards.
 - Not opened in the GTK GUI: tested headless through `hypnomix-engine` only.
-- Accuracy is measured for mild stretches only (about +-1.5 %, as alignment needs). At the extremes the
-  validation allows (checked 2026-11-26 on a burst track): a 4x squeeze puts bursts 9-16 ms late, and a 0.25x
-  stretch smears the transient at the next anchor backwards (up to 0.43 peak in the 50 ms before it).
-- `region_set_warp` refuses a non-array `anchors` (it used to clear the map), anchor times beyond +-1e7 s
-  (or +-1e12 samples), and a region that is no longer on a track before rendering anything.

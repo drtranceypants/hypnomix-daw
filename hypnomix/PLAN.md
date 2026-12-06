@@ -21,6 +21,12 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   offline from the original take (`libs/ardour/region_warp.cc`), MCP `region_get_warp` / `region_set_warp` /
   `region_clear_warp`.
 - **Region reverse & slip** (MCP `region_reverse`, `region_slip`): built in `libs/surfaces/mcp_http/mcp_http_server.cc` (one undo step each; slip refused on warped regions; `hypnomix/tests/region_edits_test.py`).
+- **Warp maps, phase B** (branch `warp-rt`, round 4, `hypnomix/WARP.md`): the live warp, now the default: the
+  region keeps its files and id and is stretched in its read path from RubberBand offline-mode units rendered
+  ahead of the playhead into a RAM cache (`libs/ardour/warp_render.cc`, shared with phase A, so both give the same
+  samples); warp modes smooth / mixed / crisp; regions that follow the tempo map; MCP `region_set_follow_tempo`,
+  `region_set_warp_mode`, `region_bake_warp`, `warp_status`, `warp_set_options`. Test
+  `hypnomix/tests/warp/warp_rt_test.py` (in `run_all.sh`).
 
 - **Takes and comping** (branch `takes`, LIVE_GAPS.md step 3): one playlist per take (`<track>.take N`), each
   recording pass also kept as a new take (session option `hx-record-takes`), `comp_range` copies a range from a take
@@ -113,7 +119,7 @@ Hypnomix (`--program-name=Hypnomix`), with credit to Ardour in About and the doc
   session close or the title bar. LV2 and Lua plug-ins refuse: "this plug-in has no window; use its controls".
   Test: `hypnomix/tests/plugin_editor_test.py` (the AU part skips without an Apple AU in the scan).
 
-- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`, one-shot and classic one-sample LV2 instrument loaded via `patch:Set` / MCP `plugin_get_files` + `plugin_set_file`, or `plugin_set_property`) and the mastering-chain actions replace
+- **Devices**: Hypnomix Probe, Hypnomix Main, Hypnomix Bass Mono (Lua DSP), **HypnoMix Simpler** (`libs/plugins/hx-simpler.lv2`, `urn:hypnomix:simpler`: classic / one-shot / slice, start/end, loop, ADSR, filter) and **HypnoMix Sampler** (`libs/plugins/hx-sampler.lv2`, `urn:hypnomix:sampler`: zones, MPE, mod envelope, LFO, chorus, space), both loaded via `patch:Set` / MCP `plugin_get_files` + `plugin_set_file`, or `plugin_set_property` and the mastering-chain actions replace
   hypnomix's Max for Live devices: see `hypnomix/DEVICES.md` (what each replaces, and what is not covered yet).
   **Hypnomix Probe (LV2)** (`urn:hypnomix:probe`, `libs/plugins/hx-probe.lv2`, shared `libs/plugins/shared/hx_meter.h`):
   built, offline-tested (`test_probe_plugin.py`), reporting the same readings through LV2 output control ports.

@@ -118,6 +118,7 @@
 #include "ardour/send.h"
 #include "ardour/selection.h"
 #include "ardour/session.h"
+#include "ardour/warp_render.h"
 #include "ardour/session_directory.h"
 #include "ardour/session_metadata.h"
 #include "ardour/session_playlists.h"
@@ -681,6 +682,9 @@ Session::destroy ()
 	remove_pending_capture_state ();
 
 	Analyser::flush ();
+
+	/* Hypnomix live warp: stop the unit renders and drop the cache */
+	WarpCache::instance ().clear ();
 
 	_state_of_the_state = StateOfTheState (CannotSave | Deletion);
 

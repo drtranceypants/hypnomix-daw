@@ -27,6 +27,10 @@
 #include <list>
 
 #include "pbd/fastlog.h"
+#include <atomic>
+#include <map>
+#include <mutex>
+
 #include "pbd/undo.h"
 
 #include "ardour/ardour.h"
@@ -57,6 +61,7 @@ namespace Properties {
 	LIBARDOUR_API extern PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > fade_out;
 	LIBARDOUR_API extern PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > inverse_fade_out;
 	LIBARDOUR_API extern PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > envelope;
+	LIBARDOUR_API extern PBD::PropertyDescriptor<std::string> warp;
 }
 
 class Playlist;
@@ -65,6 +70,24 @@ class Filter;
 class AudioSource;
 class RegionFxPlugin;
 class PlugInsertBase;
+class WarpPlan;
+class WarpReader;
+
+/** the "warp" region property (a live warp, ARDOUR::WarpSpec as a string): written only when
+ * set, and absent means none, so regions without a live warp save exactly as before */
+class LIBARDOUR_API WarpStringProperty : public PBD::Property<std::string>
+{
+public:
+	WarpStringProperty (PBD::PropertyDescriptor<std::string> d, std::string const& v)
+		: PBD::Property<std::string> (d, v)
+	{}
+	void get_value (XMLNode& node) const;
+	bool set_value (XMLNode const& node);
+	std::string& operator= (std::string const& v) {
+		this->set (v);
+		return this->_current;
+	}
+};
 
 class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 {
@@ -184,6 +207,23 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 	bool has_warp_map () const { return !_warp_map.empty (); }
 	void set_warp_map (WarpMap const& m) { _warp_map = m; }
 
+	/* Hypnomix live warp (phase B, hypnomix/WARP.md): the region plays its own (original)
+	 * files through the warp read path. Thread-safe readers; set_live_warp on the GUI thread. */
+	std::shared_ptr<WarpSpec const> live_warp () const;
+	bool has_live_warp () const { return (bool) live_warp (); }
+	/** @p spec null: no live warp. Sends Properties::warp when @p send */
+	void set_live_warp (WarpSpec const* spec, bool send = true);
+	/** the plan the region plays now (null: no live warp); built when needed (any thread) */
+	std::shared_ptr<WarpPlan const> warp_plan () const;
+	std::shared_ptr<WarpReader> warp_reader () const;
+	/** the anchors (natural, source) the region plays with now (following: from the tempo map) */
+	std::vector<WarpAnchor> effective_warp_anchors (bool& out_of_range) const;
+	/** the region's start / end in quarters while it follows the tempo map */
+	void follow_edges (double& q0, double& q1) const { q0 = _follow_q0; q1 = _follow_q1; }
+
+	bool length_may_exceed_source () const;
+	void update_after_tempo_map_change (bool send_change = true);
+
 	int separate_by_channel (std::vector<std::shared_ptr<Region> >&) const;
 
 	bool remove_plugin (std::shared_ptr<RegionFxPlugin>);
@@ -248,6 +288,7 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 	PBD::Property<bool>     _fade_before_fx;
 	/** linear gain to apply to the whole region */
 	PBD::Property<gain_t>   _scale_amplitude;
+	WarpStringProperty      _warp;
 
 	void register_properties ();
 	void post_set (const PBD::PropertyChange&);
@@ -292,6 +333,34 @@ class LIBARDOUR_API AudioRegion : public Region, public AudioReadable
 	mutable PBD::Mutex          _waveform_lock;
 
 	WarpMap _warp_map;
+
+	void refresh_warp_spec ();
+	void note_follow_edges ();
+	void warp_bounds_changed (PBD::PropertyChange&);
+
+	std::shared_ptr<WarpSpec const>         _warp_spec; /* atomic access */
+	mutable std::mutex                      _warp_plan_lock;
+	mutable std::shared_ptr<WarpPlan const> _warp_plan;
+	mutable std::shared_ptr<WarpSpec const> _warp_plan_spec;
+	mutable samplepos_t                     _warp_plan_off = 0;
+	mutable samplecnt_t                     _warp_plan_len = 0;
+	mutable uint64_t                        _warp_plan_epoch = 0;
+	mutable std::shared_ptr<WarpReader>     _warp_reader;
+	std::atomic<uint64_t>                   _warp_epoch {0};
+	std::string                             _warp_spec_str;
+	double                                  _follow_q0 = 0;
+	double                                  _follow_q1 = 0;
+	samplepos_t                             _follow_pos = 0;
+	samplepos_t                             _follow_start = 0;
+	samplecnt_t                             _follow_len = 0;
+	uint64_t                                _follow_sig = 0;
+	bool                                    _in_follow_update = false;
+	struct FollowPlace {
+		double      q0, q1;
+		samplepos_t pos;
+		samplecnt_t len;
+	};
+	std::map<uint64_t, FollowPlace> _follow_history;
 
 	std::shared_ptr<ARDOUR::Region> get_single_other_xfade_region (bool start) const;
 

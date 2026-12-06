@@ -31,7 +31,7 @@ def build(bld):
               source       = 'hx-sampler.c',
               name         = 'hx-sampler',
               cflags       = [ bld.env['compiler_flags_dict']['pic'], bld.env['compiler_flags_dict']['c99'] ],
-              includes     = [ '../../ardour' ],
+              includes     = [ '../../ardour', '../shared' ],
               target       = '../../LV2/%s/hx-sampler' % bundle,
               install_path = '${LV2DIR}/%s' % bundle,
               uselib       = ['SNDFILE'],

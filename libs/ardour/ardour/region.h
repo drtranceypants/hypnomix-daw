@@ -333,6 +333,9 @@ public:
 	void set_initial_position (timepos_t const &);
 	void special_set_position (timepos_t const &);
 	virtual void update_after_tempo_map_change (bool send_change = true);
+	/** Hypnomix: true when the region may play longer than its source (a live warp that
+	 * follows the tempo map and plays the clip slower) */
+	virtual bool length_may_exceed_source () const { return false; }
 	void nudge_position (timecnt_t const &);
 
 	bool at_natural_position () const;

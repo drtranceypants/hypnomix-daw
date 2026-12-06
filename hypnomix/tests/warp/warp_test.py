@@ -219,7 +219,7 @@ try:
     A1 = [{"source_time": 11.0, "timeline_time": 11.0}, {"source_time": 12.10, "timeline_time": 12.13},
           {"source_time": 15.90, "timeline_time": 15.93}, {"source_time": 16.60, "timeline_time": 16.60}]
     t0 = time.time()
-    w1 = must("region_set_warp", {"region_id": r0, "anchors": A1})
+    w1 = must("region_set_warp", {"engine": "render", "region_id": r0, "anchors": A1})
     print(f"render took {time.time() - t0:.2f} s; new region {w1['regionId']}")
     r1 = w1["regionId"]
     check("region_set_warp returns a new region", r1 != r0 and w1["previousRegionId"] == r0)
@@ -260,7 +260,7 @@ try:
     # 4. re-warp the warped region with a stretch: rendered from the original
     A2 = [{"source_time": 11.0, "timeline_time": 11.0}, {"source_time": 12.10, "timeline_time": 12.13},
           {"source_time": 16.60, "timeline_time": 16.60}]
-    w2 = must("region_set_warp", {"region_id": r1, "anchors": A2})
+    w2 = must("region_set_warp", {"engine": "render", "region_id": r1, "anchors": A2})
     r2 = w2["regionId"]
     check("re-warp keeps the ORIGINAL sources (not the first render)", [s["id"] for s in w2["originalSources"]] == orig_ids)
     check("re-warp writes a new render", [s["path"] for s in w2["playingSources"]] != [s["path"] for s in w1["playingSources"]])
@@ -296,7 +296,7 @@ try:
     B = load(must("region_get_warp", {"region_id": breg})["playingSources"])
     AB = [{"source_time": 2.0, "timeline_time": 2.0}, {"source_time": 4.0, "timeline_time": 4.03},
           {"source_time": 12.0, "timeline_time": 11.98}, {"source_time": 16.0, "timeline_time": 16.0}]
-    wb = must("region_set_warp", {"region_id": breg, "anchors": AB})
+    wb = must("region_set_warp", {"engine": "render", "region_id": breg, "anchors": AB})
     WB = load(wb["playingSources"])
 
     def cross(y, t, thr=0.05):
@@ -343,10 +343,10 @@ try:
     must("track_set_mute", {"id": btrack, "value": False})
 
     # bad maps are refused and change nothing
-    _, e = tool("region_set_warp", {"region_id": r2, "anchors": [{"source_time": 12, "timeline_time": 12},
+    _, e = tool("region_set_warp", {"engine": "render", "region_id": r2, "anchors": [{"source_time": 12, "timeline_time": 12},
                                                                   {"source_time": 11, "timeline_time": 13}]})
     check("a map that plays audio backwards is refused", e is not None, e)
-    _, e = tool("region_set_warp", {"region_id": r2, "anchors": [{"source_time": 12, "timeline_time": 12},
+    _, e = tool("region_set_warp", {"engine": "render", "region_id": r2, "anchors": [{"source_time": 12, "timeline_time": 12},
                                                                   {"source_time": 12.5, "timeline_time": 16}]})
     check("a map faster/slower than 4x is refused", e is not None, e)
     check("refusals leave the region in place", region_on_track(track) == r2)

@@ -4,148 +4,558 @@
 @prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
 @prefix midi:  <http://lv2plug.in/ns/ext/midi#> .
 @prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix state: <http://lv2plug.in/ns/ext/state#> .
-@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
 @prefix urid:  <http://lv2plug.in/ns/ext/urid#> .
 @prefix work:  <http://lv2plug.in/ns/ext/worker#> .
 
-<http://ardour.org/credits.html>
-    a foaf:Person ;
-    foaf:name "HypnoMix Contributors" ;
-    foaf:homepage <http://ardour.org/> .
-
 <urn:hypnomix:sampler:sample>
-    a lv2:Parameter ;
-    rdfs:label "Sample" ;
-    rdfs:range atom:Path .
+	a lv2:Parameter ;
+	rdfs:label "Sample" ;
+	rdfs:range atom:Path .
+
+<urn:hypnomix:sampler:zones>
+	a lv2:Parameter ;
+	rdfs:label "Zones" ;
+	rdfs:range atom:String .
 
 <urn:hypnomix:sampler>
-    a lv2:Plugin, doap:Project, lv2:InstrumentPlugin ;
-    doap:name "HypnoMix Sampler" ;
-    doap:license "GPL v2+" ;
-    doap:maintainer <http://ardour.org/credits.html> ;
-    rdfs:comment """
-One-sample instrument with one-shot and classic (sustain + crossfaded loop) modes,
-varispeed pitch from root note, attack/release envelope, and 8 fixed voices.
-""" ;
+	a lv2:Plugin , lv2:InstrumentPlugin ;
+	doap:name "HypnoMix Sampler" ;
+	doap:license <http://opensource.org/licenses/gpl-2.0> ;
+	lv2:project <urn:hypnomix:project> ;
+	lv2:minorVersion 2 ;
+	lv2:microVersion 0 ;
+	lv2:requiredFeature urid:map , work:schedule ;
+	lv2:optionalFeature lv2:hardRTCapable , state:loadDefaultState ;
+	lv2:extensionData work:interface , state:interface ;
+	patch:writable <urn:hypnomix:sampler:sample> , <urn:hypnomix:sampler:zones> ;
 
-    lv2:microVersion 0 ;
-    lv2:minorVersion 1 ;
-
-    lv2:requiredFeature urid:map, work:schedule ;
-    lv2:extensionData work:interface, state:interface ;
-    lv2:optionalFeature lv2:hardRTCapable ;
-
-    patch:writable <urn:hypnomix:sampler:sample> ;
-
-    lv2:port
-    [
-        a lv2:InputPort, atom:AtomPort ;
-        atom:bufferType atom:Sequence ;
-        atom:supports patch:Message, midi:MidiEvent ;
-        lv2:designation lv2:control ;
-        lv2:index 0 ;
-        lv2:symbol "control" ;
-        lv2:name "MIDI In" ;
-    ] ,
-    [
-        a lv2:OutputPort, atom:AtomPort ;
-        atom:bufferType atom:Sequence ;
-        atom:supports patch:Message ;
-        lv2:designation lv2:control ;
-        lv2:index 1 ;
-        lv2:symbol "notify" ;
-        lv2:name "Notifications" ;
-    ] ,
-    [
-        a lv2:OutputPort, lv2:AudioPort ;
-        lv2:index 2 ;
-        lv2:symbol "out_l" ;
-        lv2:name "Out L" ;
-    ] ,
-    [
-        a lv2:OutputPort, lv2:AudioPort ;
-        lv2:index 3 ;
-        lv2:symbol "out_r" ;
-        lv2:name "Out R" ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 4 ;
-        lv2:symbol "root_note" ;
-        lv2:name "Root Note" ;
-        lv2:default 60 ;
-        lv2:minimum 0 ;
-        lv2:maximum 127 ;
-        lv2:portProperty lv2:integer ;
-        unit:unit unit:midiNote ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 5 ;
-        lv2:symbol "start" ;
-        lv2:name "Start" ;
-        lv2:default 0.0 ;
-        lv2:minimum 0.0 ;
-        lv2:maximum 1.0 ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 6 ;
-        lv2:symbol "end" ;
-        lv2:name "End" ;
-        lv2:default 1.0 ;
-        lv2:minimum 0.0 ;
-        lv2:maximum 1.0 ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 7 ;
-        lv2:symbol "loop" ;
-        lv2:name "Loop" ;
-        lv2:default 0 ;
-        lv2:minimum 0 ;
-        lv2:maximum 1 ;
-        lv2:portProperty lv2:integer, lv2:toggled ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 8 ;
-        lv2:symbol "attack" ;
-        lv2:name "Attack" ;
-        lv2:default 0.0 ;
-        lv2:minimum 0.0 ;
-        lv2:maximum 5000.0 ;
-        unit:unit unit:ms ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 9 ;
-        lv2:symbol "release" ;
-        lv2:name "Release" ;
-        lv2:default 0.0 ;
-        lv2:minimum 0.0 ;
-        lv2:maximum 5000.0 ;
-        unit:unit unit:ms ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 10 ;
-        lv2:symbol "gain" ;
-        lv2:name "Gain" ;
-        lv2:default 0.0 ;
-        lv2:minimum -70.0 ;
-        lv2:maximum 24.0 ;
-        unit:unit unit:db ;
-    ] ,
-    [
-        a lv2:InputPort, lv2:ControlPort ;
-        lv2:index 11 ;
-        lv2:symbol "one_shot" ;
-        lv2:name "One-Shot" ;
-        lv2:default 0 ;
-        lv2:minimum 0 ;
-        lv2:maximum 1 ;
-        lv2:portProperty lv2:integer, lv2:toggled ;
-    ] .
+	lv2:port [
+		a lv2:InputPort , atom:AtomPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent , patch:Message ;
+		lv2:designation lv2:control ;
+		lv2:index 0 ;
+		lv2:symbol "control" ;
+		lv2:name "Control" ;
+	] , [
+		a lv2:OutputPort , atom:AtomPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports patch:Message ;
+		lv2:designation lv2:control ;
+		lv2:index 1 ;
+		lv2:symbol "notify" ;
+		lv2:name "Notify" ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 2 ;
+		lv2:symbol "out_l" ;
+		lv2:name "Out L" ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 3 ;
+		lv2:symbol "out_r" ;
+		lv2:name "Out R" ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 4 ;
+		lv2:symbol "root_note" ;
+		lv2:name "Root Note" ;
+		lv2:default 60 ;
+		lv2:minimum 0 ;
+		lv2:maximum 127 ;
+		lv2:portProperty lv2:integer ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 5 ;
+		lv2:symbol "start" ;
+		lv2:name "Start" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 6 ;
+		lv2:symbol "end" ;
+		lv2:name "End" ;
+		lv2:default 1.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 7 ;
+		lv2:symbol "loop" ;
+		lv2:name "Loop" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 8 ;
+		lv2:symbol "attack" ;
+		lv2:name "Attack" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 9 ;
+		lv2:symbol "release" ;
+		lv2:name "Release" ;
+		lv2:default 0.05 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 10 ;
+		lv2:symbol "gain" ;
+		lv2:name "Gain" ;
+		lv2:default 0.0 ;
+		lv2:minimum -60.0 ;
+		lv2:maximum 24.0 ;
+		units:unit units:db ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 11 ;
+		lv2:symbol "one_shot" ;
+		lv2:name "One-Shot" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 12 ;
+		lv2:symbol "decay" ;
+		lv2:name "Decay" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 13 ;
+		lv2:symbol "sustain" ;
+		lv2:name "Sustain" ;
+		lv2:default 1.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 14 ;
+		lv2:symbol "mod_attack" ;
+		lv2:name "Mod Attack" ;
+		lv2:default 0.005 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 15 ;
+		lv2:symbol "mod_decay" ;
+		lv2:name "Mod Decay" ;
+		lv2:default 0.25 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 16 ;
+		lv2:symbol "mod_sustain" ;
+		lv2:name "Mod Sustain" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 17 ;
+		lv2:symbol "mod_release" ;
+		lv2:name "Mod Release" ;
+		lv2:default 0.1 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 10.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 18 ;
+		lv2:symbol "mod_to_cutoff" ;
+		lv2:name "Mod to Cutoff" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 19 ;
+		lv2:symbol "mod_to_pitch" ;
+		lv2:name "Mod to Pitch" ;
+		lv2:default 0.0 ;
+		lv2:minimum -24.0 ;
+		lv2:maximum 24.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 20 ;
+		lv2:symbol "filter_type" ;
+		lv2:name "Filter Type" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 5 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Off" ; rdf:value 0 ] ;
+		lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 1 ] ;
+		lv2:scalePoint [ rdfs:label "LP24" ; rdf:value 2 ] ;
+		lv2:scalePoint [ rdfs:label "BP12" ; rdf:value 3 ] ;
+		lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 4 ] ;
+		lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 5 ] ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 21 ;
+		lv2:symbol "filter_cutoff" ;
+		lv2:name "Filter Cutoff" ;
+		lv2:default 18000.0 ;
+		lv2:minimum 20.0 ;
+		lv2:maximum 20000.0 ;
+		units:unit units:hz ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 22 ;
+		lv2:symbol "filter_res" ;
+		lv2:name "Filter Resonance" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 0.96 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 23 ;
+		lv2:symbol "drive" ;
+		lv2:name "Drive" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 24 ;
+		lv2:symbol "glide" ;
+		lv2:name "Glide" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 2.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 25 ;
+		lv2:symbol "voices" ;
+		lv2:name "Voices" ;
+		lv2:default 16 ;
+		lv2:minimum 1 ;
+		lv2:maximum 16 ;
+		lv2:portProperty lv2:integer ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 26 ;
+		lv2:symbol "lfo_shape" ;
+		lv2:name "LFO Shape" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 3 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Sine" ; rdf:value 0 ] ;
+		lv2:scalePoint [ rdfs:label "Triangle" ; rdf:value 1 ] ;
+		lv2:scalePoint [ rdfs:label "Saw" ; rdf:value 2 ] ;
+		lv2:scalePoint [ rdfs:label "Square" ; rdf:value 3 ] ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 27 ;
+		lv2:symbol "lfo_rate" ;
+		lv2:name "LFO Rate" ;
+		lv2:default 3.0 ;
+		lv2:minimum 0.05 ;
+		lv2:maximum 25.0 ;
+		units:unit units:hz ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 28 ;
+		lv2:symbol "lfo_to_pitch" ;
+		lv2:name "LFO to Pitch" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 12.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 29 ;
+		lv2:symbol "lfo_to_cutoff" ;
+		lv2:name "LFO to Cutoff" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 30 ;
+		lv2:symbol "lfo_to_pan" ;
+		lv2:name "LFO to Pan" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 31 ;
+		lv2:symbol "lfo_to_vol" ;
+		lv2:name "LFO to Volume" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 32 ;
+		lv2:symbol "chorus_rate" ;
+		lv2:name "Chorus Rate" ;
+		lv2:default 0.6 ;
+		lv2:minimum 0.05 ;
+		lv2:maximum 8.0 ;
+		units:unit units:hz ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 33 ;
+		lv2:symbol "chorus_depth" ;
+		lv2:name "Chorus Depth" ;
+		lv2:default 0.35 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 34 ;
+		lv2:symbol "chorus_mix" ;
+		lv2:name "Chorus Mix" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 35 ;
+		lv2:symbol "space_time" ;
+		lv2:name "Space Time" ;
+		lv2:default 0.32 ;
+		lv2:minimum 0.02 ;
+		lv2:maximum 2.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 36 ;
+		lv2:symbol "space_fb" ;
+		lv2:name "Space Feedback" ;
+		lv2:default 0.35 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 0.88 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 37 ;
+		lv2:symbol "space_damp" ;
+		lv2:name "Space Damp" ;
+		lv2:default 0.35 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 0.92 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 38 ;
+		lv2:symbol "space_mix" ;
+		lv2:name "Space Mix" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 39 ;
+		lv2:symbol "fx_send" ;
+		lv2:name "FX Send" ;
+		lv2:default 0.5 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 40 ;
+		lv2:symbol "mpe_enable" ;
+		lv2:name "MPE Enable" ;
+		lv2:default 1 ;
+		lv2:minimum 0 ;
+		lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 41 ;
+		lv2:symbol "mpe_bend_range" ;
+		lv2:name "MPE Bend Range" ;
+		lv2:default 48 ;
+		lv2:minimum 1 ;
+		lv2:maximum 96 ;
+		lv2:portProperty lv2:integer ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 42 ;
+		lv2:symbol "mpe_press_cutoff" ;
+		lv2:name "MPE Pressure -> Cutoff" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 43 ;
+		lv2:symbol "mpe_press_drive" ;
+		lv2:name "MPE Pressure -> Drive" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 44 ;
+		lv2:symbol "mpe_press_vol" ;
+		lv2:name "MPE Pressure -> Volume" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 45 ;
+		lv2:symbol "mpe_press_lfo" ;
+		lv2:name "MPE Pressure -> LFO" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 46 ;
+		lv2:symbol "mpe_press_fx" ;
+		lv2:name "MPE Pressure -> FX Send" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 47 ;
+		lv2:symbol "mpe_slide_cutoff" ;
+		lv2:name "MPE Slide -> Cutoff" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 48 ;
+		lv2:symbol "mpe_slide_res" ;
+		lv2:name "MPE Slide -> Resonance" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 49 ;
+		lv2:symbol "mpe_slide_drive" ;
+		lv2:name "MPE Slide -> Drive" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 50 ;
+		lv2:symbol "mpe_slide_start" ;
+		lv2:name "MPE Slide -> Start" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 51 ;
+		lv2:symbol "mpe_slide_fx" ;
+		lv2:name "MPE Slide -> FX Send" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 52 ;
+		lv2:symbol "mpe_slide_lfo" ;
+		lv2:name "MPE Slide -> LFO" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 53 ;
+		lv2:symbol "mpe_strike_vol" ;
+		lv2:name "MPE Strike -> Volume" ;
+		lv2:default 1.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 54 ;
+		lv2:symbol "mpe_strike_cutoff" ;
+		lv2:name "MPE Strike -> Cutoff" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 55 ;
+		lv2:symbol "mpe_strike_attack" ;
+		lv2:name "MPE Strike -> Attack" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 56 ;
+		lv2:symbol "mpe_lift_release" ;
+		lv2:name "MPE Lift -> Release" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 57 ;
+		lv2:symbol "mpe_lift_fx" ;
+		lv2:name "MPE Lift -> FX Send" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 58 ;
+		lv2:symbol "distort_mode" ;
+		lv2:name "Distortion Mode" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 3 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Warm Tape" ; rdf:value 0 ] ;
+		lv2:scalePoint [ rdfs:label "Tube" ; rdf:value 1 ] ;
+		lv2:scalePoint [ rdfs:label "Wavefold" ; rdf:value 2 ] ;
+		lv2:scalePoint [ rdfs:label "Bitcrush" ; rdf:value 3 ] ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 59 ;
+		lv2:symbol "mpe_press_curve" ;
+		lv2:name "MPE Pressure Curve" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 60 ;
+		lv2:symbol "mpe_slide_curve" ;
+		lv2:name "MPE Slide Curve" ;
+		lv2:default 0.0 ;
+		lv2:minimum -1.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 61 ;
+		lv2:symbol "mpe_deadzone" ;
+		lv2:name "MPE Deadzone" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 0.25 ;
+	] .

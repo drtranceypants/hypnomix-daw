@@ -406,6 +406,7 @@ AudioPlaylist::region_changed (const PropertyChange& what_changed, std::shared_p
 	our_interests.add (Properties::envelope);
 	our_interests.add (Properties::fade_in);
 	our_interests.add (Properties::fade_out);
+	our_interests.add (Properties::warp);
 
 	bool parent_wants_notify;
 

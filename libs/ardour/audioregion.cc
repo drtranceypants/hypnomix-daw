@@ -43,9 +43,11 @@
 #include "ardour/audioengine.h"
 #include "ardour/analysis_graph.h"
 #include "ardour/audioregion.h"
+#include "ardour/warp_render.h"
 #include "ardour/buffer_manager.h"
 #include "ardour/butler.h"
 #include "ardour/session.h"
+#include "temporal/tempo.h"
 #include "ardour/dB.h"
 #include "ardour/debug.h"
 #include "ardour/event_type_map.h"
@@ -86,6 +88,7 @@ namespace ARDOUR {
 		PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > fade_out;
 		PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > inverse_fade_out;
 		PBD::PropertyDescriptor<std::shared_ptr<AutomationList> > envelope;
+		PBD::PropertyDescriptor<std::string> warp;
 	}
 }
 
@@ -188,6 +191,7 @@ AudioRegion::make_property_quarks ()
 	DEBUG_TRACE (DEBUG::Properties, string_compose ("quark for InverseFadeOut = %1\n", Properties::inverse_fade_out.property_id));
 	Properties::envelope.property_id = g_quark_from_static_string (X_("Envelope"));
 	DEBUG_TRACE (DEBUG::Properties, string_compose ("quark for Envelope = %1\n", Properties::envelope.property_id));
+	Properties::warp.property_id = g_quark_from_static_string (X_("warp"));
 }
 
 void
@@ -202,6 +206,7 @@ AudioRegion::register_properties ()
 	add_property (_fade_out_active);
 	add_property (_fade_before_fx);
 	add_property (_scale_amplitude);
+	add_property (_warp);
 	add_property (_fade_in);
 	add_property (_inverse_fade_in);
 	add_property (_fade_out);
@@ -217,6 +222,7 @@ AudioRegion::register_properties ()
 	, _fade_out_active (Properties::fade_out_active, true) \
 	, _fade_before_fx (Properties::fade_before_fx, false) \
 	, _scale_amplitude (Properties::scale_amplitude, 1.0) \
+	, _warp (Properties::warp, std::string ()) \
 	, _fade_in (Properties::fade_in, std::shared_ptr<AutomationList> (new AutomationList (Evoral::Parameter (FadeInAutomation), tdp))) \
 	, _inverse_fade_in (Properties::inverse_fade_in, std::shared_ptr<AutomationList> (new AutomationList (Evoral::Parameter (FadeInAutomation), tdp))) \
 	, _fade_out (Properties::fade_out, std::shared_ptr<AutomationList> (new AutomationList (Evoral::Parameter (FadeOutAutomation), tdp))) \
@@ -230,6 +236,7 @@ AudioRegion::register_properties ()
 	, _fade_out_active (Properties::fade_out_active, other->_fade_out_active) \
 	, _fade_before_fx (Properties::fade_before_fx, other->_fade_before_fx) \
 	, _scale_amplitude (Properties::scale_amplitude, other->_scale_amplitude) \
+	, _warp (Properties::warp, other->_warp.val ()) \
 	, _fade_in (Properties::fade_in, std::shared_ptr<AutomationList> (new AutomationList (*other->_fade_in.val()))) \
 	, _inverse_fade_in (Properties::inverse_fade_in, std::shared_ptr<AutomationList> (new AutomationList (*other->_inverse_fade_in.val()))) \
 	, _fade_out (Properties::fade_out, std::shared_ptr<AutomationList> (new AutomationList (*other->_fade_out.val()))) \
@@ -272,12 +279,16 @@ AudioRegion::send_change (const PropertyChange& what_changed)
 	our_interests.add (Properties::fade_in);
 	our_interests.add (Properties::fade_out);
 	our_interests.add (Properties::start);
+	our_interests.add (Properties::warp);
 
 	if (what_changed.contains (our_interests)) {
 		_invalidated.exchange (true);
 	}
 
-	Region::send_change (what_changed);
+	PropertyChange wc (what_changed);
+	warp_bounds_changed (wc);
+
+	Region::send_change (wc);
 }
 
 void
@@ -362,6 +373,7 @@ AudioRegion::AudioRegion (std::shared_ptr<const AudioRegion> other)
 	copy_plugin_state (other);
 
 	_warp_map = other->_warp_map;
+	refresh_warp_spec ();
 
 	assert(_type == DataType::AUDIO);
 	assert (_sources.size() == _master_sources.size());
@@ -396,6 +408,7 @@ AudioRegion::AudioRegion (std::shared_ptr<const AudioRegion> other, timecnt_t co
 	copy_plugin_state (other);
 
 	_warp_map = other->_warp_map;
+	refresh_warp_spec ();
 
 	assert(_type == DataType::AUDIO);
 	assert (_sources.size() == _master_sources.size());
@@ -427,6 +440,13 @@ AudioRegion::AudioRegion (std::shared_ptr<const AudioRegion> other, const Source
 
 	copy_plugin_state (other);
 
+	/* a live warp belongs to the audio it maps: keep it only on the same files */
+	if (srcs != other->_sources) {
+		_warp = std::string ();
+		_warp.clear_changes ();
+	}
+	refresh_warp_spec ();
+
 	assert (_sources.size() == _master_sources.size());
 }
 
@@ -457,6 +477,7 @@ void
 AudioRegion::post_set (const PropertyChange& /*ignored*/)
 {
 	ensure_length_sanity ();
+	refresh_warp_spec ();
 
 	if (!_sync_marked) {
 		_sync_position = _start;
@@ -1179,6 +1200,29 @@ AudioRegion::read_from_sources (SourceList const & srcs, samplecnt_t limit, Samp
 		return 0;
 	}
 
+	/* Hypnomix live warp: natural frames through the warp read path (copies of the
+	 * original where unmoved, rendered units where stretched) */
+	if (std::atomic_load (&_warp_spec)) {
+		std::shared_ptr<WarpPlan const> wp = warp_plan ();
+		std::shared_ptr<WarpReader>     wr = warp_reader ();
+		if (wp && wr) {
+			uint32_t ch = chan_n;
+			if (ch >= n_channels ()) {
+				if (!Config->get_replicate_missing_region_channels ()) {
+					memset (buf, 0, sizeof (Sample) * to_read);
+					return to_read;
+				}
+				ch = chan_n % n_channels ();
+			}
+			const samplepos_t n = _start.val().samples() + internal_offset;
+			wr->read (wp, buf, ch, n, to_read, _session.transport_rolling ());
+			if (!wp->units.empty ()) {
+				wr->prefetch (wp, n + to_read, 0, (samplecnt_t) (WarpCache::instance ().prefetch_seconds () * _session.sample_rate ()));
+			}
+			return to_read;
+		}
+	}
+
 	if (chan_n < n_channels()) {
 
 		std::shared_ptr<AudioSource> src = std::dynamic_pointer_cast<AudioSource> (srcs[chan_n]);
@@ -1389,6 +1433,8 @@ AudioRegion::_set_state (const XMLNode& node, int version, PropertyChange& what_
 			}
 		}
 	}
+
+	refresh_warp_spec ();
 
 	_envelope->thaw ();
 	resume_property_changes ();
@@ -1871,6 +1917,13 @@ AudioRegion::separate_by_channel (vector<std::shared_ptr<Region> >& v) const
 samplecnt_t
 AudioRegion::read_raw_internal (Sample* buf, samplepos_t pos, samplecnt_t cnt, int channel) const
 {
+	if (std::atomic_load (&_warp_spec)) {
+		std::shared_ptr<WarpPlan const> wp = warp_plan ();
+		std::shared_ptr<WarpReader>     wr = warp_reader ();
+		if (wp && wr && channel >= 0 && (uint32_t) channel < n_channels ()) {
+			return wr->read (wp, buf, channel, pos, cnt, false);
+		}
+	}
 	return audio_source(channel)->read (buf, pos, cnt);
 }
 
@@ -2883,4 +2936,279 @@ AudioRegion::ensure_length_sanity ()
 		*/
 		_length = timecnt_t (timepos_t (_length.val().samples()), _length.val().position());
 	}
+}
+
+/* ---- Hypnomix live warp (phase B) ------------------------------------------------ */
+
+void
+WarpStringProperty::get_value (XMLNode& node) const
+{
+	if (!_current.empty ()) {
+		node.set_property (property_name (), _current);
+	}
+}
+
+bool
+WarpStringProperty::set_value (XMLNode const& node)
+{
+	XMLProperty const* p = node.property (property_name ());
+	std::string const  v = p ? p->value () : std::string ();
+	if (v != _current) {
+		set (v);
+		return true;
+	}
+	return false;
+}
+
+std::shared_ptr<WarpSpec const>
+AudioRegion::live_warp () const
+{
+	return std::atomic_load (&_warp_spec);
+}
+
+void
+AudioRegion::refresh_warp_spec ()
+{
+	std::string const& str = _warp.val ();
+	if (str == _warp_spec_str) {
+		return;
+	}
+	_warp_spec_str = str;
+	std::shared_ptr<WarpSpec const> sp;
+	if (!str.empty ()) {
+		WarpSpec w;
+		if (WarpSpec::parse (str, w)) {
+			sp.reset (new WarpSpec (w));
+		} else {
+			error << string_compose (_("region %1: cannot read its warp \"%2\""), name (), str) << endmsg;
+		}
+	}
+	std::atomic_store (&_warp_spec, sp);
+	_invalidated.exchange (true);
+	if (sp && sp->follow) {
+		note_follow_edges ();
+	}
+}
+
+void
+AudioRegion::set_live_warp (WarpSpec const* spec, bool send)
+{
+	std::string const str = spec ? spec->to_string () : std::string ();
+	if (str == _warp.val ()) {
+		return;
+	}
+	_warp = str;
+	refresh_warp_spec ();
+	if (send) {
+		send_change (Properties::warp);
+	}
+	if (has_live_warp ()) {
+		/* start rendering the stretched units now (prefetch threads) */
+		warp_plan ();
+	}
+}
+
+bool
+AudioRegion::length_may_exceed_source () const
+{
+	return _warp.val ().find (";follow=1") != std::string::npos;
+}
+
+void
+AudioRegion::note_follow_edges ()
+{
+	Temporal::TempoMap::SharedPtr tm   = Temporal::TempoMap::fetch ();
+	const samplecnt_t             rate = _session.sample_rate ();
+	const samplepos_t             P    = position_sample ();
+	const samplecnt_t             L    = length_samples ();
+	const uint64_t                sig  = warp_tempo_signature (*tm);
+
+	std::map<uint64_t, FollowPlace>::const_iterator h = _follow_history.find (sig);
+	if (h != _follow_history.end () && h->second.pos == P && h->second.len == L) {
+		/* a place seen before under this tempo map (undo): keep its exact quarters */
+		_follow_q0 = h->second.q0;
+		_follow_q1 = h->second.q1;
+	} else {
+		_follow_q0 = warp_quarters_at (*tm, (double)P, rate);
+		_follow_q1 = warp_quarters_at (*tm, (double)(P + L), rate);
+	}
+	_follow_sig   = sig;
+	_follow_pos   = P;
+	_follow_len   = L;
+	_follow_start = start_sample ();
+	FollowPlace here = { _follow_q0, _follow_q1, P, L };
+	_follow_history[sig] = here;
+}
+
+void
+AudioRegion::warp_bounds_changed (PropertyChange& what_changed)
+{
+	if (_in_follow_update) {
+		return;
+	}
+	std::shared_ptr<WarpSpec const> sp = live_warp ();
+	if (!sp || !sp->follow) {
+		return;
+	}
+	const samplepos_t P = position_sample ();
+	const samplepos_t S = start_sample ();
+	const samplecnt_t L = length_samples ();
+	if (P == _follow_pos && S == _follow_start && L == _follow_len) {
+		return;
+	}
+	if (!what_changed.contains (Properties::warp) && P != _follow_pos && S == _follow_start) {
+		/* moved: the clip's beats move with the region */
+		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+		const double                  dq = warp_quarters_at (*tm, (double)P, _session.sample_rate ()) - _follow_q0;
+		WarpSpec                      ns = *sp;
+		ns.qref += dq;
+		_warp = ns.to_string ();
+		_follow_history.clear ();
+		refresh_warp_spec ();
+		what_changed.add (Properties::warp);
+	}
+	note_follow_edges ();
+}
+
+void
+AudioRegion::update_after_tempo_map_change (bool send)
+{
+	std::shared_ptr<WarpSpec const> sp = live_warp ();
+	if (!sp || !sp->follow) {
+		Region::update_after_tempo_map_change (send);
+		return;
+	}
+
+	Temporal::TempoMap::SharedPtr tm   = Temporal::TempoMap::fetch ();
+	const samplecnt_t             rate = _session.sample_rate ();
+	const uint64_t                sig  = warp_tempo_signature (*tm);
+	const samplepos_t             oP   = position_sample ();
+	const samplecnt_t             oL   = length_samples ();
+
+	FollowPlace was = { _follow_q0, _follow_q1, oP, oL };
+	_follow_history[_follow_sig] = was;
+
+	samplepos_t P;
+	samplecnt_t L;
+	std::map<uint64_t, FollowPlace>::const_iterator h = _follow_history.find (sig);
+	if (h != _follow_history.end () && h->second.q0 == _follow_q0 && h->second.q1 == _follow_q1) {
+		P = h->second.pos;
+		L = h->second.len;
+	} else {
+		P = std::max<samplepos_t> (0, llround (warp_sample_at (*tm, _follow_q0, rate)));
+		L = std::max<samplecnt_t> (1, llround (warp_sample_at (*tm, _follow_q1, rate)) - P);
+	}
+	if (_follow_history.size () > 256) {
+		_follow_history.clear ();
+	}
+	FollowPlace now = { _follow_q0, _follow_q1, P, L };
+	_follow_history[sig] = now;
+	_follow_sig          = sig;
+	_follow_pos          = P;
+	_follow_len          = L;
+	_follow_start        = start_sample ();
+	_warp_epoch.fetch_add (1);
+	_invalidated.exchange (true);
+
+	_in_follow_update = true;
+	if (P != oP) {
+		set_position_internal (timepos_t (P));
+	}
+	if (L != oL) {
+		set_length_internal (timecnt_t (L));
+	}
+	if (send) {
+		PropertyChange what_changed;
+		what_changed.add (Properties::start);
+		what_changed.add (Properties::length);
+		send_change (what_changed);
+	}
+	_in_follow_update = false;
+
+	/* plan the new timing now: the prefetch threads start on the units nearest the
+	 * playhead before the disk thread's refill asks for them */
+	if (playlist ()) {
+		warp_plan ();
+	}
+}
+
+std::shared_ptr<WarpReader>
+AudioRegion::warp_reader () const
+{
+	std::lock_guard<std::mutex> lm (_warp_plan_lock);
+	return _warp_reader;
+}
+
+std::vector<WarpAnchor>
+AudioRegion::effective_warp_anchors (bool& oor) const
+{
+	oor                                = false;
+	std::shared_ptr<WarpSpec const> sp = live_warp ();
+	if (!sp) {
+		return _warp_map.anchors ();
+	}
+	if (!sp->follow) {
+		return sp->anchors;
+	}
+	Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+	return warp_follow_anchors (*sp, *tm, position_sample (), start_sample (), length_samples (), _session.sample_rate (), oor);
+}
+
+std::shared_ptr<WarpPlan const>
+AudioRegion::warp_plan () const
+{
+	std::shared_ptr<WarpSpec const> sp = std::atomic_load (&_warp_spec);
+	if (!sp) {
+		return std::shared_ptr<WarpPlan const> ();
+	}
+	const samplepos_t P  = position_sample ();
+	const samplepos_t S  = start_sample ();
+	const samplecnt_t L  = length_samples ();
+	const uint64_t    ep = _warp_epoch.load ();
+
+	std::lock_guard<std::mutex> lm (_warp_plan_lock);
+	if (_warp_plan && _warp_plan_spec == sp && (!sp->follow || (_warp_plan_off == P - S && _warp_plan_len == L && _warp_plan_epoch == ep))) {
+		return _warp_plan;
+	}
+
+	const samplecnt_t                     rate = _session.sample_rate ();
+	std::vector<std::shared_ptr<AudioSource> > srcs;
+	samplecnt_t                           len = 0;
+	for (uint32_t c = 0; c < n_channels (); ++c) {
+		srcs.push_back (audio_source (c));
+		const samplecnt_t l = srcs.back ()->length ().samples ();
+		len                 = c ? std::min (len, l) : l;
+	}
+	bool                    oor = false;
+	std::vector<WarpAnchor> an;
+	if (sp->follow) {
+		Temporal::TempoMap::SharedPtr tm = Temporal::TempoMap::fetch ();
+		an                               = warp_follow_anchors (*sp, *tm, P, S, L, rate, oor);
+	} else {
+		an = sp->anchors;
+	}
+	std::shared_ptr<WarpPlan> p = WarpPlan::build (an, RegionWarp::source_id_strings (srcs), len, rate, srcs.size (), sp->mode, RegionWarp::unit_max (rate), RegionWarp::energy_fn (srcs, len));
+	p->out_of_range             = oor;
+	if (!_warp_reader) {
+		_warp_reader.reset (new WarpReader (srcs));
+	}
+	_warp_reader->set_plan (p);
+	_warp_plan       = p;
+	_warp_plan_spec  = sp;
+	_warp_plan_off   = P - S;
+	_warp_plan_len   = L;
+	_warp_plan_epoch = ep;
+
+	if (!p->units.empty ()) {
+		WarpCache&   c     = WarpCache::instance ();
+		const size_t bytes = (size_t)p->stretched_samples () * srcs.size () * sizeof (float);
+		/* nearest the playhead first (the region's start when the playhead is before it) */
+		const samplepos_t near = S + std::max<samplepos_t> (0, std::min<samplepos_t> (L, _session.transport_sample () - P));
+		if (bytes <= (c.budget_mb () << 20) / 2) {
+			_warp_reader->prefetch (p, near, 0, -1);
+		} else {
+			_warp_reader->prefetch (p, near, 0, (samplecnt_t) (c.prefetch_seconds () * rate));
+		}
+	}
+	return p;
 }
