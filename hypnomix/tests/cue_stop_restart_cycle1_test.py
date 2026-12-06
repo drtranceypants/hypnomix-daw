@@ -317,6 +317,7 @@ try:
 
     # 8. Rapid cue_launch(wait=False) / scene_launch -> transport_stop race check:
     # must never queue StartRoll behind EndRoll (>1s stop hang) and a normal cold cue_launch must not emit duplicate TransportStateChange.
+    mcp("transport_locate_sample", {"sample": 0})
     out_log = os.path.join(sess, "engine.out")
     tsc_cold_before = open(out_log, "rb").read().decode("utf-8", "replace").count("cannot have two events of type TransportStateChange")
     for i in range(6):

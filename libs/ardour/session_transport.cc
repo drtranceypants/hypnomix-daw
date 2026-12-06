@@ -97,6 +97,7 @@ Session::realtime_stop (bool abort, bool clear_state)
 	 * (the stop was ignored). The stop is the newer request: drop it.
 	 */
 	_pending_cue.store (-1);
+	_active_cue.store (-1);
 
 	/* we are rolling and we want to stop */
 
@@ -960,6 +961,8 @@ Session::request_stop (bool abort, bool clear_state, TransportRequestSource orig
 		DEBUG_TRACE (DEBUG::Transport, string_compose ("Request transport stop @ %4 snapped to %1 => %2 => %3\n", samples, now, rounded, _transport_sample));
 	} else {
 		ev = new SessionEvent (SessionEvent::EndRoll, SessionEvent::Add, SessionEvent::Immediate, audible_sample(), 0.0, abort, clear_state);
+		_pending_cue.store (-1);
+		_active_cue.store (-1);
 		_hx_stop_request_time.store (g_get_monotonic_time ());
 		_hx_stop_requests.fetch_add (1);
 		DEBUG_TRACE (DEBUG::Transport, string_compose ("Request transport stop, audible %3 transport %4 abort = %1, clear state = %2\n", abort, clear_state, audible_sample(), _transport_sample));

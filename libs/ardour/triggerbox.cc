@@ -5910,8 +5910,15 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	std::vector<uint32_t> to_run;
 
+	bool any_bang = false;
 	for (auto & trig : all_triggers) {
+		if (trig->bang_pending ()) {
+			any_bang = true;
+		}
 		trig->process_state_requests (bufs, nframes - 1);
+	}
+	if (any_bang && !stopping_transport) {
+		_locate_armed = false;
 	}
 
 	/* cue handling is over at this point, reset _active_scene to reflect this */
