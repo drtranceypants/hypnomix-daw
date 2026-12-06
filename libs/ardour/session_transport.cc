@@ -142,6 +142,16 @@ Session::realtime_stop (bool abort, bool clear_state)
 		_clear_event_type (SessionEvent::RangeLocate);
 	}
 
+	/* Hypnomix: bump the post-record flush generation on the RT thread before
+	 * TransportFSM lands Stopped (and before disable_record clears record_status),
+	 * so immediate post-stop playlist reads/saves wait until Butler did_record
+	 * and UI Arrangement-region flushes finish while transport_stop stays fast.
+	 */
+	if (TriggerBox::consume_recorded_since_last_stop () || record_status () != Disabled
+	    || TriggerBox::cue_recording () || TriggerBox::has_unflushed_arr_rec_events ()) {
+		TriggerBox::mark_post_record_flush_started ();
+	}
+
 	/* if we're going to clear loop state, then force disabling record BUT only if we're not doing latched rec-enable */
 	disable_record (true, (!Config->get_latched_record_enable() && clear_state));
 
@@ -1455,6 +1465,7 @@ Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_
 	 */
 
 	const samplepos_t arr_flush_stop_sample = _transport_sample;
+	const uint64_t    stop_flush_gen        = TriggerBox::post_record_flush_started ();
 	flush_cue_recording ();
 
 	if (did_record) {
@@ -1505,7 +1516,9 @@ Session::non_realtime_stop (bool abort, int on_entry, bool& finished, bool will_
 	 * threads concurrently.
 	 */
 	if (TriggerBox::cue_record_regions ()) {
-		TriggerBox::request_flush_arrangement_regions (*this, arr_flush_stop_sample);
+		TriggerBox::request_flush_arrangement_regions (*this, arr_flush_stop_sample, stop_flush_gen);
+	} else {
+		TriggerBox::advance_post_record_flush_done (stop_flush_gen);
 	}
 
 	if (_engine.running()) {

@@ -507,6 +507,47 @@ try:
     must("cue_set_props", {"track_id": aud_id, "slot": 0, "launch_style": "oneshot", "quantize": "bar"})
     must("cue_set_props", {"track_id": mid_id, "slot": 0, "launch_style": "oneshot", "quantize": "bar"})
 
+    # 10. R2-C2: Post-record flush generation wait — transport_stop stays fast (< 500 ms), while immediate
+    #     track_get_regions and session_save right after stop with heavy did_record (10 armed tracks) must
+    #     see all newly recorded regions 10/10 times and persist them to disk.
+    clear_track_regions(aud_id)
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "none"})
+    must("tracks_add", {"type": "audio", "name": "RecArm", "count": 10, "inputChannels": 2, "outputChannels": 2})
+    tl2 = must("tracks_list")
+    armed_ids = [t["id"] for t in tl2.get("tracks", tl2) if str(t.get("name", "")).startswith("RecArm")]
+    for aid in armed_ids:
+        must("track_set_rec_enable", {"id": aid, "value": True})
+    r2c2_misses = []
+    r2c2_stop_ms = []
+    last_saved_rid = None
+    ardour_xml = os.path.join(sess_dir, "SessRec.ardour")
+    for k in range(10):
+        before_n = len(get_regions(aud_id))
+        must("transport_locate_sample", {"sample": k * 48000})
+        must("transport_set_record_enable", {"enabled": True})
+        must("cue_launch", {"track_id": aud_id, "slot": 0, "wait": True})
+        time.sleep(0.25)
+        t_stop0 = time.perf_counter()
+        must("transport_stop")
+        r2c2_stop_ms.append((time.perf_counter() - t_stop0) * 1000.0)
+        imm_regs = get_regions(aud_id)
+        must("session_save")
+        if len(imm_regs) < before_n + 1:
+            time.sleep(0.25)
+            delayed_regs = get_regions(aud_id)
+            r2c2_misses.append((k, before_n, len(imm_regs), len(delayed_regs)))
+        else:
+            last_saved_rid = imm_regs[-1].get("regionId")
+    saved_has_last = (last_saved_rid is not None and os.path.exists(ardour_xml)
+                      and f'id="{last_saved_rid}"' in open(ardour_xml, "r", encoding="utf-8", errors="ignore").read())
+    for aid in armed_ids:
+        must("track_set_rec_enable", {"id": aid, "value": False})
+    must("transport_set_record_enable", {"enabled": False})
+    check("R2-C2: immediate track_get_regions & session_save after did_record stop see new regions 10/10 (fast stop)",
+          len(r2c2_misses) == 0 and saved_has_last and max(r2c2_stop_ms) < 500.0,
+          f"passed={10 - len(r2c2_misses)}/10 misses={r2c2_misses[:4]} saved_has_last={saved_has_last} "
+          f"stop_ms_max={max(r2c2_stop_ms):.1f}")
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

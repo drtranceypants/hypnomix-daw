@@ -3925,6 +3925,10 @@ PBD::Mutex TriggerBox::_ui_loop_mutex;
 PBD::EventLoop* TriggerBox::_ui_event_loop (nullptr);
 std::shared_ptr<std::atomic<bool>> TriggerBox::_ui_session_alive;
 std::atomic<int> TriggerBox::_pending_arr_flushes (0);
+std::atomic<uint64_t> TriggerBox::_post_record_flush_started (0);
+std::atomic<uint64_t> TriggerBox::_post_record_flush_done (0);
+std::atomic<bool> TriggerBox::_recorded_since_last_stop (false);
+std::atomic<bool> TriggerBox::_any_arr_rec_unflushed (false);
 std::atomic<uint64_t> TriggerBox::_arr_rec_gen (1);
 std::atomic<uint64_t> TriggerBox::_global_quantization_packed ((uint64_t (uint16_t (1)) << 48));
 
@@ -4014,6 +4018,9 @@ TriggerBox::static_init (Session & s)
 		Port::PortSignalDrop.connect_same_thread (static_connections, mark_dead);
 		s.DropReferences.connect_same_thread (static_connections, mark_dead);
 	}
+	_post_record_flush_done.store (_post_record_flush_started.load (std::memory_order_acquire), std::memory_order_release);
+	_recorded_since_last_stop.store (false, std::memory_order_relaxed);
+	_any_arr_rec_unflushed.store (false, std::memory_order_release);
 }
 
 void
@@ -5774,12 +5781,17 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 */
 	const bool stopping_transport = (_session.transport_stopped_or_stopping () && !_session.transport_stopped ())
 	                                || _session.stop_request_pending () || stop_request_pending ();
+	if (speed > 0.0 && (_cue_recording.load () || _session.actively_recording ())) {
+		_recorded_since_last_stop.store (true, std::memory_order_relaxed);
+	}
 	const bool rec_arr_regions = (speed > 0.0) && !stopping_transport && _cue_record_regions.load () && (_cue_recording.load () || _session.actively_recording ());
 	auto close_arr_rec_span = [this] (samplepos_t at_s) {
 		if (_arr_rec_slot >= 0) {
 			const samplepos_t stop_s = (_arr_rec_last_end_sample > 0 && at_s < _arr_rec_last_end_sample) ? _arr_rec_last_end_sample : at_s;
 			CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop, _arr_rec_open_gen);
-			if (_arr_rec_events.write (&ev, 1) != 1) {
+			if (_arr_rec_events.write (&ev, 1) == 1) {
+				_any_arr_rec_unflushed.store (true, std::memory_order_release);
+			} else {
 				_arr_rec_dropped.fetch_add (1);
 			}
 			_arr_rec_slot = -1;
@@ -6223,6 +6235,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 						}
 						CueRegionEvent ev (rec_cur_slot, span_start, clip_off, CueRegionEvent::Start, rec_gen);
 						if (_arr_rec_events.write (&ev, 1) == 1) {
+							_any_arr_rec_unflushed.store (true, std::memory_order_release);
 							_arr_rec_slot = rec_cur_slot;
 							_arr_rec_loop_cnt = rec_loop_pre;
 							_arr_rec_open_gen = rec_gen;
@@ -6569,7 +6582,9 @@ TriggerBox::realtime_handle_transport_stopped ()
 	if (_arr_rec_slot >= 0) {
 		const samplepos_t stop_s = (_arr_rec_last_end_sample > 0) ? _arr_rec_last_end_sample : _session.transport_sample ();
 		CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop, _arr_rec_open_gen);
-		if (_arr_rec_events.write (&ev, 1) != 1) {
+		if (_arr_rec_events.write (&ev, 1) == 1) {
+			_any_arr_rec_unflushed.store (true, std::memory_order_release);
+		} else {
 			_arr_rec_dropped.fetch_add (1);
 		}
 		_arr_rec_slot = -1;
@@ -6610,7 +6625,48 @@ TriggerBox::arr_rec_flush_pending ()
 }
 
 void
-TriggerBox::request_flush_arrangement_regions (Session& session, samplepos_t fallback_end)
+TriggerBox::mark_post_record_flush_started ()
+{
+	_post_record_flush_started.fetch_add (1, std::memory_order_acq_rel);
+}
+
+uint64_t
+TriggerBox::post_record_flush_started ()
+{
+	return _post_record_flush_started.load (std::memory_order_acquire);
+}
+
+void
+TriggerBox::advance_post_record_flush_done (uint64_t gen)
+{
+	if (gen == 0) {
+		return;
+	}
+	uint64_t cur = _post_record_flush_done.load (std::memory_order_acquire);
+	while (cur < gen && !_post_record_flush_done.compare_exchange_weak (cur, gen, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+
+bool
+TriggerBox::post_record_flush_pending ()
+{
+	return _post_record_flush_done.load (std::memory_order_acquire) < _post_record_flush_started.load (std::memory_order_acquire)
+	    || _pending_arr_flushes.load (std::memory_order_acquire) > 0;
+}
+
+bool
+TriggerBox::consume_recorded_since_last_stop ()
+{
+	return _recorded_since_last_stop.exchange (false, std::memory_order_acq_rel);
+}
+
+bool
+TriggerBox::has_unflushed_arr_rec_events ()
+{
+	return _any_arr_rec_unflushed.load (std::memory_order_acquire);
+}
+
+void
+TriggerBox::request_flush_arrangement_regions (Session& session, samplepos_t fallback_end, uint64_t flush_gen)
 {
 	PBD::EventLoop*                    loop = nullptr;
 	std::shared_ptr<std::atomic<bool>> alive_tok;
@@ -6620,23 +6676,27 @@ TriggerBox::request_flush_arrangement_regions (Session& session, samplepos_t fal
 		alive_tok = _ui_session_alive;
 	}
 	if (!loop || !alive_tok || !alive_tok->load ()) {
+		advance_post_record_flush_done (flush_gen);
 		return;
 	}
 	if (PBD::EventLoop::get_event_loop_for_thread () == loop) {
 		if (!session.deletion_in_progress ()) {
 			flush_arrangement_regions (session, fallback_end);
 		}
+		advance_post_record_flush_done (flush_gen);
 		return;
 	}
 	Session* sess = &session;
 	_pending_arr_flushes.fetch_add (1);
-	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [sess, fallback_end, alive_tok] () {
+	const bool queued = loop->call_slot (MISSING_INVALIDATOR, [sess, fallback_end, alive_tok, flush_gen] () {
 		if (alive_tok->load () && !sess->deletion_in_progress ()) {
 			TriggerBox::flush_arrangement_regions (*sess, fallback_end);
 		}
+		TriggerBox::advance_post_record_flush_done (flush_gen);
 		_pending_arr_flushes.fetch_sub (1);
 	});
 	if (!queued) {
+		advance_post_record_flush_done (flush_gen);
 		_pending_arr_flushes.fetch_sub (1);
 	}
 }
@@ -6645,6 +6705,7 @@ int
 TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_end)
 {
 	PBD::Mutex::Lock lm (_arr_rec_flush_mutex);
+	_any_arr_rec_unflushed.store (false, std::memory_order_release);
 
 	struct RecSpan {
 		int32_t     slot;

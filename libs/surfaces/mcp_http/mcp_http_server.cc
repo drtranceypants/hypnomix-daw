@@ -3726,7 +3726,7 @@ hx_transport_stop_settled (ARDOUR::Session& session)
 {
 	return session.transport_stopped () && !session.transport_locating () && !session.transport_stop_work_pending ()
 	    && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()
-	    && !ARDOUR::TriggerBox::arr_rec_flush_pending ();
+	    && !ARDOUR::TriggerBox::post_record_flush_pending ();
 }
 
 static bool
@@ -3773,6 +3773,19 @@ hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
 		return true;
 	}
 	return hx_wait_transport ([&session] () { return (!session.transport_stopped_or_stopping () && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) || hx_transport_stop_settled (session); }, timeout_ms);
+}
+
+/* Hypnomix: wait (bounded, 3 s default) for any post-record Butler did_record
+ * finalization and UI-marshalled Arrangement region flush to complete before
+ * playlist reads, saves, snapshots, undo/redo, or exports. Zero wait on normal
+ * playback stops when no recording occurred. */
+static bool
+hx_wait_post_record_flush (ARDOUR::Session&, int timeout_ms = 3000)
+{
+	if (!ARDOUR::TriggerBox::post_record_flush_pending ()) {
+		return true;
+	}
+	return hx_wait_transport ([] () { return !ARDOUR::TriggerBox::post_record_flush_pending (); }, timeout_ms);
 }
 
 static std::string
@@ -5347,6 +5360,7 @@ hx_settle_queued_changes (ARDOUR::Session& session, PBD::EventLoop* loop, int ti
 static std::string
 hx_session_export_mix (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const std::string path = hx_arg_string (root, { "path" }).value_or ("");
 	if (path.empty () || !Glib::path_is_absolute (path)) {
 		return jsonrpc_error (id, -32602, "path must be an absolute file path ending in .wav");
@@ -6262,6 +6276,7 @@ hx_takes_playlist_json (const std::shared_ptr<ARDOUR::Track>& tr, const std::sha
 static std::string
 hx_playlist_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	ARDOUR::Session* sess = &session;
 	pt::ptree        args = root;
 	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
@@ -6377,6 +6392,7 @@ hx_playlist_select (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 static std::string
 hx_take_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	ARDOUR::Session* sess = &session;
 	pt::ptree        args = root;
 	return hx_run_on_ui (loop, id, 10000, [sess, args, id] () -> std::string {
@@ -8152,6 +8168,7 @@ hx_stems_parse_sample_rate (int sr, ARDOUR::ExportFormatBase::SampleRate& out)
 static std::string
 hx_stems_export (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	std::string bad;
 	if (hx2_unknown_args (root, { "tracks", "tap", "folder", "name_pattern", "namePattern", "name",
 	                              "bit_depth", "bitDepth", "sample_rate", "sampleRate", "dither",
@@ -10737,6 +10754,7 @@ dispatch_hx_cue_capture_tool_call (ARDOUR::Session& session, PBD::EventLoop* loo
 static std::string
 hx_ab_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const std::string tid  = hx_route_id_arg (root);
 	ARDOUR::Session*  sess = &session;
 	return hx_run_on_ui (loop, id, 10000, [sess, tid, id] () -> std::string {
@@ -19880,6 +19898,7 @@ hxsf_valid_single_name (const std::string& name)
 static std::string
 hx_session_save_as (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	std::string bad;
 	if (hx2_unknown_args (root, { "new_name", "folder", "copy_media", "switch_to" }, bad)) {
 		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
@@ -19951,6 +19970,7 @@ hx_session_save_as (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 static std::string
 hx_session_save_template (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	std::string bad;
 	if (hx2_unknown_args (root, { "name", "description", "overwrite" }, bad)) {
 		return jsonrpc_error (id, -32602, "Unknown argument: " + bad);
@@ -22091,6 +22111,7 @@ handle_track_get_info_tool (ARDOUR::Session& session, const pt::ptree& root, con
 static std::string
 handle_track_get_regions_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const std::string route_id       = root.get<std::string> ("params.arguments.id", "");
 	const bool        include_hidden = root.get<bool> ("params.arguments.includeHidden", false);
 
@@ -22819,6 +22840,7 @@ dispatch_track_tool_call (ARDOUR::Session& session, const std::string& tool_name
 static std::string
 handle_session_get_info_tool (ARDOUR::Session& session, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	std::string structured = session_info_json (session);
 	return jsonrpc_result (
 	    id,
@@ -22828,6 +22850,7 @@ handle_session_get_info_tool (ARDOUR::Session& session, const std::string& id)
 static std::string
 handle_session_save_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const std::string snapshot_name      = root.get<std::string> ("params.arguments.snapshotName", "");
 	const bool        switch_to_snapshot = root.get<bool> ("params.arguments.switchToSnapshot", false);
 	if (const std::string name_err = hx_name_problem (snapshot_name, "Snapshot name", true, true); !name_err.empty ()) {
@@ -22859,6 +22882,7 @@ handle_session_save_tool (ARDOUR::Session& session, const pt::ptree& root, const
 static std::string
 handle_session_undo_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const int64_t count_in = root.get<int64_t> ("params.arguments.count", 1);
 	if (count_in < 1 || count_in > 1024) {
 		return jsonrpc_error (id, -32602, "Invalid count (expected 1..1024)");
@@ -22889,6 +22913,7 @@ handle_session_undo_tool (ARDOUR::Session& session, const pt::ptree& root, const
 static std::string
 handle_session_redo_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const int64_t count_in = root.get<int64_t> ("params.arguments.count", 1);
 	if (count_in < 1 || count_in > 1024) {
 		return jsonrpc_error (id, -32602, "Invalid count (expected 1..1024)");
@@ -22955,6 +22980,7 @@ handle_session_rename_tool (ARDOUR::Session& session, const pt::ptree& root, con
 static std::string
 handle_session_quick_snapshot_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	const bool        switch_to_snapshot = root.get<bool> ("params.arguments.switchToSnapshot", false);
 	const std::string before_snapshot    = session.snap_name ();
 	const std::string snapshot_name      = quick_snapshot_name_localtime ();
@@ -23636,6 +23662,7 @@ dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 static std::string
 handle_markers_list_tool (ARDOUR::Session& session, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	std::string structured = markers_list_json (session);
 	return jsonrpc_result (
 	    id,
@@ -26517,6 +26544,7 @@ handle_midi_note_get_json_tool (ARDOUR::Session& session, pt::ptree& root, const
 static std::string
 handle_region_get_info_tool (ARDOUR::Session& session, pt::ptree& root, const std::string& id)
 {
+	hx_wait_post_record_flush (session, 3000);
 	ARDOUR::Session& _session = session;
 
 	const bool include_analysis = root.get<bool> ("params.arguments.includeAnalysis", false);

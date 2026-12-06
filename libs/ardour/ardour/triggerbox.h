@@ -925,8 +925,14 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	bool has_arrangement_record_events () const { return _arr_rec_events.read_space () > 0; }
 	uint64_t arr_rec_dropped () const { return _arr_rec_dropped.load (); }
 	static int flush_arrangement_regions (Session& session, samplepos_t fallback_end);
-	static void request_flush_arrangement_regions (Session& session, samplepos_t fallback_end);
+	static void request_flush_arrangement_regions (Session& session, samplepos_t fallback_end, uint64_t flush_gen = 0);
 	static bool arr_rec_flush_pending ();
+	static void mark_post_record_flush_started ();
+	static uint64_t post_record_flush_started ();
+	static void advance_post_record_flush_done (uint64_t gen);
+	static bool post_record_flush_pending ();
+	static bool consume_recorded_since_last_stop ();
+	static bool has_unflushed_arr_rec_events ();
 
 	void set_record_enabled (bool yn);
 	bool rec_enabled() const;
@@ -1248,6 +1254,10 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static PBD::EventLoop*   _ui_event_loop;
 	static std::shared_ptr<std::atomic<bool>> _ui_session_alive;
 	static std::atomic<int>  _pending_arr_flushes;
+	static std::atomic<uint64_t> _post_record_flush_started;
+	static std::atomic<uint64_t> _post_record_flush_done;
+	static std::atomic<bool> _recorded_since_last_stop;
+	static std::atomic<bool> _any_arr_rec_unflushed;
 	static std::atomic<uint64_t> _global_quantization_packed;
 	static std::atomic<bool> roll_requested;
 	static std::atomic<int> _roll_in_flight;
