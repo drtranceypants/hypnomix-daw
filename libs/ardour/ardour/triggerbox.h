@@ -854,6 +854,23 @@ struct CueRecord {
 
 typedef PBD::RingBuffer<CueRecord> CueRecords;
 
+/* Hypnomix: per-track Session-to-Arrangement clip playback span event (RT-safe POD). */
+struct CueRegionEvent {
+	enum Kind {
+		Start = 0,
+		Stop  = 1,
+	};
+
+	int32_t     slot;
+	samplepos_t when;
+	samplepos_t clip_offset;
+	Kind        kind;
+
+	CueRegionEvent () : slot (-1), when (0), clip_offset (0), kind (Stop) {}
+	CueRegionEvent (int32_t s, samplepos_t w, samplepos_t off, Kind k)
+		: slot (s), when (w), clip_offset (off), kind (k) {}
+};
+
 struct SlotArmInfo {
 	SlotArmInfo ();
 	~SlotArmInfo();
@@ -892,6 +909,16 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static bool cue_recording () { return _cue_recording; }
 	static void set_cue_recording (bool yn);
 	static PBD::Signal<void()> CueRecordingChanged;
+
+	/* Hypnomix: Session-to-Arrangement region recording controls and flush. */
+	static bool cue_record_regions () { return _cue_record_regions.load (); }
+	static void set_cue_record_regions (bool yn) { _cue_record_regions.store (yn); }
+	static bool cue_record_markers () { return _cue_record_markers.load (); }
+	static void set_cue_record_markers (bool yn) { _cue_record_markers.store (yn); }
+
+	bool has_arrangement_record_events () const { return _arr_rec_events.read_space () > 0; }
+	void drain_arrangement_record_events (std::vector<CueRegionEvent>& out, bool reset_open_if_pending = false);
+	static int flush_arrangement_regions (Session& session, samplepos_t fallback_end);
 
 	void set_record_enabled (bool yn);
 	bool rec_enabled() const;
@@ -1160,8 +1187,18 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 
 	static std::atomic<int> active_trigger_boxes;
 	static std::atomic<bool> _cue_recording;
+	static std::atomic<bool> _cue_record_regions;
+	static std::atomic<bool> _cue_record_markers;
+	static PBD::Mutex        _arr_rec_flush_mutex;
 	static std::atomic<bool> roll_requested;
 	static void maybe_request_roll (Session&);
+
+	PBD::RingBuffer<CueRegionEvent> _arr_rec_events;
+	int32_t                         _arr_rec_slot;
+	uint32_t                        _arr_rec_loop_cnt;
+	samplepos_t                     _arr_rec_last_process_index;
+	samplepos_t                     _arr_rec_last_end_sample;
+	std::atomic<bool>               _arr_rec_reset_req;
 };
 
 class TriggerReference

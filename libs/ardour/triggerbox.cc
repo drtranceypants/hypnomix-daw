@@ -47,6 +47,7 @@
 #include "ardour/audio_buffer.h"
 #include "ardour/debug.h"
 #include "ardour/import_status.h"
+#include "ardour/location.h"
 #include "ardour/midi_buffer.h"
 #include "ardour/midi_channel_filter.h"
 #include "ardour/midi_cursor.h"
@@ -55,6 +56,7 @@
 #include "ardour/midi_region.h"
 #include "ardour/midi_track.h"
 #include "ardour/minibpm.h"
+#include "ardour/playlist.h"
 #include "ardour/port.h"
 #include "ardour/region_factory.h"
 #include "ardour/session.h"
@@ -3639,11 +3641,11 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	const samplecnt_t covered_frames = nframes > orig_nframes ? orig_nframes : orig_nframes - nframes;
 
+	process_index += covered_frames;
+
 	if (_state == Stopped || _state == Stopping) {
 		when_stopped_during_run (bufs, (dest_offset + covered_frames) ? (dest_offset + covered_frames - 1) : 0);
 	}
-
-	process_index += covered_frames;
 
 	map_change = false;
 
@@ -3742,6 +3744,9 @@ std::atomic<int> TriggerBox::active_trigger_boxes (0);
 TriggerBoxThread* TriggerBox::worker = 0;
 CueRecords TriggerBox::cue_records (256);
 std::atomic<bool> TriggerBox::_cue_recording (false);
+std::atomic<bool> TriggerBox::_cue_record_regions (true);
+std::atomic<bool> TriggerBox::_cue_record_markers (true);
+PBD::Mutex TriggerBox::_arr_rec_flush_mutex;
 PBD::Signal<void()> TriggerBox::CueRecordingChanged;
 PBD::Signal<void(Trigger const *)> TriggerBox::RegionCaptured;
 PBD::Signal<void(Temporal::Beats)> TriggerBox::CountIn;
@@ -3807,6 +3812,12 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, requests (1024)
 	, _arm_info (nullptr)
 	, _gui_feed_fifo (std::min<size_t> (64000, std::max<size_t> (s.sample_rate() / 10, 2 * AudioEngine::instance()->raw_buffer_size (DataType::MIDI))))
+	, _arr_rec_events (512)
+	, _arr_rec_slot (-1)
+	, _arr_rec_loop_cnt (0)
+	, _arr_rec_last_process_index (0)
+	, _arr_rec_last_end_sample (0)
+	, _arr_rec_reset_req (false)
 {
 	set_display_to_user (false);
 
@@ -5370,6 +5381,28 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	maybe_capture (bufs, start_sample, end_sample, speed, nframes);
 
+	if (_arr_rec_reset_req.exchange (false)) {
+		_arr_rec_slot = -1;
+		_arr_rec_last_process_index = 0;
+		_arr_rec_last_end_sample = 0;
+	}
+
+	const bool rec_arr_regions = (speed > 0.0) && _cue_record_regions.load () && (_cue_recording.load () || _session.actively_recording ());
+	auto close_arr_rec_span = [this] (samplepos_t at_s) {
+		if (_arr_rec_slot >= 0) {
+			const samplepos_t stop_s = (_arr_rec_last_end_sample > 0 && at_s < _arr_rec_last_end_sample) ? _arr_rec_last_end_sample : at_s;
+			CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop);
+			_arr_rec_events.write (&ev, 1);
+			_arr_rec_slot = -1;
+			_arr_rec_last_process_index = 0;
+			_arr_rec_last_end_sample = 0;
+		}
+	};
+
+	if (!rec_arr_regions) {
+		close_arr_rec_span (start_sample);
+	}
+
 	bool allstop = _requests.stop_all.exchange (false);
 	bool    was_recorded;
 	int32_t cue_bang = _session.first_cue_within (start_sample, end_sample, was_recorded);
@@ -5497,6 +5530,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 */
 
 	if (!_currently_playing) {
+		close_arr_rec_span (start_sample);
 		DEBUG_TRACE (DEBUG::Triggers, "nothing currently playing 1, reset stop_all to false\n");
 		_stop_all = false;
 
@@ -5525,6 +5559,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	if (!_locate_armed) {
 		if (speed == 0.0 && !allstop) {
+			close_arr_rec_span (start_sample);
 			// if (_currently_playing->state() != Trigger::WaitingToStart) {
 			// std::cerr <<"transport not rolling and trigger in state " << enum_2_string (_currently_playing->state()) << std::endl;
 			//}
@@ -5710,12 +5745,68 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 		pframes_t quantize_offset;
 
+		const int32_t        rec_cur_slot    = (int32_t) _currently_playing->index ();
+		const Trigger::State rec_state_pre   = _currently_playing->state ();
+		const uint32_t       rec_loop_pre    = _currently_playing->loop_count ();
+		const samplepos_t    rec_pi_pre      = _currently_playing->current_pos ().samples ();
+		const samplepos_t    rec_cycle_start = start_sample;
+
 		frames_covered = _currently_playing->run (bufs, start_sample, end_sample, start_beats, end_beats, nframes, dest_offset, bpm, quantize_offset);
 
-		nframes -= quantize_offset;
-		nframes -= frames_covered;
-		start_sample += frames_covered;
-		dest_offset += frames_covered;
+		if (rec_arr_regions) {
+			const Trigger::State rec_state_post = _currently_playing->state ();
+			const uint32_t       rec_loop_post  = _currently_playing->loop_count ();
+			const samplepos_t    rec_pi_post    = _currently_playing->current_pos ().samples ();
+			const bool           played_in_call = (frames_covered > 0)
+			                                      && !(rec_state_pre == Trigger::WaitingToStart && rec_state_post == Trigger::WaitingToStart)
+			                                      && !(rec_state_pre == Trigger::Stopped && rec_state_post == Trigger::Stopped);
+
+			if (played_in_call) {
+				const samplepos_t span_start = rec_cycle_start + quantize_offset;
+				const samplepos_t span_end   = span_start + frames_covered;
+				const bool        discont    = (_arr_rec_last_end_sample > 0) && (std::abs (span_start - _arr_rec_last_end_sample) > 4);
+				const bool        restarted  = (_arr_rec_slot == rec_cur_slot)
+				                               && ((rec_loop_pre != _arr_rec_loop_cnt)
+				                                   || (rec_pi_pre < _arr_rec_last_process_index)
+				                                   || (rec_state_pre == Trigger::WaitingToStart)
+				                                   || discont);
+
+				if (_arr_rec_slot >= 0 && (_arr_rec_slot != rec_cur_slot || restarted)) {
+					const samplepos_t prev_end = (_arr_rec_last_end_sample > 0 && _arr_rec_last_end_sample <= span_start)
+					                                 ? _arr_rec_last_end_sample
+					                                 : span_start;
+					close_arr_rec_span (prev_end);
+				}
+
+				if (_arr_rec_slot < 0) {
+					samplepos_t clip_off = 0;
+					if (rec_state_pre != Trigger::WaitingToStart && rec_pi_pre > 0) {
+						clip_off = rec_pi_pre;
+					} else if (rec_pi_post > (samplepos_t) frames_covered) {
+						clip_off = rec_pi_post - (samplepos_t) frames_covered;
+					}
+					CueRegionEvent ev (rec_cur_slot, span_start, clip_off, CueRegionEvent::Start);
+					_arr_rec_events.write (&ev, 1);
+					_arr_rec_slot = rec_cur_slot;
+					_arr_rec_loop_cnt = rec_loop_pre;
+				}
+
+				_arr_rec_last_end_sample = span_end;
+				_arr_rec_last_process_index = rec_pi_post;
+
+				if (rec_state_post == Trigger::Stopped || rec_state_post == Trigger::Stopping
+				    || rec_state_post == Trigger::WaitingToStart || rec_loop_post != rec_loop_pre) {
+					close_arr_rec_span (span_end);
+				}
+			} else if (_arr_rec_slot >= 0) {
+				close_arr_rec_span (_arr_rec_last_end_sample > 0 ? _arr_rec_last_end_sample : rec_cycle_start);
+			}
+		}
+
+		const pframes_t total_advance = quantize_offset + frames_covered;
+		nframes      = (total_advance <= nframes) ? (nframes - total_advance) : 0;
+		start_sample += total_advance;
+		dest_offset  += total_advance;
 
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("trig %1 ran, covered %2 state now %3 nframes now %4\n",
 		                                              _currently_playing->name(), frames_covered, enum_2_string (_currently_playing->state()), nframes));
@@ -6032,6 +6123,15 @@ TriggerBox::position_as_fraction () const
 void
 TriggerBox::realtime_handle_transport_stopped ()
 {
+	if (_arr_rec_slot >= 0) {
+		const samplepos_t stop_s = (_arr_rec_last_end_sample > 0) ? _arr_rec_last_end_sample : _session.transport_sample ();
+		CueRegionEvent ev (_arr_rec_slot, stop_s, 0, CueRegionEvent::Stop);
+		_arr_rec_events.write (&ev, 1);
+		_arr_rec_slot = -1;
+		_arr_rec_last_process_index = 0;
+		_arr_rec_last_end_sample = 0;
+	}
+
 	Processor::realtime_handle_transport_stopped ();
 	stop_all ();
 	_currently_playing = 0;
@@ -6039,6 +6139,254 @@ TriggerBox::realtime_handle_transport_stopped ()
 	for (auto & trig : all_triggers) {
 		trig->disarm ();
 	}
+}
+
+void
+TriggerBox::drain_arrangement_record_events (std::vector<CueRegionEvent>& out, bool reset_open_if_pending)
+{
+	CueRegionEvent ev;
+	while (_arr_rec_events.read (&ev, 1) == 1) {
+		out.push_back (ev);
+	}
+	if (reset_open_if_pending) {
+		_arr_rec_reset_req.store (true);
+	}
+}
+
+int
+TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_end)
+{
+	PBD::Mutex::Lock lm (_arr_rec_flush_mutex);
+
+	struct RecSpan {
+		int32_t     slot;
+		samplepos_t start_sample;
+		samplepos_t end_sample;
+		samplepos_t clip_offset;
+	};
+	struct TrackSpans {
+		std::shared_ptr<Track> track;
+		std::vector<RecSpan>   spans;
+	};
+
+	const Location* punch   = session.locations () ? session.locations ()->auto_punch_location () : nullptr;
+	const bool      use_pin = punch && session.config.get_punch_in ();
+	const bool      use_pou = punch && session.config.get_punch_out ();
+
+	std::shared_ptr<RouteList const> rl = session.get_routes ();
+	std::vector<TrackSpans>          all_track_spans;
+
+	for (auto const& r : *rl) {
+		std::shared_ptr<Track> tr = std::dynamic_pointer_cast<Track> (r);
+		if (!tr || !tr->triggerbox () || !tr->playlist ()) {
+			continue;
+		}
+		std::shared_ptr<TriggerBox> box = tr->triggerbox ();
+		if (!box->has_arrangement_record_events ()) {
+			continue;
+		}
+
+		std::vector<CueRegionEvent> raw;
+		box->drain_arrangement_record_events (raw, false);
+		if (raw.empty ()) {
+			continue;
+		}
+
+		TrackSpans ts;
+		ts.track = tr;
+
+		bool    open      = false;
+		RecSpan cur_span  = { -1, 0, 0, 0 };
+
+		for (auto const& ev : raw) {
+			if (ev.kind == CueRegionEvent::Start) {
+				if (open) {
+					cur_span.end_sample = std::max (cur_span.start_sample, ev.when);
+					if (cur_span.end_sample > cur_span.start_sample) {
+						ts.spans.push_back (cur_span);
+					}
+				}
+				open                 = true;
+				cur_span.slot        = ev.slot;
+				cur_span.start_sample = ev.when;
+				cur_span.end_sample   = ev.when;
+				cur_span.clip_offset  = std::max<samplepos_t> (0, ev.clip_offset);
+			} else if (ev.kind == CueRegionEvent::Stop) {
+				if (open) {
+					cur_span.end_sample = std::max (cur_span.start_sample, ev.when);
+					if (cur_span.end_sample > cur_span.start_sample) {
+						ts.spans.push_back (cur_span);
+					}
+					open = false;
+				}
+			}
+		}
+
+		if (open) {
+			/* Recording was stopped/disabled while rolling: close the open span at fallback_end
+			 * and tell the RT thread not to emit a duplicate span for it. */
+			box->_arr_rec_reset_req.store (true);
+			cur_span.end_sample = std::max (cur_span.start_sample, fallback_end);
+			if (cur_span.end_sample > cur_span.start_sample) {
+				ts.spans.push_back (cur_span);
+			}
+		}
+
+		/* Clamp against auto-punch range when enabled */
+		if (use_pin || use_pou) {
+			std::vector<RecSpan> clamped;
+			for (auto sp : ts.spans) {
+				if (use_pin && sp.start_sample < punch->start_sample ()) {
+					const samplecnt_t delta = punch->start_sample () - sp.start_sample;
+					sp.start_sample = punch->start_sample ();
+					sp.clip_offset += delta;
+				}
+				if (use_pou && sp.end_sample > punch->end_sample ()) {
+					sp.end_sample = punch->end_sample ();
+				}
+				if (sp.end_sample > sp.start_sample) {
+					clamped.push_back (sp);
+				}
+			}
+			ts.spans.swap (clamped);
+		}
+
+		if (!ts.spans.empty ()) {
+			all_track_spans.push_back (std::move (ts));
+		}
+	}
+
+	if (all_track_spans.empty ()) {
+		return 0;
+	}
+
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	int                           regions_written = 0;
+	samplepos_t                   min_start       = std::numeric_limits<samplepos_t>::max ();
+	samplepos_t                   max_end         = 0;
+
+	session.begin_reversible_command (_("record session clips to arrangement"));
+
+	for (auto const& ts : all_track_spans) {
+		std::shared_ptr<Track>      tr  = ts.track;
+		std::shared_ptr<TriggerBox> box = tr->triggerbox ();
+		std::shared_ptr<Playlist>   pl  = tr->playlist ();
+		if (!box || !pl) {
+			continue;
+		}
+
+		pl->clear_changes ();
+		pl->clear_owned_changes ();
+		bool track_modified = false;
+
+		for (auto const& sp : ts.spans) {
+			if (sp.slot < 0 || sp.end_sample <= sp.start_sample) {
+				continue;
+			}
+			TriggerPtr tg = box->trigger ((TriggerBox::Triggers::size_type) sp.slot);
+			if (!tg) {
+				continue;
+			}
+			std::shared_ptr<Region> src_region = tg->the_region ();
+			if (!src_region || pl->data_type () != src_region->data_type ()) {
+				continue;
+			}
+
+			if (pl->data_type () == DataType::AUDIO) {
+				const samplecnt_t src_len = src_region->length_samples ();
+				if (src_len <= 0) {
+					continue;
+				}
+				const samplecnt_t off       = (sp.clip_offset > 0) ? (sp.clip_offset % src_len) : 0;
+				const samplecnt_t avail     = std::max<samplecnt_t> (0, src_len - off);
+				const samplecnt_t want_len  = sp.end_sample - sp.start_sample;
+				const samplecnt_t piece_len = std::min (want_len, avail);
+				if (piece_len <= 0) {
+					continue;
+				}
+
+				PropertyList plist (src_region->derive_properties ());
+				plist.add (Properties::whole_file, false);
+				std::shared_ptr<Region> copy = RegionFactory::create (src_region, plist);
+				if (!copy) {
+					continue;
+				}
+				if (off > 0) {
+					copy->set_start (timepos_t (src_region->start_sample () + off));
+				}
+				pl->add_region (copy, timepos_t (sp.start_sample), 1.0, false);
+				if (piece_len < copy->length_samples ()) {
+					copy->set_length (timecnt_t (piece_len, timepos_t (sp.start_sample)));
+				}
+				const samplepos_t actual_start = copy->position_sample ();
+				const samplepos_t actual_end   = actual_start + copy->length_samples ();
+				min_start = std::min (min_start, actual_start);
+				max_end   = std::max (max_end, actual_end);
+				track_modified = true;
+				++regions_written;
+			} else if (pl->data_type () == DataType::MIDI) {
+				const Temporal::Beats b_start   = tmap->quarters_at_sample (sp.start_sample);
+				const Temporal::Beats b_end     = tmap->quarters_at_sample (sp.end_sample);
+				const Temporal::Beats b_want    = (b_end > b_start) ? (b_end - b_start) : Temporal::Beats ();
+				const Temporal::Beats src_b_len = src_region->length ().beats ();
+				if (b_want == Temporal::Beats () || src_b_len == Temporal::Beats ()) {
+					continue;
+				}
+
+				Temporal::Beats b_off;
+				if (sp.clip_offset > 0) {
+					const samplepos_t ref_s = std::max<samplepos_t> (0, sp.start_sample - sp.clip_offset);
+					b_off = b_start - tmap->quarters_at_sample (ref_s);
+					if (b_off >= src_b_len) {
+						b_off = b_off % src_b_len;
+					}
+				}
+				const Temporal::Beats b_avail = (src_b_len > b_off) ? (src_b_len - b_off) : Temporal::Beats ();
+				const Temporal::Beats b_piece = std::min (b_want, b_avail);
+				if (b_piece == Temporal::Beats ()) {
+					continue;
+				}
+
+				PropertyList plist (src_region->derive_properties ());
+				plist.add (Properties::whole_file, false);
+				std::shared_ptr<Region> copy = RegionFactory::create (src_region, plist);
+				if (!copy) {
+					continue;
+				}
+				if (b_off > Temporal::Beats ()) {
+					copy->set_start (timepos_t (src_region->start ().beats () + b_off));
+				}
+				pl->add_region (copy, timepos_t (b_start), 1.0, false);
+				if (b_piece < copy->length ().beats ()) {
+					timecnt_t new_len (b_piece, timepos_t (b_start));
+					new_len.set_time_domain (pl->time_domain ());
+					copy->set_length (new_len);
+				}
+				const samplepos_t actual_start = copy->position_sample ();
+				const samplepos_t actual_end   = actual_start + copy->length_samples ();
+				min_start = std::min (min_start, actual_start);
+				max_end   = std::max (max_end, actual_end);
+				track_modified = true;
+				++regions_written;
+			}
+		}
+
+		if (track_modified) {
+			pl->rdiff_and_add_command (&session);
+		}
+	}
+
+	if (regions_written > 0 && max_end > min_start) {
+		session.maybe_update_session_range (timepos_t (min_start), timepos_t (max_end));
+		if (Location* sr = session.locations () ? session.locations ()->session_range_location () : nullptr) {
+			if (timepos_t (max_end) > sr->end ()) {
+				sr->set_end (timepos_t (max_end));
+			}
+		}
+	}
+
+	session.commit_reversible_command ();
+	return regions_written;
 }
 
 void

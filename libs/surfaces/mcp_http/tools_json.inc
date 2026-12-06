@@ -8167,13 +8167,25 @@ R"mcp({
     },
     {
       "name": "session_set_cue_record",
-      "description": "Enable or disable Session cue recording to the Arrangement timeline. While enabled and rolling, scene launches are recorded and written as cue markers on the timeline when transport stops.",
+      "description": "Enable or disable Session-to-Arrangement recording. While enabled (or while global Arrangement record-enable is on) and rolling, every Session clip/scene launch and stop writes trimmed region copies onto each track's Arrangement playlist (extending the session range past the current song end when needed) as well as optional timeline cue markers, flushed in one undo step on stop or when disabled with flush:true.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "True to arm cue recording, false to disarm."
+            "description": "True to arm cue/Session-to-Arrangement recording, false to disarm."
+          },
+          "write_regions": {
+            "type": "boolean",
+            "description": "Write trimmed clip region copies onto each track's Arrangement playlist (default true)."
+          },
+          "write_markers": {
+            "type": "boolean",
+            "description": "Also write timeline cue markers for scene launches (default true)."
+          },
+          "flush": {
+            "type": "boolean",
+            "description": "When disabling while rolling, immediately flush recorded regions to the Arrangement (default true)."
           }
         },
         "required": [
@@ -8186,6 +8198,15 @@ R"mcp({
         "properties": {
           "cueRecording": {
             "type": "boolean"
+          },
+          "writeRegions": {
+            "type": "boolean"
+          },
+          "writeMarkers": {
+            "type": "boolean"
+          },
+          "regionsWritten": {
+            "type": "integer"
           }
         },
         "additionalProperties": true
@@ -8198,7 +8219,7 @@ R"mcp({
     },
     {
       "name": "cue_capture_to_arrangement",
-      "description": "Copy a Session cue slot's clip onto the track's active Arrangement playlist as a region at at_sample (one undo step). Optionally place it on target_track_id instead.",
+      "description": "Copy a Session cue slot's clip onto the track's active Arrangement playlist as a region at at_sample (one undo step), optionally trimmed to length_samples and starting at clip_offset_samples. Optionally place it on target_track_id instead.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -8215,6 +8236,16 @@ R"mcp({
             "type": "integer",
             "minimum": 0,
             "description": "Timeline position in samples where the region will be placed."
+          },
+          "length_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Optional trimmed region length in samples (defaults to full clip length)."
+          },
+          "clip_offset_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional start offset into the source clip in samples (default 0)."
           },
           "target_track_id": {
             "type": "string",

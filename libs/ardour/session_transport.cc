@@ -2259,12 +2259,25 @@ Session::actual_speed() const
 void
 Session::flush_cue_recording ()
 {
+	/* Hypnomix: always flush recorded Session-to-Arrangement regions first
+	 * (captured via either cue_recording or global Arrangement record-enable).
+	 */
+	if (TriggerBox::cue_record_regions ()) {
+		TriggerBox::flush_arrangement_regions (*this, _transport_sample);
+	}
+
 	/* if the user canceled cue recording before stopping *and* didn't record any cues, leave cues unchanged */
 	if (!TriggerBox::cue_recording() && !TriggerBox::cue_records.read_space()) {
 		return;
 	}
 
 	CueRecord cr;
+	if (!TriggerBox::cue_record_markers ()) {
+		while (TriggerBox::cue_records.read (&cr, 1) == 1) {}
+		TriggerBox::set_cue_recording (false);
+		return;
+	}
+
 	TempoMap::SharedPtr tmap (TempoMap::use());
 
 	/* we will delete the cues we rolled over, even if the user never wrote any new cues (??)*/

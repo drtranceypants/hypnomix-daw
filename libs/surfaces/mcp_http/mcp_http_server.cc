@@ -10214,17 +10214,41 @@ hx_cue_record_stop (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::pt
 static std::string
 hx_session_set_cue_record (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
-	(void) session;
 	if (!hx_arg_node (root, { "enabled" })) {
 		return jsonrpc_error (id, -32602, "Missing enabled (boolean)");
 	}
 	const bool enabled = hx_arg_bool (root, { "enabled" }, false);
+	std::optional<bool> write_regions;
+	if (hx_arg_node (root, { "write_regions", "writeRegions" })) {
+		write_regions = hx_arg_bool (root, { "write_regions", "writeRegions" }, true);
+	}
+	std::optional<bool> write_markers;
+	if (hx_arg_node (root, { "write_markers", "writeMarkers" })) {
+		write_markers = hx_arg_bool (root, { "write_markers", "writeMarkers" }, true);
+	}
+	const bool flush_now = hx_arg_bool (root, { "flush" }, !enabled);
 
-	return hx_run_on_ui (loop, id, 10000, [enabled, id] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [&session, enabled, write_regions, write_markers, flush_now, id] () -> std::string {
+		if (write_regions) {
+			ARDOUR::TriggerBox::set_cue_record_regions (*write_regions);
+		}
+		if (write_markers) {
+			ARDOUR::TriggerBox::set_cue_record_markers (*write_markers);
+		}
 		ARDOUR::TriggerBox::set_cue_recording (enabled);
+		int regions_written = 0;
+		if (!enabled && flush_now && ARDOUR::TriggerBox::cue_record_regions ()) {
+			regions_written = ARDOUR::TriggerBox::flush_arrangement_regions (session, session.transport_sample ());
+		}
 		const bool cur = ARDOUR::TriggerBox::cue_recording ();
+		const bool wr  = ARDOUR::TriggerBox::cue_record_regions ();
+		const bool wm  = ARDOUR::TriggerBox::cue_record_markers ();
 		std::ostringstream ss;
-		ss << "{\"cueRecording\":" << (cur ? "true" : "false") << "}";
+		ss << "{\"cueRecording\":" << (cur ? "true" : "false")
+		   << ",\"writeRegions\":" << (wr ? "true" : "false")
+		   << ",\"writeMarkers\":" << (wm ? "true" : "false")
+		   << ",\"regionsWritten\":" << regions_written
+		   << "}";
 		return hx_result (id, cur ? "Cue recording enabled" : "Cue recording disabled", ss.str ());
 	});
 }
@@ -10246,6 +10270,16 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		return jsonrpc_error (id, -32602, "at_sample must be a non-negative integer");
 	}
 	const samplepos_t at_sample = (samplepos_t) *at_sample_opt;
+	std::optional<double> len_opt;
+	if (!hx_arg_number (root, { "length_samples", "lengthSamples" }, len_opt) || (len_opt && (*len_opt <= 0 || *len_opt != std::floor (*len_opt)))) {
+		return jsonrpc_error (id, -32602, "length_samples must be a positive integer");
+	}
+	const samplecnt_t want_len = len_opt ? (samplecnt_t) *len_opt : 0;
+	std::optional<double> off_opt;
+	if (!hx_arg_number (root, { "clip_offset_samples", "clipOffsetSamples" }, off_opt) || (off_opt && (*off_opt < 0 || *off_opt != std::floor (*off_opt)))) {
+		return jsonrpc_error (id, -32602, "clip_offset_samples must be a non-negative integer");
+	}
+	const samplecnt_t clip_off = off_opt ? (samplecnt_t) *off_opt : 0;
 	const std::string src_tid = tr->id ().to_s ();
 	std::string dst_tid = src_tid;
 	if (hx_arg_node (root, { "target_track_id" })) {
@@ -10256,7 +10290,7 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		dst_tid = *opt_dst;
 	}
 
-	return hx_run_on_ui (loop, id, 10000, [&session, src_tid, dst_tid, slot, at_sample, id] () -> std::string {
+	return hx_run_on_ui (loop, id, 10000, [&session, src_tid, dst_tid, slot, at_sample, want_len, clip_off, id] () -> std::string {
 		std::shared_ptr<ARDOUR::Track> src_tr = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, src_tid));
 		if (!src_tr || !src_tr->triggerbox ()) {
 			return jsonrpc_error (id, -32000, "Track is no longer in the session");
@@ -10284,7 +10318,9 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 			return jsonrpc_error (id, -32602, "Target track data type does not match the cue slot clip");
 		}
 
-		std::shared_ptr<ARDOUR::Region> region_copy = ARDOUR::RegionFactory::create (src_region, true);
+		PBD::PropertyList plist (src_region->derive_properties ());
+		plist.add (ARDOUR::Properties::whole_file, false);
+		std::shared_ptr<ARDOUR::Region> region_copy = ARDOUR::RegionFactory::create (src_region, plist);
 		if (!region_copy) {
 			return jsonrpc_error (id, -32000, "Failed to copy clip region");
 		}
@@ -10292,12 +10328,39 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		session.begin_reversible_command ("capture cue to arrangement");
 		pl->clear_changes ();
 		pl->clear_owned_changes ();
-		pl->add_region (region_copy, Temporal::timepos_t (at_sample), 1.0, false);
+		if (pl->data_type () == ARDOUR::DataType::AUDIO) {
+			const samplecnt_t src_len = src_region->length_samples ();
+			const samplecnt_t off     = (src_len > 0 && clip_off > 0) ? (clip_off % src_len) : 0;
+			if (off > 0) {
+				region_copy->set_start (Temporal::timepos_t (src_region->start_sample () + off));
+			}
+			pl->add_region (region_copy, Temporal::timepos_t (at_sample), 1.0, false);
+			if (want_len > 0 && want_len < region_copy->length_samples ()) {
+				region_copy->set_length (Temporal::timecnt_t (want_len, Temporal::timepos_t (at_sample)));
+			}
+		} else {
+			Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+			const Temporal::Beats         b_start = tmap->quarters_at_sample (at_sample);
+			pl->add_region (region_copy, Temporal::timepos_t (b_start), 1.0, false);
+			if (want_len > 0) {
+				const Temporal::Beats b_end = tmap->quarters_at_sample (at_sample + want_len);
+				if (b_end > b_start && (b_end - b_start) < region_copy->length ().beats ()) {
+					Temporal::timecnt_t new_len (b_end - b_start, Temporal::timepos_t (b_start));
+					new_len.set_time_domain (pl->time_domain ());
+					region_copy->set_length (new_len);
+				}
+			}
+		}
 		pl->rdiff_and_add_command (&session);
-		session.commit_reversible_command ();
-
 		const samplepos_t start_s = region_copy->position_sample ();
 		const samplecnt_t len_s   = region_copy->length_samples ();
+		session.maybe_update_session_range (Temporal::timepos_t (start_s), Temporal::timepos_t (start_s + len_s));
+		if (ARDOUR::Location* sr = session.locations () ? session.locations ()->session_range_location () : nullptr) {
+			if (Temporal::timepos_t (start_s + len_s) > sr->end ()) {
+				sr->set_end (Temporal::timepos_t (start_s + len_s));
+			}
+		}
+		session.commit_reversible_command ();
 
 		std::ostringstream ss;
 		ss << "{\"trackId\":\"" << json_escape (src_tid) << "\""
@@ -22938,15 +23001,26 @@ handle_transport_set_punch_tool (ARDOUR::Session& session, PBD::EventLoop* loop,
 }
 
 static std::string
-handle_transport_set_record_enable_tool (ARDOUR::Session& session, const pt::ptree& root, const std::string& id)
+handle_transport_set_record_enable_tool (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
 {
 	const bool                requested_enabled = root.get<bool> ("params.arguments.enabled");
 	const ARDOUR::RecordState status_before     = session.record_status ();
+	int                       session_regions   = 0;
 
 	if (requested_enabled) {
 		session.maybe_enable_record ();
 	} else {
 		session.disable_record (false, true);
+		if (ARDOUR::TriggerBox::cue_record_regions ()) {
+			if (loop) {
+				hx_run_on_ui (loop, id, 10000, [&session, &session_regions] () -> std::string {
+					session_regions = ARDOUR::TriggerBox::flush_arrangement_regions (session, session.transport_sample ());
+					return "ok";
+				});
+			} else {
+				session_regions = ARDOUR::TriggerBox::flush_arrangement_regions (session, session.transport_sample ());
+			}
+		}
 	}
 
 	const ARDOUR::RecordState status_after = session.record_status ();
@@ -22956,6 +23030,7 @@ handle_transport_set_record_enable_tool (ARDOUR::Session& session, const pt::ptr
 	           << ",\"recordEnabled\":" << (session.get_record_enabled () ? "true" : "false")
 	           << ",\"recordStatusBefore\":\"" << record_state_string (status_before) << "\""
 	           << ",\"recordStatusAfter\":\"" << record_state_string (status_after) << "\""
+	           << ",\"sessionRegionsWritten\":" << session_regions
 	           << ",\"transport\":" << transport_state_json (session)
 	           << "}";
 
@@ -23182,7 +23257,7 @@ dispatch_transport_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, co
 		return true;
 	}
 	if (tool_name == "transport/set_record_enable") {
-		response = handle_transport_set_record_enable_tool (session, root, id);
+		response = handle_transport_set_record_enable_tool (session, loop, root, id);
 		return true;
 	}
 	if (tool_name == "transport/get_record_mode") {
