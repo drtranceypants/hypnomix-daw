@@ -304,7 +304,8 @@ canonical_tool_name (std::string tool_name)
 		{"midi_note/import_json_into_region", "midi_note/import_json"},
 		{"midi_note/import_json_to_new_region_samples", "midi_note/import_json"},
 		{"midi_note/import_json_to_new_region_bbt", "midi_note/import_json"},
-		{"session/back_to_arrangement", "cue/back_to_arrangement"}
+		{"session/back_to_arrangement", "cue/back_to_arrangement"},
+		{"session/set_global_quantize", "cue/set_global_quantize"}
 	};
 
 	const struct {
@@ -9278,8 +9279,8 @@ hx_launch_style_name (ARDOUR::Trigger::LaunchStyle s)
 static bool
 hx_launch_style_from (const std::string& s, ARDOUR::Trigger::LaunchStyle& out)
 {
-	if (s == "oneshot" || s == "trigger") { out = ARDOUR::Trigger::OneShot; return true; }
-	if (s == "retrigger") { out = ARDOUR::Trigger::ReTrigger; return true; }
+	if (s == "oneshot")   { out = ARDOUR::Trigger::OneShot; return true; }
+	if (s == "trigger" || s == "retrigger") { out = ARDOUR::Trigger::ReTrigger; return true; }
 	if (s == "gate")      { out = ARDOUR::Trigger::Gate; return true; }
 	if (s == "toggle")    { out = ARDOUR::Trigger::Toggle; return true; }
 	if (s == "repeat")    { out = ARDOUR::Trigger::Repeat; return true; }
@@ -9320,31 +9321,41 @@ static const char*
 hx_quantize_name (Temporal::BBT_Offset const& q)
 {
 	const int32_t tpb = (int32_t) Temporal::ticks_per_beat;
-	if (q.bars < 0)                               return "none";
-	if (q == Temporal::BBT_Offset (8, 0, 0))      return "8bars";
-	if (q == Temporal::BBT_Offset (4, 0, 0))      return "4bars";
-	if (q == Temporal::BBT_Offset (2, 0, 0))      return "2bars";
-	if (q == Temporal::BBT_Offset (1, 0, 0))      return "bar";
-	if (q == Temporal::BBT_Offset (0, 2, 0))      return "half";
-	if (q == Temporal::BBT_Offset (0, 1, 0))      return "beat";
-	if (q == Temporal::BBT_Offset (0, 0, tpb / 2)) return "eighth";
-	if (q == Temporal::BBT_Offset (0, 0, tpb / 4)) return "sixteenth";
+	if (ARDOUR::TriggerBox::is_global_quantization (q)) return "global";
+	if (q.bars < 0)                                     return "none";
+	if (q == Temporal::BBT_Offset (8, 0, 0))            return "8bars";
+	if (q == Temporal::BBT_Offset (4, 0, 0))            return "4bars";
+	if (q == Temporal::BBT_Offset (2, 0, 0))            return "2bars";
+	if (q == Temporal::BBT_Offset (1, 0, 0))            return "bar";
+	if (q == Temporal::BBT_Offset (0, 2, 0))            return "half";
+	if (q == Temporal::BBT_Offset (0, 1, 0))            return "beat";
+	if (q == Temporal::BBT_Offset (0, 0, tpb / 2))      return "eighth";
+	if (q == Temporal::BBT_Offset (0, 0, tpb / 4))      return "sixteenth";
+	if (q == Temporal::BBT_Offset (0, 0, tpb / 8))      return "thirtysecond";
 	return "other";
 }
 
 static bool
-hx_quantize_from (const std::string& s, Temporal::BBT_Offset& out)
+hx_quantize_from (const std::string& s, Temporal::BBT_Offset& out, bool allow_global = true)
 {
 	const int32_t tpb = (int32_t) Temporal::ticks_per_beat;
-	if (s == "none")      { out = Temporal::BBT_Offset (-1, 0, 0); return true; }
-	if (s == "8bars")     { out = Temporal::BBT_Offset (8, 0, 0); return true; }
-	if (s == "4bars")     { out = Temporal::BBT_Offset (4, 0, 0); return true; }
-	if (s == "2bars")     { out = Temporal::BBT_Offset (2, 0, 0); return true; }
-	if (s == "bar")       { out = Temporal::BBT_Offset (1, 0, 0); return true; }
-	if (s == "half")      { out = Temporal::BBT_Offset (0, 2, 0); return true; }
-	if (s == "beat")      { out = Temporal::BBT_Offset (0, 1, 0); return true; }
-	if (s == "eighth")    { out = Temporal::BBT_Offset (0, 0, tpb / 2); return true; }
-	if (s == "sixteenth") { out = Temporal::BBT_Offset (0, 0, tpb / 4); return true; }
+	if (s == "global") {
+		if (!allow_global) {
+			return false;
+		}
+		out = ARDOUR::TriggerBox::global_quantization_sentinel ();
+		return true;
+	}
+	if (s == "none")                          { out = Temporal::BBT_Offset (-1, 0, 0); return true; }
+	if (s == "8bars")                         { out = Temporal::BBT_Offset (8, 0, 0); return true; }
+	if (s == "4bars")                         { out = Temporal::BBT_Offset (4, 0, 0); return true; }
+	if (s == "2bars")                         { out = Temporal::BBT_Offset (2, 0, 0); return true; }
+	if (s == "bar" || s == "1bar")            { out = Temporal::BBT_Offset (1, 0, 0); return true; }
+	if (s == "half" || s == "1/2")            { out = Temporal::BBT_Offset (0, 2, 0); return true; }
+	if (s == "beat" || s == "quarter" || s == "1/4") { out = Temporal::BBT_Offset (0, 1, 0); return true; }
+	if (s == "eighth" || s == "1/8")          { out = Temporal::BBT_Offset (0, 0, tpb / 2); return true; }
+	if (s == "sixteenth" || s == "1/16")      { out = Temporal::BBT_Offset (0, 0, tpb / 4); return true; }
+	if (s == "thirtysecond" || s == "1/32")   { out = Temporal::BBT_Offset (0, 0, tpb / 8); return true; }
 	return false;
 }
 
@@ -9549,6 +9560,7 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		   << ",\"sample\":" << sess->transport_sample ()
 		   << ",\"sampleRate\":" << (long long) sess->sample_rate ()
 		   << ",\"scenes\":" << ARDOUR::TriggerBox::default_triggers_per_box
+		   << ",\"globalQuantize\":\"" << hx_quantize_name (ARDOUR::TriggerBox::global_quantization ()) << "\""
 		   << ",\"sessionDiffersFromArrangement\":" << (any_session_differs ? "true" : "false")
 		   << ",\"cueRecording\":" << (ARDOUR::TriggerBox::cue_recording () ? "true" : "false")
 		   << ",\"arrangementRecording\":" << (sess->actively_recording () ? "true" : "false")
@@ -9612,6 +9624,7 @@ struct HxCueProps {
 	std::optional<double>                       gain_db;
 	std::optional<bool>                         stretchable;
 	std::optional<bool>                         cue_isolated;
+	std::optional<bool>                         legato;
 	std::optional<double>                       tempo;
 	std::optional<double>                       beats;
 	std::optional<std::string>                  name;
@@ -9661,15 +9674,15 @@ hx_cue_props_parse (const pt::ptree& root, HxCueProps& p, std::string& err)
 	if (std::optional<std::string> s = hx_arg_string (root, { "launch_style", "launchStyle" })) {
 		ARDOUR::Trigger::LaunchStyle ls;
 		if (!hx_launch_style_from (*s, ls)) {
-			err = "launch_style must be one of oneshot, retrigger, gate, toggle, repeat";
+			err = "launch_style must be one of oneshot, trigger, retrigger, gate, toggle, repeat";
 			return false;
 		}
 		p.launch = ls;
 	}
 	if (std::optional<std::string> s = hx_arg_string (root, { "quantize" })) {
 		Temporal::BBT_Offset q;
-		if (!hx_quantize_from (*s, q)) {
-			err = "quantize must be one of none, 8bars, 4bars, 2bars, bar, half, beat, eighth, sixteenth";
+		if (!hx_quantize_from (*s, q, true)) {
+			err = "quantize must be one of global, none, 8bars, 4bars, 2bars, bar, half, beat, eighth, sixteenth, thirtysecond";
 			return false;
 		}
 		p.quantize = q;
@@ -9711,11 +9724,12 @@ hx_cue_props_parse (const pt::ptree& root, HxCueProps& p, std::string& err)
 	p.beats = v;
 	if (hx_arg_node (root, { "stretchable" })) { p.stretchable = hx_arg_bool (root, { "stretchable" }, true); }
 	if (hx_arg_node (root, { "cue_isolated" })) { p.cue_isolated = hx_arg_bool (root, { "cue_isolated" }, false); }
+	if (hx_arg_node (root, { "legato" })) { p.legato = hx_arg_bool (root, { "legato" }, false); }
 	if (std::optional<std::string> s = hx_arg_string (root, { "name" })) {
 		p.name = *s;
 	}
 	p.any = p.launch || p.quantize || p.follow0 || p.follow1 || p.probability || p.follow_count || p.follow_bars || p.gain_db ||
-	        p.stretchable || p.cue_isolated || p.tempo || p.beats || p.name;
+	        p.stretchable || p.cue_isolated || p.legato || p.tempo || p.beats || p.name;
 	return true;
 }
 
@@ -9740,6 +9754,7 @@ hx_cue_props_apply (ARDOUR::TriggerPtr const& t, HxCueProps const& p)
 	if (p.gain_db)      { t->set_gain (dB_to_coefficient ((float) *p.gain_db)); }
 	if (p.stretchable)  { t->set_stretchable (*p.stretchable); }
 	if (p.cue_isolated) { t->set_cue_isolated (*p.cue_isolated); }
+	if (p.legato)       { t->set_legato (*p.legato); }
 	if (p.name)         { t->set_name (*p.name); }
 	if (std::shared_ptr<ARDOUR::AudioTrigger> at = std::dynamic_pointer_cast<ARDOUR::AudioTrigger> (t)) {
 		if (p.tempo) { at->set_segment_tempo (*p.tempo); }
@@ -9903,7 +9918,7 @@ hx_cue_set_props (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		return jsonrpc_error (id, -32602, err);
 	}
 	if (!props.any) {
-		return jsonrpc_error (id, -32602, "Nothing to set: give launch_style, quantize, follow_action, follow_count, gain_db, tempo, beats, stretchable or name");
+		return jsonrpc_error (id, -32602, "Nothing to set: give launch_style, quantize, legato, follow_action, follow_count, gain_db, tempo, beats, stretchable, cue_isolated or name");
 	}
 	ARDOUR::Session*  sess = &session;
 	const std::string tid  = tr->id ().to_s ();
@@ -9989,6 +10004,68 @@ hx_cue_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& 
 		}
 	}
 	return hx_cue_slot_reply (session, loop, id, tid, slot, "Launched: it starts on the slot's quantization");
+}
+
+static std::string
+hx_cue_unbang (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	std::string                    err;
+	std::shared_ptr<ARDOUR::Track> tr = hx_cue_track (session, root, err);
+	if (!tr) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	uint32_t slot;
+	if (!hx_cue_slot_arg (root, tr->triggerbox (), "slot", slot, err)) {
+		return jsonrpc_error (id, -32602, err);
+	}
+	ARDOUR::Session*  sess = &session;
+	const std::string tid  = tr->id ().to_s ();
+	ARDOUR::TriggerPtr tg_ref;
+	std::string done = hx_run_on_ui (loop, id, 10000, [sess, tid, slot, id, &tg_ref] () -> std::string {
+		std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
+		if (!t || !t->triggerbox ()) {
+			return jsonrpc_error (id, -32000, "The track went away");
+		}
+		ARDOUR::TriggerPtr tg = t->triggerbox ()->trigger (slot);
+		if (!tg || !tg->playable ()) {
+			return jsonrpc_error (id, -32602, "The slot is empty");
+		}
+		tg_ref = tg;
+		tg->unbang ();
+		return "ok";
+	});
+	if (done != "ok") {
+		return done;
+	}
+	/* Wait briefly (<= 30 ms) for the RT cycle to consume the unbang so reply reflects new state */
+	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (30);
+	while (tg_ref && tg_ref->unbang_pending () && std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
+		std::this_thread::sleep_for (std::chrono::milliseconds (1));
+	}
+	return hx_cue_slot_reply (session, loop, id, tid, slot, "Slot released (unbanged)");
+}
+
+static std::string
+hx_cue_set_global_quantize (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& root, const std::string& id)
+{
+	(void) session;
+	std::optional<std::string> qs = hx_arg_string (root, { "quantize", "global_quantize", "globalQuantize" });
+	if (!qs) {
+		return jsonrpc_error (id, -32602, "Missing quantize (none, 8bars, 4bars, 2bars, bar, half, beat, eighth, sixteenth, thirtysecond)");
+	}
+	Temporal::BBT_Offset q;
+	if (!hx_quantize_from (*qs, q, false)) {
+		return jsonrpc_error (id, -32602, "quantize must be one of none, 8bars, 4bars, 2bars, bar, half, beat, eighth, sixteenth, thirtysecond");
+	}
+	return hx_run_on_ui (loop, id, 10000, [q, id] () -> std::string {
+		ARDOUR::TriggerBox::set_global_quantization (q);
+		const Temporal::BBT_Offset cur = ARDOUR::TriggerBox::global_quantization ();
+		std::ostringstream ss;
+		ss << "{\"globalQuantize\":\"" << hx_quantize_name (cur) << "\""
+		   << ",\"quantization\":{\"bars\":" << cur.bars << ",\"beats\":" << cur.beats << ",\"ticks\":" << cur.ticks << "}"
+		   << "}";
+		return hx_result (id, string_compose ("Global launch quantization set to %1", hx_quantize_name (cur)), ss.str ());
+	});
 }
 
 static std::string
@@ -10621,7 +10698,7 @@ static bool
 dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	/* like transport_*: launching rolls the transport, which would cut a running bounce short */
-	if (tool_name == "cue/launch" || tool_name == "cue/stop" || tool_name == "cue/back_to_arrangement" || tool_name == "scene/launch") {
+	if (tool_name == "cue/launch" || tool_name == "cue/unbang" || tool_name == "cue/stop" || tool_name == "cue/back_to_arrangement" || tool_name == "scene/launch") {
 		std::lock_guard<std::mutex> lk (hx_export_mutex);
 		if (hx_export_active) {
 			response = jsonrpc_error (id, -32003, std::string ("An export is running (") + hx_export_active->id + "): clips cannot be launched or stopped until it finishes; check export_status");
@@ -10636,6 +10713,10 @@ dispatch_hypnomix_cue_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop,
 		response = hx_cue_set_props (session, loop, root, id);
 	} else if (tool_name == "cue/launch") {
 		response = hx_cue_launch (session, loop, root, id);
+	} else if (tool_name == "cue/unbang") {
+		response = hx_cue_unbang (session, loop, root, id);
+	} else if (tool_name == "cue/set_global_quantize") {
+		response = hx_cue_set_global_quantize (session, loop, root, id);
 	} else if (tool_name == "cue/stop") {
 		response = hx_cue_stop (session, loop, root, id);
 	} else if (tool_name == "cue/back_to_arrangement") {

@@ -269,11 +269,13 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 	   TriggerBox's queue.
 	*/
 	void bang (float velocity = 1.0f);
+	bool bang_pending () const { return _bang.load () > 0; }
 
 	/* Calling ::unbang() is equivalent to a mouse-up or note-off
 	    ... it MIGHT cause a clip to stop, but more likely has no effect, depending on the slot's launch-style.
 	*/
 	void unbang ();
+	bool unbang_pending () const { return _unbang.load () > 0; }
 
 	/* Calling ::request_stop() to stop a Trigger at the earliest possible
 	 * opportunity, rather than at the next quantization point.
@@ -351,9 +353,9 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 	                                   Temporal::BBT_Argument& t_bbt, Temporal::Beats& t_beats, samplepos_t& t_samples,
 	                                   Temporal::TempoMap::SharedPtr const & tmap, Temporal::BBT_Offset const & q, Temporal::Beats const & offset = Temporal::Beats());
 
-	pframes_t compute_next_transition (samplepos_t start_sample, Temporal::Beats const & start, Temporal::Beats const & end, pframes_t nframes,
-	                                   Temporal::BBT_Argument& t_bbt, Temporal::Beats& t_beats, samplepos_t& t_samples,
-	                                   Temporal::TempoMap::SharedPtr const & tmap);
+	bool compute_next_transition (samplepos_t start_sample, Temporal::Beats const & start, Temporal::Beats const & end, pframes_t nframes,
+	                              Temporal::BBT_Argument& t_bbt, Temporal::Beats& t_beats, samplepos_t& t_samples,
+	                              Temporal::TempoMap::SharedPtr const & tmap);
 
 
 	template<typename TriggerType>
@@ -373,6 +375,7 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 	void shutdown_from_fwd ();
 	virtual void shutdown (BufferSet& bufs, pframes_t dest_offset);
 	virtual void jump_start ();
+	virtual void jump_start_at (samplepos_t at_sample);
 	virtual void jump_stop (BufferSet& bufs, pframes_t dest_offset);
 	void begin_stop (bool explicit_stop = false);
 	void begin_switch (TriggerPtr);
@@ -555,6 +558,7 @@ class LIBARDOUR_API AudioTrigger : public Trigger {
 	int set_region_in_worker_thread (std::shared_ptr<Region>);
 	int set_region_in_worker_thread_from_capture (std::shared_ptr<Region>);
 	void jump_start ();
+	void jump_start_at (samplepos_t at_sample);
 	void jump_stop (BufferSet& bufs, pframes_t dest_offset);
 
 	XMLNode& get_state () const;
@@ -681,6 +685,7 @@ class LIBARDOUR_API MIDITrigger : public Trigger {
 	int set_region_in_worker_thread (std::shared_ptr<Region>);
 	int set_region_in_worker_thread_from_capture (std::shared_ptr<Region>);
 	void jump_start ();
+	void jump_start_at (samplepos_t at_sample);
 	void shutdown (BufferSet& bufs, pframes_t dest_offset);
 	void jump_stop (BufferSet& bufs, pframes_t dest_offset);
 
@@ -1011,7 +1016,17 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	 */
 	double position_as_fraction() const;
 
+	/* Hypnomix: global launch quantization (default 1 bar; used by WaitingToStop
+	 * and by any clip whose slot quantization is set to the global sentinel -2|0|0).
+	 */
+	static Temporal::BBT_Offset global_quantization ();
+	static void set_global_quantization (Temporal::BBT_Offset const &);
+	static Temporal::BBT_Offset global_quantization_sentinel () { return Temporal::BBT_Offset (-2, 0, 0); }
+	static bool is_global_quantization (Temporal::BBT_Offset const & q) { return q.bars == -2 && q.beats == 0 && q.ticks == 0; }
+	static Temporal::BBT_Offset resolve_quantization (Temporal::BBT_Offset const & q);
+
 	void queue_explict (uint32_t);
+	void cancel_queued (uint32_t);
 	TriggerPtr get_next_trigger ();
 	TriggerPtr peek_next_trigger ();
 
@@ -1205,6 +1220,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	static std::atomic<bool> _cue_record_regions;
 	static std::atomic<bool> _cue_record_markers;
 	static PBD::Mutex        _arr_rec_flush_mutex;
+	static std::atomic<uint64_t> _global_quantization_packed;
 	static std::atomic<bool> roll_requested;
 	static void maybe_request_roll (Session&);
 

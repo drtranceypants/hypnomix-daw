@@ -927,9 +927,14 @@ Trigger::jump_start()
 	   wait for quantization.
 	*/
 	_state = Running;
-	/* XXX set expected_end_sample */
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 jump_start() requested state %2\n", index(), enum_2_string (_state)));
 	send_property_change (ARDOUR::Properties::running);
+}
+
+void
+Trigger::jump_start_at (samplepos_t /*at_sample*/)
+{
+	jump_start ();
 }
 
 void
@@ -1068,15 +1073,23 @@ Trigger::process_state_requests (BufferSet& bufs, pframes_t dest_offset)
 				/* unbang does nothing, just let it keep playing */
 				break;
 			case Gate:
-				request_stop ();  /* stop now */
+				shutdown (bufs, dest_offset); /* stop immediately on release */
 				break;
 			case Repeat:
-				stop_quantized ();
+				if (_state == WaitingToStart) {
+					shutdown (bufs, dest_offset); /* cancel before quantized start */
+				} else {
+					stop_quantized ();
+				}
 				break;
 			}
 			break;
 
 		case Stopped:
+			if (launch_style() == Gate || launch_style() == Repeat) {
+				_box.cancel_queued (index());
+			}
+			break;
 		case Stopping: /* theoretically not possible */
 		case WaitingToStop:
 		case WaitingToSwitch:
@@ -1110,7 +1123,7 @@ Trigger::compute_quantized_transition (samplepos_t start_sample, Temporal::Beats
                                        Temporal::BBT_Argument& t_bbt, Temporal::Beats& t_beats, samplepos_t& t_samples,
                                        Temporal::TempoMap::SharedPtr const & tmap, Temporal::BBT_Offset const & q, Temporal::Beats const & offset)
 {
-	/* XXX need to use global grid here is quantization == zero */
+	const Temporal::BBT_Offset eff_q = TriggerBox::resolve_quantization (q);
 
 	/* Given the value of @p start, determine, based on the
 	 * quantization, the next time for a transition.
@@ -1120,24 +1133,24 @@ Trigger::compute_quantized_transition (samplepos_t start_sample, Temporal::Beats
 	Temporal::Beats possible_beats;
 	samplepos_t possible_samples;
 
-	if (q < Temporal::BBT_Offset (0, 0, 0)) {
+	if (eff_q < Temporal::BBT_Offset (0, 0, 0) || (eff_q.bars == 0 && eff_q.beats == 0 && eff_q.ticks == 0)) {
 
-		/* negative quantization == do not quantize */
+		/* negative or zero quantization == do not quantize */
 
 		possible_samples = start_sample;
 		possible_beats = start_beats;
 		possible_bbt = tmap->bbt_at (possible_beats);
 
-	} else if (q.bars == 0) {
+	} else if (eff_q.bars == 0) {
 
-		possible_beats = start_beats.round_up_to_multiple (Temporal::Beats (q.beats, q.ticks)) + offset;
+		possible_beats = start_beats.round_up_to_multiple (Temporal::Beats (eff_q.beats, eff_q.ticks)) + offset;
 		possible_bbt = tmap->bbt_at (possible_beats);
 		possible_samples = tmap->sample_at (possible_beats);
 
 	} else {
 
 		timepos_t start (start_sample);
-		Temporal::Beats qb = tmap->meter_at (start).to_quarters (q); /* Quantization as beats */
+		Temporal::Beats qb = tmap->meter_at (start).to_quarters (eff_q); /* Quantization as beats */
 
 		/* The quantizing code always rounds up, If the start position
 		 * is on a quantize point, we shouldn't do that
@@ -1152,7 +1165,7 @@ Trigger::compute_quantized_transition (samplepos_t start_sample, Temporal::Beats
 		possible_samples = tmap->sample_at (possible_beats);
 	}
 
-	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%6/%1 quantized with %5 and offset %9 transition at %2, sb %3 eb %4 (would be %7 aka %8)\n", index(), possible_samples, start_beats, end_beats, q, _box.order(), possible_bbt, possible_beats, offset));
+	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%6/%1 quantized with %5 and offset %9 transition at %2, sb %3 eb %4 (would be %7 aka %8)\n", index(), possible_samples, start_beats, end_beats, eff_q, _box.order(), possible_bbt, possible_beats, offset));
 
 	/* See if this time falls within the range of time given to us */
 
@@ -1168,8 +1181,8 @@ Trigger::compute_quantized_transition (samplepos_t start_sample, Temporal::Beats
 	return true;
 }
 
-pframes_t
-Trigger::compute_next_transition (samplepos_t start_sample, Temporal::Beats const & start, Temporal::Beats const & end, pframes_t nframes,
+bool
+Trigger::compute_next_transition (samplepos_t start_sample, Temporal::Beats const & start, Temporal::Beats const & end, pframes_t /*nframes*/,
                                   Temporal::BBT_Argument& t_bbt, Temporal::Beats& t_beats, samplepos_t& t_samples,
                                   Temporal::TempoMap::SharedPtr const & tmap)
 {
@@ -1179,47 +1192,23 @@ Trigger::compute_next_transition (samplepos_t start_sample, Temporal::Beats cons
 
 	if (_state == Stopped || _state == Running || _state == Stopping) {
 		/* no transition */
-		return 0;
+		return false;
 	}
 
-	BBT_Offset q (_start_quantization);
+	BBT_Offset q (TriggerBox::resolve_quantization (_start_quantization));
 
-	/* Clips don't stop on their own quantize; in Live they stop on the Global Quantize setting; we will choose 1 bar (Live's default) for now */
-#pragma GCC warning "when Global Quantize is implemented, use that instead of '1 bar' here"
+	/* Clips stop on the Global Quantize setting (like Ableton Live). */
 	if (_state == WaitingToStop) {
 
-		q = BBT_Offset(1,0,0);
+		q = TriggerBox::global_quantization ();
 
 	} else if (_state == WaitingToSwitch) {
 
-		q = _nxt_quantization;
+		q = TriggerBox::resolve_quantization (_nxt_quantization);
 
 	}
 
-	if (!compute_quantized_transition (start_sample, start, end, t_bbt, t_beats, t_samples, tmap, q)) {
-		/* no transition */
-		return 0;
-	}
-
-	switch (_state) {
-	case WaitingToStop:
-	case WaitingToSwitch:
-		nframes = t_samples - start_sample;
-		break;
-
-	case WaitingToStart:
-		nframes -= std::max (samplepos_t (0), t_samples - start_sample);
-		break;
-
-	case WaitingForRetrigger:
-		break;
-
-	default:
-		fatal << string_compose (_("programming error: %1 %2 %3"), "impossible trigger state (", enum_2_string (_state), ") in ::adjust_nframes()") << endmsg;
-		abort();
-	}
-
-	return nframes;
+	return compute_quantized_transition (start_sample, start, end, t_bbt, t_beats, t_samples, tmap, q);
 }
 
 void
@@ -1239,9 +1228,11 @@ Trigger::maybe_compute_next_transition (samplepos_t start_sample, Temporal::Beat
 	}
 
 	Temporal::BBT_Argument transition_bbt;
-	TempoMap::SharedPtr tmap (TempoMap::use());
+	Temporal::Beats        t_beats;
+	samplepos_t            t_samples = 0;
+	TempoMap::SharedPtr    tmap (TempoMap::use());
 
-	if (!compute_next_transition (start_sample, start, end, nframes, transition_bbt, transition_beats, transition_samples, tmap)) {
+	if (!compute_next_transition (start_sample, start, end, nframes, transition_bbt, t_beats, t_samples, tmap)) {
 		return;
 	}
 
@@ -1251,31 +1242,30 @@ Trigger::maybe_compute_next_transition (samplepos_t start_sample, Temporal::Beat
 	 * stopping, starting, retriggering
 	 */
 
-	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 in range, should start/stop at %2 aka %3\n", index(), transition_samples, transition_beats));
+	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 in range, should start/stop at %2 aka %3\n", index(), t_samples, t_beats));
 
 	switch (_state) {
 
 	case WaitingToStop:
-	case WaitingToSwitch:
+	case WaitingToSwitch: {
 		_state = Stopping;
 		send_property_change (ARDOUR::Properties::running);
 
-		/* trigger will reach it's end somewhere within this
+		/* trigger will reach its end somewhere within this
 		 * process cycle, so compute the number of samples it
-		 * should generate.
+		 * should generate (may be 0 when switching immediately at start_sample).
 		 */
 
-		nframes = transition_samples - start_sample;
+		const samplecnt_t delta = std::max<samplecnt_t> (0, std::min<samplecnt_t> (nframes, t_samples - start_sample));
+		nframes = (pframes_t) delta;
 
-		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1/%2 will stop somewhere in the middle of run(), specifically at %3 (%4) vs expected end at %5\n", index(), name(), transition_beats, transition_samples, expected_end_sample));
-
-		/* offset within the buffer(s) for output remains
-		   unchanged, since we will write from the first
-		   location corresponding to start
-		*/
+		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1/%2 will stop somewhere in the middle of run(), specifically at %3 (%4) vs expected end at %5\n", index(), name(), t_beats, t_samples, expected_end_sample));
 		break;
+	}
 
-	case WaitingToStart:
+	case WaitingToStart: {
+		transition_beats   = t_beats;
+		transition_samples = t_samples;
 		retrigger ();
 		_state = Running;
 		(void) compute_end (tmap, transition_bbt, transition_samples, elen_ignored);
@@ -1286,22 +1276,27 @@ Trigger::maybe_compute_next_transition (samplepos_t start_sample, Temporal::Beat
 		 * should end up, and the number of samples it should generate.
 		 */
 
-		quantize_offset = std::max (samplepos_t (0), transition_samples - start_sample);
+		const samplecnt_t qoff = std::max<samplecnt_t> (0, std::min<samplecnt_t> (nframes, transition_samples - start_sample));
+		quantize_offset = (pframes_t) qoff;
 		nframes -= quantize_offset;
-
 		break;
+	}
 
-	case WaitingForRetrigger:
-		retrigger ();
-		_state = Running;
-		(void) compute_end (tmap, transition_bbt, transition_samples, elen_ignored);
-		send_property_change (ARDOUR::Properties::running);
-
-		/* trigger is just running normally, and will fill
-		 * buffers entirely.
-		 */
-
+	case WaitingForRetrigger: {
+		/* Keep playing smoothly up to t_samples, then retrigger cleanly on the boundary */
+		if (t_samples > start_sample) {
+			const samplecnt_t until_rt = std::min<samplecnt_t> (nframes, t_samples - start_sample);
+			nframes = (pframes_t) until_rt;
+		} else {
+			transition_beats   = t_beats;
+			transition_samples = t_samples;
+			retrigger ();
+			_state = Running;
+			(void) compute_end (tmap, transition_bbt, transition_samples, elen_ignored);
+			send_property_change (ARDOUR::Properties::running);
+		}
 		break;
+	}
 
 	default:
 		fatal << string_compose (_("programming error: %1"), "impossible trigger state in ::maybe_compute_next_transition()") << endmsg;
@@ -1344,11 +1339,11 @@ Trigger::when_stopped_during_run (BufferSet& bufs, pframes_t dest_offset)
 
 	} else {
 
-		if ((launch_style() != Repeat) && (launch_style() != Gate) && (_loop_cnt == _follow_count)) {
+		if (_explicitly_stopped || ((launch_style() != Repeat) && (launch_style() != Gate) && (_loop_cnt == _follow_count))) {
 
-			/* have played the specified number of times, we're done */
+			/* explicitly stopped (e.g. Gate/Repeat unbang) or played the specified number of times */
 
-			DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 loop cnt %2 satisfied, now stopped with ls %3\n", index(), _follow_count, enum_2_string (launch_style())));
+			DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 loop cnt %2 satisfied or explicit stop, now stopped with ls %3\n", index(), _follow_count, enum_2_string (launch_style())));
 			shutdown (bufs, dest_offset);
 
 		} else if (_state == Stopping) {
@@ -1620,8 +1615,37 @@ AudioTrigger::_startup (BufferSet& bufs, pframes_t dest_offset, Temporal::BBT_Of
 void
 AudioTrigger::jump_start ()
 {
+	const samplepos_t at_sample = (expected_end_sample > 0) ? expected_end_sample : _box.session ().transport_sample ();
+	jump_start_at (at_sample);
+}
+
+void
+AudioTrigger::jump_start_at (samplepos_t at_sample)
+{
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	const samplecnt_t dl  = data_length ();
+	const samplepos_t off = (_legato_offset > 0 && dl > 0) ? (_legato_offset % dl) : 0;
+
+	transition_samples = std::max<samplepos_t> (0, at_sample - off);
+	transition_beats   = tmap->quarters_at_sample (transition_samples);
+	_transition_bbt    = tmap->bbt_at (transition_beats);
+
 	Trigger::jump_start ();
 	retrigger ();
+
+	Temporal::Beats elen_ignored;
+	(void) compute_end (tmap, _transition_bbt, transition_samples, elen_ignored);
+
+	if (off > 0 && final_process_index > 0) {
+		process_index = std::min<samplepos_t> (off, final_process_index);
+		if (stretching ()) {
+			const double frac = (double) process_index / (double) final_process_index;
+			read_index = std::min<samplepos_t> ((samplepos_t) llround (frac * dl), last_readable_sample);
+			retrieved  = process_index;
+		} else {
+			read_index = std::min<samplepos_t> (process_index, last_readable_sample);
+		}
+	}
 }
 
 void
@@ -1717,32 +1741,32 @@ AudioTrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal:
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("no-stretch, end up at %1\n", expected_end_sample));
 	}
 
-	final_process_index = expected_end_sample - transition_sample;
-	samplecnt_t usable_length = end_by_data_length - transition_samples;
-	DEBUG_TRACE (DEBUG::Triggers, string_compose ("usable length from end-by-samples %1 - transition @ %2 = %3\n", end_by_data_length, transition_samples, usable_length));
+	final_process_index = std::max<samplecnt_t> (0, expected_end_sample - transition_sample);
+	samplecnt_t usable_length = std::max<samplecnt_t> (0, end_by_data_length - transition_sample);
+	DEBUG_TRACE (DEBUG::Triggers, string_compose ("usable length from end-by-samples %1 - transition @ %2 = %3\n", end_by_data_length, transition_sample, usable_length));
 
 	/* called from compute_end() when we know the time (audio &
 	 * musical time domains when we start starting. Our job here is to
 	 * define the last_readable_sample we can use as data.
 	 */
 
-	Temporal::BBT_Offset q (_quantization);
+	Temporal::BBT_Offset q (TriggerBox::resolve_quantization (_quantization));
 
-	if (launch_style() != Repeat || (q == Temporal::BBT_Offset())) {
+	if (launch_style() != Repeat || q.bars < 0 || (q == Temporal::BBT_Offset())) {
 
 		last_readable_sample = usable_length;
 
 	} else {
 
-		/* This is for Repeat mode only deliberately ignore the _follow_length
-		 * here, because we'll be playing just the quantization distance no
-		 * matter what.
+		/* Repeat mode: play exactly one quantization step (bars, beats, or ticks)
+		 * and repeat while held.
 		 */
 
-		/* XXX MUST HANDLE BAR-LEVEL QUANTIZATION */
-
-		timecnt_t len (Temporal::Beats (q.beats, q.ticks), timepos_t (Temporal::Beats()));
-		last_readable_sample = len.samples();
+		const samplepos_t end_by_repeat = tmap->sample_at (tmap->bbt_walk (transition_bba, q));
+		const samplecnt_t repeat_len = std::max<samplecnt_t> (1, end_by_repeat - transition_sample);
+		expected_end_sample = transition_sample + repeat_len;
+		final_process_index = repeat_len;
+		last_readable_sample = stretching() ? usable_length : std::min (usable_length, repeat_len);
 	}
 
 	effective_length = tmap->quarters_at_sample (transition_sample + final_process_index) - tmap->quarters_at_sample (transition_sample);
@@ -2045,9 +2069,18 @@ AudioTrigger::retrigger ()
 	update_properties ();
 	reset_stretcher ();
 
-	read_index = _legato_offset;
-	retrieved = 0;
+	const samplecnt_t dl  = data_length ();
+	samplepos_t       off = _legato_offset;
 	_legato_offset = 0; /* used one time only */
+	if (off > 0 && dl > 0) {
+		off = off % dl;
+	} else {
+		off = 0;
+	}
+
+	read_index    = off;
+	process_index = off;
+	retrieved     = 0;
 
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 retriggered to %2\n", _index, read_index));
 }
@@ -2082,11 +2115,11 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 
 	switch (_state) {
 	case Stopped:
-	case WaitingForRetrigger:
 	case WaitingToStart:
 		/* did everything we could do */
 		return nframes;
 	case Running:
+	case WaitingForRetrigger:
 	case WaitingToStop:
 	case WaitingToSwitch:
 	case Stopping:
@@ -2862,9 +2895,9 @@ MIDITrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal::
 
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 ends: TB %2 FL %3 EBFL %4 DL %5 EBDL %6 tbbt %7 fl %8\n",
 	                                              index(), transition_beats, _follow_length, end_by_follow_length, data_length, end_by_data_length, transition_bbt, _follow_length));
-	Temporal::BBT_Offset q (_quantization);
+	Temporal::BBT_Offset q (TriggerBox::resolve_quantization (_quantization));
 
-	if (launch_style() != Repeat || (q == Temporal::BBT_Offset())) {
+	if (launch_style() != Repeat || q.bars < 0 || (q == Temporal::BBT_Offset())) {
 
 		if (internal_use_follow_length()) {
 			final_beat = end_by_follow_length;
@@ -2876,10 +2909,8 @@ MIDITrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal::
 
 	} else {
 
-		/* XXX MUST HANDLE BAR-LEVEL QUANTIZATION */
-
-		timecnt_t len (Temporal::Beats (q.beats, q.ticks), timepos_t (Temporal::Beats()));
-		final_beat = len.beats ();
+		final_beat = tmap->quarters_at (tmap->bbt_walk (transition_bba, q));
+		effective_length = tmap->bbtwalk_to_quarters (transition_bba, q);
 	}
 
 	timepos_t e (final_beat);
@@ -2931,8 +2962,34 @@ MIDITrigger::_startup (BufferSet& bufs, pframes_t dest_offset, Temporal::BBT_Off
 void
 MIDITrigger::jump_start ()
 {
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	const samplepos_t at_sample = (final_beat > Temporal::Beats ())
+		? tmap->sample_at (final_beat)
+		: _box.session ().transport_sample ();
+	jump_start_at (at_sample);
+}
+
+void
+MIDITrigger::jump_start_at (samplepos_t at_sample)
+{
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	Temporal::Beats legato_b (_legato_offset.beats, _legato_offset.ticks);
+	if (legato_b > Temporal::Beats () && data_length > Temporal::Beats ()) {
+		legato_b = legato_b % data_length;
+	} else {
+		legato_b = Temporal::Beats ();
+	}
+	const Temporal::Beats now_b = tmap->quarters_at_sample (at_sample);
+	transition_beats   = (now_b > legato_b) ? (now_b - legato_b) : Temporal::Beats ();
+	transition_samples = tmap->sample_at (transition_beats);
+	_transition_bbt    = tmap->bbt_at (transition_beats);
+
 	Trigger::jump_start ();
 	retrigger ();
+
+	Temporal::Beats elen_ignored;
+	(void) compute_end (tmap, _transition_bbt, transition_samples, elen_ignored);
+	process_index = std::max<samplepos_t> (0, at_sample - transition_samples);
 }
 
 void
@@ -3092,8 +3149,10 @@ MIDITrigger::set_end (timepos_t const & e)
 void
 MIDITrigger::set_legato_offset (timepos_t const & offset)
 {
-	/* XXX need to handle bar offsets */
-	Temporal::Beats b (offset.beats());
+	Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+	Temporal::Beats b = offset.is_beats ()
+		? offset.beats ()
+		: tmap->quarters_at_sample (std::max<samplepos_t> (0, offset.samples ()));
 	_legato_offset = Temporal::BBT_Offset (0, b.get_beats(), b.get_ticks());
 }
 
@@ -3249,9 +3308,20 @@ MIDITrigger::retrigger ()
 
 	update_properties ();
 
-	/* XXX need to deal with bar offsets */
-	// const Temporal::BBT_Offset o = _start_offset + _legato_offset;
 	iter = first_event_index;
+	RTMidiBufferBeats* rtmb (rt_midibuffer.load ());
+	if (rtmb && _legato_offset != Temporal::BBT_Offset () && data_length > Temporal::Beats ()) {
+		Temporal::Beats legato_b (_legato_offset.beats, _legato_offset.ticks);
+		legato_b = legato_b % data_length;
+		const Temporal::Beats region_start = _region ? _region->start ().beats () : Temporal::Beats ();
+		while (iter < rtmb->size () && iter < last_event_index) {
+			RTMidiBufferBeats::Item const & item ((*rtmb)[iter]);
+			if (item.timestamp >= region_start + legato_b) {
+				break;
+			}
+			++iter;
+		}
+	}
 	_legato_offset = Temporal::BBT_Offset ();
 	last_event_beats = Temporal::Beats();
 	last_event_samples = 0;
@@ -3386,6 +3456,7 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	last_event_samples = end_sample;
 
 	/* see if we're going to start or stop or retrigger in this run() call */
+	const Trigger::State state_before_transition = _state;
 	quantize_offset = 0;
 	maybe_compute_next_transition (start_sample, start_beats, end_beats, nframes, quantize_offset);
 	const pframes_t orig_nframes = nframes;
@@ -3393,16 +3464,31 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 after checking for transition, state = %2 iter @ %3 total %4\n", name(), enum_2_string (_state), iter, rtmb->size()));
 
+	if (in_process_context && state_before_transition == WaitingForRetrigger && _state == Running) {
+		_box.tracker->resolve_notes (*mb, dest_offset);
+	}
+
 	switch (_state) {
 	case Stopped:
-	case WaitingForRetrigger:
 	case WaitingToStart:
 		return nframes;
 	case Running:
+	case WaitingForRetrigger:
 	case WaitingToStop:
 	case WaitingToSwitch:
 	case Stopping:
 		break;
+	}
+
+	if (orig_nframes == 0) {
+		if (in_process_context && _state == Stopping) {
+			_box.tracker->resolve_notes (*mb, dest_offset);
+		}
+		if (_state == Stopped || _state == Stopping) {
+			when_stopped_during_run (bufs, dest_offset);
+		}
+		map_change = false;
+		return 0;
 	}
 
 	Temporal::Beats last_event_timeline_beats = final_beat; /* will indicate "done" if there is nothing to do */
@@ -3569,8 +3655,9 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 
 	if (in_process_context && _state == Stopping) { /* first clause is a compile-time constexpr */
-		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 was stopping, now stopped, resolving notes @ %2\n", index(), nframes-1));
-		_box.tracker->resolve_notes (*mb, nframes-1);
+		const pframes_t resolve_at = (nframes > 0) ? (dest_offset + nframes - 1) : dest_offset;
+		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 was stopping, now stopped, resolving notes @ %2\n", index(), resolve_at));
+		_box.tracker->resolve_notes (*mb, resolve_at);
 	}
 
 	if (iter >= rtmb->size()) {
@@ -3750,10 +3837,53 @@ int TriggerBox::_first_midi_note = 60;
 std::atomic<int> TriggerBox::active_trigger_boxes (0);
 TriggerBoxThread* TriggerBox::worker = 0;
 CueRecords TriggerBox::cue_records (256);
+static uint64_t
+hx_pack_bbt_offset (Temporal::BBT_Offset const & q)
+{
+	const uint64_t b  = (uint16_t) (int16_t) q.bars;
+	const uint64_t bt = (uint16_t) (int16_t) q.beats;
+	const uint64_t tk = (uint32_t) (int32_t) q.ticks;
+	return (b << 48) | (bt << 32) | tk;
+}
+
+static Temporal::BBT_Offset
+hx_unpack_bbt_offset (uint64_t v)
+{
+	const int16_t b  = (int16_t) (uint16_t) (v >> 48);
+	const int16_t bt = (int16_t) (uint16_t) ((v >> 32) & 0xffffu);
+	const int32_t tk = (int32_t) (uint32_t) (v & 0xffffffffu);
+	return Temporal::BBT_Offset (b, bt, tk);
+}
+
 std::atomic<bool> TriggerBox::_cue_recording (false);
 std::atomic<bool> TriggerBox::_cue_record_regions (true);
 std::atomic<bool> TriggerBox::_cue_record_markers (true);
 PBD::Mutex TriggerBox::_arr_rec_flush_mutex;
+std::atomic<uint64_t> TriggerBox::_global_quantization_packed ((uint64_t (uint16_t (1)) << 48));
+
+Temporal::BBT_Offset
+TriggerBox::global_quantization ()
+{
+	return hx_unpack_bbt_offset (_global_quantization_packed.load ());
+}
+
+void
+TriggerBox::set_global_quantization (Temporal::BBT_Offset const & q)
+{
+	if (is_global_quantization (q)) {
+		return;
+	}
+	_global_quantization_packed.store (hx_pack_bbt_offset (q));
+}
+
+Temporal::BBT_Offset
+TriggerBox::resolve_quantization (Temporal::BBT_Offset const & q)
+{
+	if (is_global_quantization (q)) {
+		return global_quantization ();
+	}
+	return q;
+}
 PBD::Signal<void()> TriggerBox::CueRecordingChanged;
 PBD::Signal<void(Trigger const *)> TriggerBox::RegionCaptured;
 PBD::Signal<void(Temporal::Beats)> TriggerBox::CountIn;
@@ -4668,6 +4798,17 @@ TriggerBox::queue_explict (uint32_t n)
 	if (_currently_playing) {
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 for explicit queue, stop %2\n", _order, _currently_playing->index()));
 		_currently_playing->begin_stop (false);  /* @paul is this necessary/desired?  the current clip should stop (only) when the new one starts */
+	}
+}
+
+void
+TriggerBox::cancel_queued (uint32_t slot)
+{
+	/* Called on RT thread when Gate/Repeat unbangs before leaving explicit_queue */
+	RingBuffer<uint32_t>::rw_vector rwv;
+	explicit_queue.get_read_vector (&rwv);
+	if (rwv.len[0] > 0 && *(rwv.buf[0]) == slot) {
+		explicit_queue.increment_read_idx (1);
 	}
 }
 
@@ -5711,7 +5852,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 					maybe_swap_pending (n);
 					nxt = trigger (n);
 
-					nxt->jump_start ();
+					nxt->jump_start_at (start_sample);
 					_currently_playing->jump_stop (bufs, dest_offset);
 					/* and switch */
 					DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 => %2 switched to in legato mode\n", _currently_playing->index(), nxt->index()));

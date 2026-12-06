@@ -5657,16 +5657,22 @@ R"mcp({
             "type": "string",
             "enum": [
               "oneshot",
+              "trigger",
               "retrigger",
               "gate",
               "toggle",
               "repeat"
             ],
-            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+            "description": "oneshot (default): plays on; trigger/retrigger: re-clicking restarts from the start on the quantize grid; gate: plays while held and stops on cue_unbang; toggle: second launch stops it; repeat: repeats every quantization step while held and stops on cue_unbang"
+          },
+          "legato": {
+            "type": "boolean",
+            "description": "Legato mode: launching this clip on a playing track takes over the previous clip's play position"
           },
           "quantize": {
             "type": "string",
             "enum": [
+              "global",
               "none",
               "8bars",
               "4bars",
@@ -5675,9 +5681,10 @@ R"mcp({
               "half",
               "beat",
               "eighth",
-              "sixteenth"
+              "sixteenth",
+              "thirtysecond"
             ],
-            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+            "description": "When a launch (or a switch from the playing clip) happens: 'global' follows the global launch quantization set by cue_set_global_quantize; 'bar' by default"
           },
           "follow_action": {
             "type": "string",
@@ -5805,16 +5812,22 @@ R"mcp({
             "type": "string",
             "enum": [
               "oneshot",
+              "trigger",
               "retrigger",
               "gate",
               "toggle",
               "repeat"
             ],
-            "description": "oneshot (default): a launch starts it, it plays on; retrigger: a launch restarts it; gate: plays while held (a launch then stops at once, so not useful over MCP); toggle: a second launch stops it; repeat: repeats its first quantization step"
+            "description": "oneshot (default): plays on; trigger/retrigger: re-clicking restarts from the start on the quantize grid; gate: plays while held and stops on cue_unbang; toggle: second launch stops it; repeat: repeats every quantization step while held and stops on cue_unbang"
+          },
+          "legato": {
+            "type": "boolean",
+            "description": "Legato mode: launching this clip on a playing track takes over the previous clip's play position"
           },
           "quantize": {
             "type": "string",
             "enum": [
+              "global",
               "none",
               "8bars",
               "4bars",
@@ -5823,9 +5836,10 @@ R"mcp({
               "half",
               "beat",
               "eighth",
-              "sixteenth"
+              "sixteenth",
+              "thirtysecond"
             ],
-            "description": "When a launch (or a switch from the playing clip) happens: on the next bar by default"
+            "description": "When a launch (or a switch from the playing clip) happens: 'global' follows the global launch quantization set by cue_set_global_quantize; 'bar' by default"
           },
           "follow_action": {
             "type": "string",
@@ -5935,7 +5949,7 @@ R"mcp({
     {
       "name": "cue_launch",
       "title": "Launch Cue Slot",
-      "description": "Launch a track's clip (a click on its slot): it starts on the slot's quantization (the next bar by default); a clip already playing on the track stops there and this one takes over. Starts the transport if it is stopped. Refused (-32003) while an export runs.",
+      "description": "Launch a track's clip (a mouse-down/click on its slot): it starts on the slot's quantization (or Global Quantization when set to 'global'); a clip already playing on the track stops there and this one takes over. Starts the transport if it is stopped. Refused (-32003) while an export runs.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -5958,6 +5972,69 @@ R"mcp({
         "required": [
           "track_id",
           "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_unbang",
+      "title": "Release Cue Slot",
+      "description": "Release (mouse-up / note-off) a cue slot. Stops Gate clips immediately and stops Repeat clips at the next quantization boundary (or cancels if waiting to start). Ignored by OneShot, Trigger/ReTrigger, and Toggle clips.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string",
+            "description": "Track id (decimal string from tracks_list)"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15,
+            "description": "Slot (scene row) from 0; 16 per track"
+          }
+        },
+        "required": [
+          "track_id",
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "cue_set_global_quantize",
+      "title": "Set Global Launch Quantization",
+      "description": "Set the session's Global Launch Quantization (default 'bar'). Used by cue clips whose quantization is set to 'global' and by quantized clip stops (cue_stop). Alias: session_set_global_quantize.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "quantize": {
+            "type": "string",
+            "enum": [
+              "none",
+              "8bars",
+              "4bars",
+              "2bars",
+              "bar",
+              "half",
+              "beat",
+              "eighth",
+              "sixteenth",
+              "thirtysecond"
+            ],
+            "description": "Global launch quantization value."
+          }
+        },
+        "required": [
+          "quantize"
         ],
         "additionalProperties": false
       },
