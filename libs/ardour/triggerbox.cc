@@ -680,6 +680,22 @@ Trigger::get_state () const
 		prop->get_value (*node);
 	}
 
+	/* Hypnomix: ensure latest ui_state values are persisted even if session_save
+	 * runs before the next RT cycle copies ui_state into the member properties. */
+	node->set_property (_launch_style.property_name (), launch_style ());
+	node->set_property (_follow_action0.property_name (), follow_action0 ().to_string ());
+	node->set_property (_follow_action1.property_name (), follow_action1 ().to_string ());
+	node->set_property (_follow_action_probability.property_name (), follow_action_probability ());
+	node->set_property (_follow_count.property_name (), follow_count ());
+	node->set_property (_quantization.property_name (), quantization ());
+	node->set_property (_follow_length.property_name (), follow_length ());
+	node->set_property (_capture_duration.property_name (), capture_duration ());
+	node->set_property (_use_follow_length.property_name (), use_follow_length ());
+	node->set_property (_legato.property_name (), legato ());
+	node->set_property (_velocity_effect.property_name (), velocity_effect ());
+	node->set_property (_stretchable.property_name (), stretchable ());
+	node->set_property (_cue_isolated.property_name (), cue_isolated ());
+
 	node->set_property (X_("index"), _index);
 
 	node->set_property (X_("segment-tempo"), _segment_tempo);
@@ -868,6 +884,7 @@ Trigger::startup (BufferSet& bufs, pframes_t dest_offset, Temporal::BBT_Offset c
 void
 Trigger::startup_from_ffwd (BufferSet& bufs, uint32_t loop_cnt)
 {
+	update_properties ();
 	_startup (bufs, 0, _quantization);
 	_loop_cnt = loop_cnt;
 	_cue_launched = true;
@@ -878,6 +895,10 @@ Trigger::startup_from_ffwd (BufferSet& bufs, uint32_t loop_cnt)
 void
 Trigger::_startup (BufferSet& bufs, pframes_t dest_offset, Temporal::BBT_Offset const & start_quantization)
 {
+	/* Hypnomix: sync ui_state before copying _quantization into _start_quantization
+	 * so cue_set_props immediately followed by cue_launch uses the new quantization. */
+	update_properties ();
+
 	_state = WaitingToStart;
 	_playout = false;
 	_loop_cnt = 0;
@@ -978,7 +999,7 @@ Trigger::begin_switch (TriggerPtr nxt)
 	*/
 	_state = WaitingToSwitch;
 	_explicitly_stopped = true;
-	_nxt_quantization = nxt->_quantization;
+	_nxt_quantization = nxt->quantization ();
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1 begin_switch() requested state %2\n", index(), enum_2_string (_state)));
 	send_property_change (ARDOUR::Properties::running);
 }

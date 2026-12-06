@@ -5967,6 +5967,10 @@ R"mcp({
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait for the audio thread to consume the launch before replying (default true; set false for lowest-latency fire-and-forget)"
           }
         },
         "required": [
@@ -5996,6 +6000,10 @@ R"mcp({
             "minimum": 0,
             "maximum": 15,
             "description": "Slot (scene row) from 0; 16 per track"
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait for the audio thread to consume the release before replying (default true; set false for lowest-latency fire-and-forget)"
           }
         },
         "required": [
