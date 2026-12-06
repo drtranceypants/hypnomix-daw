@@ -61,6 +61,9 @@ fi
 run meters "$PY" hypnomix/tests/meters_test.py --engine hypnomix/engine/engine-dev --port 4935 --scratch "$SCR/meters"
 run cues "$PY" hypnomix/tests/cues_test.py --engine hypnomix/engine/engine-dev --port 4941 --session "$SCR/cues/Demo" --source "$GSRC"
 run cue_capture "$PY" hypnomix/tests/cue_capture_test.py --engine hypnomix/engine/engine-dev --port 5025 --scratch "$SCR/cue-capture"
+# cue slot recording engine stability: stop while recording, re-arm churn, recording over a playing slot, far locates
+# with cue markers, random slot stress, SIGTERM while rolling (the v1.1.0 crash/freeze regressions)
+run cue_slot_stability "$PY" hypnomix/tests/cue_slot_stability_test.py --engine hypnomix/engine/engine-dev --port 5033 --scratch "$SCR/cue-stability"
 run scene_tools "$PY" hypnomix/tests/scene_tools_test.py --engine hypnomix/engine/engine-dev --port 5023 --scratch "$SCR/scene-tools"
 run region_source "$PY" hypnomix/tests/region_source_test.py --engine hypnomix/engine/engine-dev --port 4991 --scratch "$SCR/regionsource/Demo"
 run transport_stop "$PY" hypnomix/tests/transport_stop_test.py --engine hypnomix/engine/engine-dev --port 4943 --session "$SCR/transport/Demo" --source "$GSRC"

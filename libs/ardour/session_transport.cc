@@ -92,6 +92,12 @@ Session::realtime_stop (bool abort, bool clear_state)
 	DEBUG_TRACE (DEBUG::Transport, string_compose ("realtime stop @ %1 speed = %2\n", _transport_sample, _transport_fsm->transport_speed()));
 	PostTransportWork todo = PostTransportStop;
 
+	/* Hypnomix: a scene launched before this stop but not yet taken by the
+	 * trigger boxes would start after the stop and roll the transport again
+	 * (the stop was ignored). The stop is the newer request: drop it.
+	 */
+	_pending_cue.store (-1);
+
 	/* we are rolling and we want to stop */
 
 	if (Config->get_monitoring_model() == HardwareMonitoring) {

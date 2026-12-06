@@ -1416,6 +1416,11 @@ Trigger::start_and_roll_to (samplepos_t start_pos, samplepos_t end_position, Tri
 			_cue_launched = true;
 		}
 
+		if (n == 0 && quantize_offset == 0) {
+			/* Hypnomix: no progress; never spin here (locate thread holds the processor lock) */
+			break;
+		}
+
 		pos += n;
 		pos += quantize_offset;
 	}
@@ -1906,6 +1911,13 @@ AudioTrigger::setup_stretcher ()
 	_stretcher->setMaxProcessSize (rb_blocksize);
 }
 
+/* Hypnomix: set (on the process thread) while a take is finished because the
+ * transport stopped. Such a take must not be queued to play: a queued slot
+ * requests a roll, so the stop would be undone and the transport would keep
+ * rolling ("transport ignores stop" after cue arm/stop).
+ */
+static thread_local bool finishing_on_transport_stop = false; /* also: never queue while stopped or stopping */
+
 void
 AudioTrigger::captured (SlotArmInfo& ai)
 {
@@ -1932,6 +1944,18 @@ AudioTrigger::captured (SlotArmInfo& ai)
 		disarm ();
 		return;
 	}
+
+	/* Hypnomix: this slot may still be playing its previous clip (a scene
+	 * launched it while armed). read_index and last_readable_sample were
+	 * computed for the old data, which is freed by the move below; reading
+	 * on with them runs off the new (often shorter) buffers. Stop it first;
+	 * the new take is queued to play below.
+	 */
+	if (_state != Stopped) {
+		shutdown_from_fwd ();
+	}
+	read_index = 0;
+	last_readable_sample = 0;
 
 	data = ai.audio_buf; /* move semantics */
 	data.set_read_offset (pre_capture);
@@ -1965,7 +1989,9 @@ AudioTrigger::captured (SlotArmInfo& ai)
 	_stretcher->setMaxProcessSize (rb_blocksize);
 	_stretcher->setTimeRatio (1.0);
 
-	_box.queue_explict (index());
+	if (!finishing_on_transport_stop && !_box.session().transport_stopped_or_stopping ()) {
+		_box.queue_explict (index());
+	}
 
 	/* duration value is irrelevant */
 	TriggerBox::worker->request_build_source (this, timecnt_t (0), timepos_t (ai.start_beats), pre_capture);
@@ -2077,6 +2103,22 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 
 	for (uint32_t chn = 0; chn < nchans; ++chn) {
 		bufp[chn] = scratch->get_audio (chn).data();
+	}
+
+	/* Hypnomix: never read past the data we actually hold. The data can be
+	 * replaced (capture, pending swap) after read bounds were computed; with
+	 * no channels left, "chn % n_channels()" is a divide by zero and at(0)
+	 * an invalid pointer.
+	 */
+	if (data.n_channels () == 0) {
+		shutdown_from_fwd ();
+		return orig_nframes;
+	}
+	if (last_readable_sample > data_length ()) {
+		last_readable_sample = data_length ();
+	}
+	if (read_index > last_readable_sample) {
+		read_index = last_readable_sample;
 	}
 
 	/* tell the stretcher what we are doing for this ::run() call */
@@ -2648,7 +2690,9 @@ MIDITrigger::captured (SlotArmInfo& ai)
 	/* XXXX need a set of choices for what the next thing to do here is */
 
 	/* start playing */
-	_box.queue_explict (index());
+	if (!finishing_on_transport_stop && !_box.session().transport_stopped_or_stopping ()) {
+		_box.queue_explict (index());
+	}
 
 	/* Meanwhile, build a new source and region from the data now in rt_midibuffer */
 
@@ -3786,11 +3830,51 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	_session.config.ParameterChanged.connect_same_thread (*this, std::bind (&TriggerBox::parameter_changed, this, _1));
 }
 
+/* Hypnomix: block (briefly, from a non-realtime thread) until two engine
+ * process cycles have completed, so that no cycle which started before the
+ * call can still be running. Returns at once if the engine is not running,
+ * and gives up after ~250 ms (e.g. freewheel/stall).
+ */
+static void
+wait_for_process_cycles ()
+{
+	AudioEngine* e = AudioEngine::instance ();
+	if (!e || !e->running () || e->in_process_thread ()) {
+		return;
+	}
+	samplecnt_t last = e->processed_samples ();
+	int changes = 0;
+	for (int n = 0; n < 250 && changes < 2; ++n) {
+		Glib::usleep (1000);
+		samplecnt_t now = e->processed_samples ();
+		if (now != last) {
+			last = now;
+			++changes;
+		}
+	}
+}
+
 void
 TriggerBox::arm_from_another_thread (Trigger& slot, samplepos_t now, uint32_t chans, Temporal::BBT_Offset const & duration)
 {
 
 	SlotArmInfo* ai = &_the_arm_info;
+
+	/* Hypnomix: _the_arm_info is shared with the process thread, which may
+	 * still be capturing into it (or finishing a take from it) for an
+	 * earlier arm. Resetting and reallocating its buffers under it is a
+	 * use-after-free on the audio thread. Detach it first, then wait until
+	 * any process cycle that could have loaded it has finished.
+	 */
+	_arm_info = nullptr;
+	wait_for_process_cycles ();
+	if (_record_state == Recording) {
+		/* the process thread started a take between our caller's
+		 * check and the detach; that take is abandoned.
+		 */
+		_record_state = Disabled;
+		RecEnableChanged (); /* EMIT SIGNAL */
+	}
 
 	/* Delete any dangling RTMidiBuffer and Stretcher from previous capture
 	 * passes
@@ -3947,6 +4031,7 @@ TriggerBox::maybe_capture (BufferSet& bufs, samplepos_t start_sample, samplepos_
 	if (speed <= 0.) {
 		if (_record_state == Recording) {
 			/* We stopped the transport, so just stop immediately (no quantization) */
+			PBD::Unwinder<bool> uw (finishing_on_transport_stop, true);
 			finish_recording ();
 		}
 		/* we stopped or reversed, but were not recording. Nothing to do here */
@@ -4262,7 +4347,24 @@ TriggerBox::fast_forward (CueEvents const & cues, samplepos_t transport_position
 		return;
 	}
 
+	/* Hypnomix: this runs on a locate (I/O) thread while the route's
+	 * processor lock is held. Walking a short clip (or a chain of short
+	 * follow-on clips) cue by cue to a far transport position took minutes
+	 * and froze the engine. Bound the walk in iterations and time; if it
+	 * cannot finish, give up on resuming this box mid-clip (it will pick up
+	 * at the next cue) rather than hang.
+	 */
+	const gint64 ffwd_deadline = g_get_monotonic_time () + 100000; /* 100 ms */
+	uint32_t ffwd_iterations = 0;
+
 	while (pos < transport_position) {
+
+		if (++ffwd_iterations > 20000 || ((ffwd_iterations & 0x3f) == 0 && g_get_monotonic_time () > ffwd_deadline)) {
+			DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1: ffwd to %2 abandoned after %3 iterations\n", order(), transport_position, ffwd_iterations));
+			_currently_playing = 0;
+			fast_forward_nothing_to_do ();
+			return;
+		}
 
 		if (cnt >= trig->follow_count()) {
 
@@ -4324,6 +4426,13 @@ TriggerBox::fast_forward (CueEvents const & cues, samplepos_t transport_position
 
 		samplepos_t trig_ends_at = trig->compute_end (tmap, start_bbt, start_samples, effective_length).samples();
 
+		if (trig_ends_at <= pos && trig_ends_at < transport_position) {
+			/* Hypnomix: no forward progress (zero-length clip): would loop forever */
+			_currently_playing = 0;
+			fast_forward_nothing_to_do ();
+			return;
+		}
+
 		if (trig_ends_at >= transport_position) {
 			/* we're done. trig now references the trigger that
 			   would have started most recently before the
@@ -4365,11 +4474,25 @@ TriggerBox::fast_forward (CueEvents const & cues, samplepos_t transport_position
 		BBT_Argument ns = start_bbt;
 		const BBT_Offset step (0, effective_length.get_beats(), effective_length.get_ticks());
 
+		if (step == BBT_Offset ()) {
+			/* Hypnomix: zero-length step never reaches the transport position */
+			_currently_playing = 0;
+			fast_forward_nothing_to_do ();
+			return;
+		}
+
+		uint32_t walk = 0;
 		do {
 			start_samples = s;
 			ns = tmap->bbt_walk (ns, step);
 			s = tmap->sample_at (ns);
-		} while (s < transport_position);
+		} while (s < transport_position && s > start_samples && ++walk < 100000);
+
+		if (s < transport_position) {
+			_currently_playing = 0;
+			fast_forward_nothing_to_do ();
+			return;
+		}
 
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1: roll trigger %2 from %3 to %4 with cnt = %5\n", order(), trig->index(), start_samples, transport_position, cnt));
 
@@ -5323,6 +5446,15 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		}
 	}
 
+	/* Hypnomix: while the transport declicks to a stop, drop launches
+	 * queued since the stop began (realtime_handle_transport_stopped()
+	 * already cleared the queue once). They would start after the stop,
+	 * ask for a roll, and the transport ignored the stop.
+	 */
+	if (_session.transport_stopped_or_stopping () && !_session.transport_stopped ()) {
+		explicit_queue.reset ();
+	}
+
 	/* if there is no active slot, see if there any queued up
 	 */
 
@@ -5391,6 +5523,17 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 			// if (_currently_playing->state() != Trigger::WaitingToStart) {
 			// std::cerr <<"transport not rolling and trigger in state " << enum_2_string (_currently_playing->state()) << std::endl;
 			//}
+			/* Hypnomix: not while a stop is under way (declicking, or
+			 * stopped with the stop's butler work still pending). A
+			 * slot launched just before the stop would otherwise ask
+			 * for a roll that the transport state machine defers and
+			 * runs right after the stop: the transport ignored stop.
+			 * The stop's butler half shuts such slots down.
+			 */
+			if (_session.transport_stopped_or_stopping () &&
+			    (!_session.transport_stopped () || _session.transport_work_pending ())) {
+				return;
+			}
 			maybe_request_roll (_session);
 			return;
 		}

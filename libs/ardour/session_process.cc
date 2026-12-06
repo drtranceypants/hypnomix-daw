@@ -983,6 +983,18 @@ Session::process_event (SessionEvent* ev)
 		break;
 
 	case SessionEvent::EndRoll:
+		if (_transport_fsm->stopped ()) {
+			/* Hypnomix: a stop while already stopped still cancels
+			 * launches made just before it (a scene not yet taken by
+			 * the trigger boxes, slots waiting to start). They would
+			 * otherwise roll the transport right after this stop.
+			 */
+			_pending_cue.store (-1);
+			std::shared_ptr<RouteList const> rl = routes.reader ();
+			for (auto const& r : *rl) {
+				r->realtime_handle_transport_stopped ();
+			}
+		}
 		TFSM_STOP (ev->yes_or_no, ev->second_yes_or_no);
 		break;
 

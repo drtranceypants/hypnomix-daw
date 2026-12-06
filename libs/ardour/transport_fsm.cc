@@ -160,7 +160,11 @@ TransportFSM::process_events ()
 							}
 						} else { /* process error */
 							DEBUG_TRACE (DEBUG::TFSMEvents, string_compose ("deferred event %1 failed, deleting\n", enum_2_string (deferred_ev->type)));
-							++e;
+							/* Hypnomix: unlink before deleting; deleting a
+							 * node still in the intrusive list corrupted
+							 * the deferred list (use after free).
+							 */
+							e = deferred_events.erase (e);
 							delete deferred_ev;
 						}
 					}
@@ -317,7 +321,20 @@ TransportFSM::process_event (Event& ev, bool already_deferred, bool& deferred)
 			deferred = true;
 			break;
 		case DeclickToStop:
-			/* already doing it */
+			/* already doing it. Hypnomix: but a start deferred
+			 * during this declick (e.g. a cue slot asking for a
+			 * roll) is older than this stop; drop it, or the
+			 * transport rolls again right after stopping.
+			 */
+			for (EventList::iterator e = deferred_events.begin(); e != deferred_events.end(); ) {
+				if (e->type == StartTransport) {
+					Event* dev = &(*e);
+					e = deferred_events.erase (e);
+					delete dev;
+				} else {
+					++e;
+				}
+			}
 			break;
 		default:
 			bad_transition (ev); return false;
