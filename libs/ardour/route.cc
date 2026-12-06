@@ -134,8 +134,7 @@ Route::Route (Session& sess, string name, PresentationInfo::Flag flag, DataType 
 	, _comment_editor_window (0)
 	, _have_internal_generator (false)
 	, _cue_overrides_disk (false)
-	, _left_arrangement (false)
-	, _bta_gen (0)
+	, _arr_state (0)
 	, _default_type (default_type)
 	, _instrument_fanned_out (false)
 	, _loop_location (NULL)
@@ -506,16 +505,24 @@ Route::process_output_buffers (BufferSet& bufs,
 	 * Also during remaining_latency_preroll, transport_rolling () is false, but
 	 * we may need to monitor disk instead.
 	 */
-	const uint32_t bta_before = _bta_gen.load ();
+	const uint64_t arr_gen_before = _arr_state.load () >> 1;
 	if (_triggerbox) {
 		/* Hypnomix: refresh _cue_overrides_disk before monitoring_state ()
 		 * so the first cycle after transport stop / locate / fast_forward
 		 * never runs DiskReader with a stale flag from an earlier cycle.
 		 */
-		const bool tb_active = _triggerbox->actively_playing ();
-		_cue_overrides_disk.store (tb_active);
+		const bool bta_pend  = _triggerbox->back_to_arrangement_pending ();
+		const bool tb_active = !bta_pend && _triggerbox->actively_playing ();
+		if ((_arr_state.load () >> 1) == arr_gen_before) {
+			_cue_overrides_disk.store (tb_active);
+		}
 		if (!tb_active && _triggerbox->empty ()) {
-			_left_arrangement.store (false);
+			uint64_t cur = _arr_state.load ();
+			while ((cur >> 1) == arr_gen_before && (cur & 1ULL) != 0) {
+				if (_arr_state.compare_exchange_weak (cur, cur & ~1ULL)) {
+					break;
+				}
+			}
 		}
 	}
 
@@ -617,18 +624,39 @@ Route::process_output_buffers (BufferSet& bufs,
 		if (proc == _triggerbox) {
 			/* Hypnomix: publish for monitoring_state () (read from any
 			 * thread) whether a slot is overriding disk playback, and
-			 * latch _left_arrangement until back_to_arrangement () (or
-			 * all cue slots are cleared). Guarded by _bta_gen so a
-			 * concurrent back_to_arrangement () cannot be overwritten.
+			 * latch bit 0 of _arr_state until back_to_arrangement () (or
+			 * all cue slots are cleared). Using packed {gen, left} CAS +
+			 * TriggerBox's bta_cleared ack eliminates TOCTOU races.
 			 */
-			if (_bta_gen.load () == bta_before) {
-				const bool playing = _triggerbox->actively_playing ();
-				const bool started = _triggerbox->consume_started_playing ();
-				_cue_overrides_disk.store (playing);
+			const bool bta_cleared = _triggerbox->consume_bta_cleared ();
+			const bool playing     = _triggerbox->actively_playing ();
+			const bool started     = _triggerbox->consume_started_playing ();
+			if (bta_cleared) {
+				_cue_overrides_disk.store (false);
+				uint64_t cur = _arr_state.load ();
+				while ((cur >> 1) == arr_gen_before && (cur & 1ULL) != 0) {
+					if (_arr_state.compare_exchange_weak (cur, cur & ~1ULL)) {
+						break;
+					}
+				}
+			} else if ((_arr_state.load () >> 1) == arr_gen_before) {
 				if (playing || started) {
-					_left_arrangement.store (true);
+					uint64_t cur = _arr_state.load ();
+					while ((cur >> 1) == arr_gen_before && (cur & 1ULL) == 0) {
+						if (_arr_state.compare_exchange_weak (cur, cur | 1ULL)) {
+							break;
+						}
+					}
 				} else if (_triggerbox->empty ()) {
-					_left_arrangement.store (false);
+					uint64_t cur = _arr_state.load ();
+					while ((cur >> 1) == arr_gen_before && (cur & 1ULL) != 0) {
+						if (_arr_state.compare_exchange_weak (cur, cur & ~1ULL)) {
+							break;
+						}
+					}
+				}
+				if ((_arr_state.load () >> 1) == arr_gen_before) {
+					_cue_overrides_disk.store (playing);
 				}
 			}
 		}
@@ -1866,20 +1894,25 @@ Route::stop_triggers (bool now)
 void
 Route::set_left_arrangement (bool yn)
 {
+	uint64_t cur = _arr_state.load ();
 	if (!yn) {
-		_bta_gen.fetch_add (1);
+		while (!_arr_state.compare_exchange_weak (cur, ((cur >> 1) + 1ULL) << 1)) {}
+	} else {
+		while (!_arr_state.compare_exchange_weak (cur, cur | 1ULL)) {}
 	}
-	_left_arrangement.store (yn);
 }
 
 void
 Route::back_to_arrangement ()
 {
-	_bta_gen.fetch_add (1);
+	/* Signal TriggerBox BEFORE bumping the generation and clearing the latch
+	 * bit atomically, so any RT cycle that observes the new generation is
+	 * guaranteed to see _requests.back_to_arrangement == true. */
 	if (_triggerbox) {
 		_triggerbox->back_to_arrangement ();
 	}
-	_left_arrangement.store (false);
+	uint64_t cur = _arr_state.load ();
+	while (!_arr_state.compare_exchange_weak (cur, ((cur >> 1) + 1ULL) << 1)) {}
 	_cue_overrides_disk.store (false);
 }
 
@@ -6761,7 +6794,7 @@ Route::monitoring_state () const
 	 * Arrangement even after the clip stops until Back to Arrangement).
 	 */
 	bool const tod = _session.config.get_triggerbox_overrides_disk_monitoring ();
-	bool const cue_takes_over = _triggerbox && (_cue_overrides_disk.load () || _left_arrangement.load ());
+	bool const cue_takes_over = _triggerbox && (_cue_overrides_disk.load () || left_arrangement ());
 	MonitorState auto_monitor_disk = !tod || !cue_takes_over ? MonitoringDisk : MonitoringSilence;
 	MonitorState auto_monitor_mask = !tod || (_triggerbox && _triggerbox->empty ()) ? MonitoringCue : MonitoringInput;
 

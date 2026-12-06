@@ -292,6 +292,25 @@ try:
           and both_back_d > -30.0 and both_back_v > -30.0,
           f"silent=({both_silent_d:.1f},{both_silent_v:.1f}) back=({both_back_d:.1f},{both_back_v:.1f}) bta={bta_all}")
 
+    # 6. TOCTOU race check (Finding 6): 60x rapid phase-swept cue_launch(wait=False) -> cue_back_to_arrangement
+    #    must never leave leftArrangement stuck True after BTA, and Route must use packed atomic CAS (no split _bta_gen TOCTOU).
+    stuck_after_bta = 0
+    for i in range(60):
+        mcp("cue_launch", {"track_id": drums, "slot": 0, "wait": False})
+        d_s = (i % 8) * 0.004  # sweep 0..28 ms across the 21.3 ms audio cycle
+        if d_s > 0:
+            time.sleep(d_s)
+        mcp("cue_back_to_arrangement", {"track_id": drums})
+        time.sleep(0.03)
+        _, td_chk = track_cue(drums)
+        if td_chk.get("leftArrangement") or td_chk.get("cueOverridesDisk") or td_chk.get("playingSlot") != -1:
+            stuck_after_bta += 1
+    route_h_path = os.path.join(TOP, "libs", "ardour", "ardour", "route.h")
+    has_split_bta_gen = ("_bta_gen" in open(route_h_path, "r", encoding="utf-8").read()) if os.path.exists(route_h_path) else False
+    check("Packed atomic BTA state: 60x phase-swept launch->BTA has 0 stuck tracks and no split _bta_gen TOCTOU",
+          stuck_after_bta == 0 and not has_split_bta_gen,
+          f"stuck_after_bta={stuck_after_bta} has_split_bta_gen={has_split_bta_gen}")
+
     mcp("transport_stop")
 
 finally:

@@ -4014,6 +4014,7 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, _recount_slots (false)
 	, _actively_playing (false)
 	, _started_playing (false)
+	, _bta_cleared (false)
 	, _playing_snapshot (((uint64_t) (uint32_t) Trigger::Stopped << 32) | (uint64_t) (uint32_t) (int32_t) (-1))
 	, _locate_armed (false)
 	, _cancel_locate_armed (false)
@@ -5743,6 +5744,7 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	if (back_to_arr) {
 		allstop = true;
 		_started_playing.store (false);
+		_bta_cleared.store (true);
 		_active_scene = -1;
 		_locate_armed = false;
 	}

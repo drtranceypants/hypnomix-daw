@@ -957,6 +957,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	 */
 	bool actively_playing () const { return _actively_playing.load (); }
 	bool consume_started_playing () { return _started_playing.exchange (false); }
+	bool consume_bta_cleared () { return _bta_cleared.exchange (false); }
 	void back_to_arrangement ();
 
 	/* Hypnomix: a slot was emptied outside the RT pending-swap path (a
@@ -1146,6 +1147,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	std::atomic<bool>        _recount_slots;
 	std::atomic<bool>        _actively_playing;
 	std::atomic<bool>        _started_playing;
+	std::atomic<bool>        _bta_cleared;
 	std::atomic<uint64_t>    _playing_snapshot;
 	void publish_playing_snapshot ();
 	bool                     _locate_armed;

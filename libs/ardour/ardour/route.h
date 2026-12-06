@@ -224,7 +224,7 @@ public:
 
 	void stop_triggers (bool now);
 	bool cue_overrides_disk () const { return _cue_overrides_disk.load (); }
-	bool left_arrangement () const { return _left_arrangement.load (); }
+	bool left_arrangement () const { return (_arr_state.load () & 1ULL) != 0; }
 	void set_left_arrangement (bool yn);
 	void back_to_arrangement ();
 	void tempo_map_changed();
@@ -690,17 +690,14 @@ protected:
 	 * TriggerBox::run (), read by monitoring_state () from any thread.
 	 */
 	std::atomic<bool> _cue_overrides_disk;
-	/* Hypnomix: per-route Live latch — set when a Session clip takes over
+	/* Hypnomix: packed atomic { gen (bits 1..63), left_arrangement (bit 0) }.
+	 * Bit 0 is the per-route Live latch — set when a Session clip takes over
 	 * this track, stays true even after the clip stops until
-	 * back_to_arrangement () (or all cue slots are cleared). Included in
-	 * monitoring_state () alongside _cue_overrides_disk.
+	 * back_to_arrangement () (or all cue slots are cleared). Packing generation
+	 * and latch bit in one atomic eliminates TOCTOU races between RT latch
+	 * updates and concurrent back_to_arrangement () clears via CAS.
 	 */
-	std::atomic<bool> _left_arrangement;
-	/* Monotonic generation bumped by back_to_arrangement () / clearing
-	 * _left_arrangement so an in-flight process cycle cannot overwrite a
-	 * concurrent clear.
-	 */
-	std::atomic<uint32_t> _bta_gen;
+	std::atomic<uint64_t> _arr_state;
 	DataType       _default_type;
 	InstrumentInfo _instrument_info;
 	bool           _instrument_fanned_out;
