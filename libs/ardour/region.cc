@@ -485,6 +485,7 @@ Region::Region (std::shared_ptr<const Region> other, const SourceList& srcs)
 Region::~Region ()
 {
 	DEBUG_TRACE (DEBUG::Destruction, string_compose ("Region %1 destructor @ %2\n", _name, this));
+	_source_deleted.fetch_add (1);
 	drop_sources ();
 }
 

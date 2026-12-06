@@ -869,6 +869,15 @@ Session::destroy ()
 	DEBUG_TRACE (DEBUG::Destruction, "delete route groups\n");
 	_route_groups.clear ();
 
+	/* Hypnomix: ensure any pending Trigger deletions (and their owned
+	 * Regions) on TriggerBox::worker have finished before we emit
+	 * Source::DropReferences below; otherwise ~Region() on the worker can
+	 * race Region::source_deleted() on this thread.
+	 */
+	if (TriggerBox::worker && !TriggerBox::worker->drain_for_session_end ()) {
+		warning << _("Session: trigger worker did not finish before source teardown") << endmsg;
+	}
+
 	{
 		DEBUG_TRACE (DEBUG::Destruction, "delete sources\n");
 		PBD::Mutex::Lock lm (source_lock);

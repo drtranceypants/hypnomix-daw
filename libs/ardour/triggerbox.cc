@@ -298,6 +298,22 @@ Trigger::boxptr() const
 void
 Trigger::request_trigger_delete (Trigger* t)
 {
+	if (!t) {
+		return;
+	}
+	/* Hypnomix: during Session::destroy() the engine and butler are gone,
+	 * so handing delete to TriggerBox::worker would run ~Trigger() ->
+	 * ~Region() asynchronously while Session::destroy() iterates sources
+	 * and emits Source::DropReferences -> Region::source_deleted() ->
+	 * Region::drop_sources() (race on destroyed
+	 * Region::_source_deleted_connections mutex -> std::system_error
+	 * EINVAL -> std::terminate in ~Session). Delete synchronously on the
+	 * teardown thread while TriggerBox and Session are still intact.
+	 */
+	if (!TriggerBox::worker || t->box ().session ().deletion_in_progress ()) {
+		delete t;
+		return;
+	}
 	TriggerBox::worker->request_delete_trigger (t);
 }
 
@@ -5128,6 +5144,19 @@ TriggerBox::set_from_path (uint32_t slot, std::string const & path)
 
 TriggerBox::~TriggerBox ()
 {
+	/* Hypnomix: during session teardown the RT thread is detached, so
+	 * drain any unconsumed requests (each may hold a TriggerPtr -> Region)
+	 * and drop _currently_playing / all_triggers explicitly while this
+	 * TriggerBox is still intact.
+	 */
+	if (_session.deletion_in_progress ()) {
+		Request* req;
+		while (requests.read (&req, 1) == 1) {
+			delete req;
+		}
+		_currently_playing.reset ();
+		all_triggers.clear ();
+	}
 }
 
 void
