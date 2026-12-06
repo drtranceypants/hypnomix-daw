@@ -9395,14 +9395,25 @@ hx_cue_slot_json (ARDOUR::Session& session, ARDOUR::TriggerPtr const& t, bool pl
 	std::shared_ptr<ARDOUR::Region> r = t->the_region ();
 	const Temporal::BBT_Offset q  = t->quantization ();
 	const Temporal::BBT_Offset fl = t->follow_length ();
+	const ARDOUR::Trigger::State st = t->state ();
+	const bool is_queued = queued || st == ARDOUR::Trigger::WaitingToStart || st == ARDOUR::Trigger::WaitingForRetrigger;
+	const bool actively_playing = playing && (st == ARDOUR::Trigger::Running
+	                                          || st == ARDOUR::Trigger::WaitingToStop
+	                                          || st == ARDOUR::Trigger::WaitingToSwitch
+	                                          || st == ARDOUR::Trigger::WaitingForRetrigger
+	                                          || st == ARDOUR::Trigger::Stopping);
+	const bool queued_stop = (st == ARDOUR::Trigger::WaitingToStop || st == ARDOUR::Trigger::Stopping);
 	ss << "{\"slot\":" << t->index ()
 	   << ",\"empty\":" << (r ? "false" : "true")
 	   << ",\"name\":\"" << json_escape (r ? t->name () : std::string ()) << "\""
 	   << ",\"regionId\":" << (r ? std::string ("\"") + json_escape (r->id ().to_s ()) + "\"" : std::string ("null"))
-	   << ",\"state\":\"" << hx_trigger_state_name (t->state ()) << "\""
+	   << ",\"state\":\"" << hx_trigger_state_name (st) << "\""
 	   << ",\"playing\":" << (playing ? "true" : "false")
-	   << ",\"queued\":" << (queued ? "true" : "false") /* launched, waiting for its quantization (state stays "stopped") */
+	   << ",\"activelyPlaying\":" << (actively_playing ? "true" : "false")
+	   << ",\"queued\":" << (is_queued ? "true" : "false")
+	   << ",\"queuedStop\":" << (queued_stop ? "true" : "false")
 	   << ",\"launchStyle\":\"" << hx_launch_style_name (t->launch_style ()) << "\""
+	   << ",\"legato\":" << (t->legato () ? "true" : "false")
 	   << ",\"quantize\":\"" << hx_quantize_name (q) << "\""
 	   << ",\"quantization\":{\"bars\":" << q.bars << ",\"beats\":" << q.beats << ",\"ticks\":" << q.ticks << "}"
 	   << ",\"followAction\":\"" << hx_follow_name (t->follow_action0 ().type) << "\""
@@ -9426,14 +9437,42 @@ hx_cue_slot_json (ARDOUR::Session& session, ARDOUR::TriggerPtr const& t, bool pl
 	   << ",\"tempo\":" << (r ? t->segment_tempo () : 0.0)
 	   << ",\"estimatedTempo\":" << (r ? t->estimated_tempo () : 0.0)
 	   << ",\"loopCount\":" << t->loop_count ();
+
+	const samplecnt_t sr = session.sample_rate ();
+	double length_seconds = 0.0;
 	std::shared_ptr<ARDOUR::AudioTrigger> at = std::dynamic_pointer_cast<ARDOUR::AudioTrigger> (t);
+	std::shared_ptr<ARDOUR::MIDITrigger>  mt = std::dynamic_pointer_cast<ARDOUR::MIDITrigger> (t);
 	if (at && r) {
+		const samplecnt_t dl = std::max<samplecnt_t> (0, at->data_length ());
+		length_seconds = (sr > 0) ? ((double) dl / sr) : 0.0;
 		ss << ",\"beats\":" << at->segment_beatcnt ()
-		   << ",\"lengthSamples\":" << at->data_length ()
-		   << ",\"lengthSeconds\":" << (double) at->data_length () / session.sample_rate ();
+		   << ",\"lengthSamples\":" << dl
+		   << ",\"lengthSeconds\":" << length_seconds;
+	} else if (mt && r) {
+		Temporal::Beats mb = (mt->play_end () > mt->play_start ())
+			? (mt->play_end () - mt->play_start ())
+			: r->length ().beats ();
+		const double midi_beats = Temporal::DoubleableBeats (mb).to_double ();
+		Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
+		const samplepos_t ref_s = session.transport_sample ();
+		const Temporal::Beats ref_b = tmap->quarters_at_sample (ref_s);
+		const samplepos_t end_s = tmap->sample_at (ref_b + mb);
+		const samplecnt_t midi_len_samples = std::max<samplecnt_t> (0, end_s - ref_s);
+		length_seconds = (sr > 0) ? ((double) midi_len_samples / sr) : 0.0;
+		ss << ",\"beats\":" << midi_beats
+		   << ",\"lengthSamples\":" << midi_len_samples
+		   << ",\"lengthSeconds\":" << length_seconds;
 	}
 	if (playing) {
-		ss << ",\"positionFraction\":" << t->position_as_fraction ();
+		const double pos_frac = t->position_as_fraction ();
+		const samplecnt_t pos_samples = std::max<samplecnt_t> (0, t->current_pos ().samples ());
+		const double pos_seconds = (sr > 0) ? ((double) pos_samples / sr) : 0.0;
+		const double rem_seconds = std::max (0.0, length_seconds - pos_seconds);
+		ss << ",\"positionFraction\":" << pos_frac
+		   << ",\"position\":" << pos_frac
+		   << ",\"positionSamples\":" << pos_samples
+		   << ",\"positionSeconds\":" << pos_seconds
+		   << ",\"remainingSeconds\":" << rem_seconds;
 	}
 	ss << "}";
 	return ss.str ();
@@ -9445,12 +9484,20 @@ hx_cue_track_json (ARDOUR::Session& session, std::shared_ptr<ARDOUR::Track> cons
 	std::shared_ptr<ARDOUR::TriggerBox> box = tr->triggerbox ();
 	ARDOUR::TriggerPtr                   cur = box->currently_playing ();
 	ARDOUR::TriggerPtr                   nxt = box->peek_next_trigger (); /* reads the launch queue, never takes from it */
+	int queued_slot = nxt ? (int) nxt->index () : -1;
+	if (queued_slot < 0 && cur && (cur->state () == ARDOUR::Trigger::WaitingToStart || cur->state () == ARDOUR::Trigger::WaitingForRetrigger)) {
+		queued_slot = (int) cur->index ();
+	}
+	const bool queued_stop = cur && (cur->state () == ARDOUR::Trigger::WaitingToStop || cur->state () == ARDOUR::Trigger::Stopping);
+	const char* playing_state = cur ? hx_trigger_state_name (cur->state ()) : "stopped";
 	std::ostringstream ss;
 	ss << "{\"trackId\":\"" << json_escape (tr->id ().to_s ()) << "\",\"name\":\"" << json_escape (tr->name ()) << "\""
 	   << ",\"dataType\":\"" << (box->data_type () == ARDOUR::DataType::MIDI ? "midi" : "audio") << "\""
 	   << ",\"cueVisible\":" << (tr->presentation_info ().trigger_track () ? "true" : "false")
 	   << ",\"playingSlot\":" << (cur ? (int) cur->index () : -1)
-	   << ",\"queuedSlot\":" << (nxt ? (int) nxt->index () : -1)
+	   << ",\"playingState\":\"" << playing_state << "\""
+	   << ",\"queuedSlot\":" << queued_slot
+	   << ",\"queuedStop\":" << (queued_stop ? "true" : "false")
 	   << ",\"sessionDiffersFromArrangement\":" << ((box->session_differs () || cur != 0) ? "true" : "false")
 	   << ",\"slotCount\":" << ARDOUR::TriggerBox::default_triggers_per_box
 	   << ",\"slots\":[";
@@ -9503,6 +9550,10 @@ hx_cue_list (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree& ro
 		   << ",\"sampleRate\":" << (long long) sess->sample_rate ()
 		   << ",\"scenes\":" << ARDOUR::TriggerBox::default_triggers_per_box
 		   << ",\"sessionDiffersFromArrangement\":" << (any_session_differs ? "true" : "false")
+		   << ",\"cueRecording\":" << (ARDOUR::TriggerBox::cue_recording () ? "true" : "false")
+		   << ",\"arrangementRecording\":" << (sess->actively_recording () ? "true" : "false")
+		   << ",\"writeRegions\":" << (ARDOUR::TriggerBox::cue_record_regions () ? "true" : "false")
+		   << ",\"writeMarkers\":" << (ARDOUR::TriggerBox::cue_record_markers () ? "true" : "false")
 		   << ",\"tracks\":[";
 		for (size_t i = 0; i < tracks.size (); ++i) {
 			std::shared_ptr<ARDOUR::TriggerBox> box = tracks[i]->triggerbox ();

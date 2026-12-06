@@ -830,11 +830,18 @@ Trigger::current_pos() const
 double
 Trigger::position_as_fraction () const
 {
-	if (!active()) {
+	if (!active() || final_process_index <= 0) {
 		return 0.0;
 	}
 
-	return process_index / (double) final_process_index;
+	const double f = process_index / (double) final_process_index;
+	if (f < 0.0) {
+		return 0.0;
+	}
+	if (f > 1.0) {
+		return 1.0;
+	}
+	return f;
 }
 
 void
@@ -2846,7 +2853,7 @@ MIDITrigger::start_and_roll_to (samplepos_t start_pos, samplepos_t end_position,
 }
 
 timepos_t
-MIDITrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal::BBT_Time const & transition_bbt, samplepos_t, Temporal::Beats & effective_length)
+MIDITrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal::BBT_Time const & transition_bbt, samplepos_t transition_sample, Temporal::Beats & effective_length)
 {
 	const Temporal::BBT_Argument transition_bba (superclock_t (0), transition_bbt);
 
@@ -2877,7 +2884,7 @@ MIDITrigger::compute_end (Temporal::TempoMap::SharedPtr const & tmap, Temporal::
 
 	timepos_t e (final_beat);
 
-	final_process_index = e.samples() - transition_samples;
+	final_process_index = std::max<samplecnt_t> (0, tmap->sample_at (final_beat) - transition_sample);
 
 	return e;
 }
