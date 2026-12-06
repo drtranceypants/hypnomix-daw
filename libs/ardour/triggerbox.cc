@@ -4468,6 +4468,16 @@ TriggerBox::fast_forward (CueEvents const & cues, samplepos_t transport_position
 {
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("%1: ffwd to %2\n", order(), transport_position));
 
+	/* Hypnomix: keep _actively_playing accurate across fast_forward() while
+	 * stopped so Cycle 1 after transport_play immediately sees the right state.
+	 */
+	struct FfwdActiveGuard {
+		TriggerBox& tb;
+		~FfwdActiveGuard () {
+			tb._actively_playing.store (tb.compute_actively_playing ());
+		}
+	} ffwd_active_guard { *this };
+
 	if (!(_session.config.get_cue_behavior() & FollowCues)) {
 		/* do absolutely nothing */
 		return;
@@ -6385,6 +6395,8 @@ TriggerBox::realtime_handle_transport_stopped ()
 	Processor::realtime_handle_transport_stopped ();
 	stop_all ();
 	_currently_playing = 0;
+	_actively_playing.store (false);
+	_started_playing.store (false);
 
 	for (auto & trig : all_triggers) {
 		trig->disarm ();

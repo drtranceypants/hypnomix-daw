@@ -506,6 +506,19 @@ Route::process_output_buffers (BufferSet& bufs,
 	 * Also during remaining_latency_preroll, transport_rolling () is false, but
 	 * we may need to monitor disk instead.
 	 */
+	const uint32_t bta_before = _bta_gen.load ();
+	if (_triggerbox) {
+		/* Hypnomix: refresh _cue_overrides_disk before monitoring_state ()
+		 * so the first cycle after transport stop / locate / fast_forward
+		 * never runs DiskReader with a stale flag from an earlier cycle.
+		 */
+		const bool tb_active = _triggerbox->actively_playing ();
+		_cue_overrides_disk.store (tb_active);
+		if (!tb_active && _triggerbox->empty ()) {
+			_left_arrangement.store (false);
+		}
+	}
+
 	const MonitorState ms = monitoring_state ();
 	const bool silent = _have_internal_generator || (_triggerbox && !_triggerbox->empty ()) ? false : (ms == MonitoringSilence);
 
@@ -534,8 +547,6 @@ Route::process_output_buffers (BufferSet& bufs,
 	/* -------------------------------------------------------------------------------------------
 	   and go ....
 	   ----------------------------------------------------------------------------------------- */
-
-	const uint32_t bta_before = _bta_gen.load ();
 
 	samplecnt_t latency = 0;
 
@@ -4199,6 +4210,11 @@ Route::realtime_handle_transport_stopped ()
 	for (auto & proc : _processors) {
 		proc->realtime_handle_transport_stopped ();
 	}
+	/* Hypnomix: clear _cue_overrides_disk immediately on transport stop so it
+	 * cannot remain stale while stopped; _left_arrangement preserves the Live
+	 * per-track Session latch until back_to_arrangement ().
+	 */
+	_cue_overrides_disk.store (false);
 }
 
 

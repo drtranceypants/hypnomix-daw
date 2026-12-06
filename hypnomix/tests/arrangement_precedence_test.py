@@ -253,6 +253,8 @@ try:
 
     # 4. Per-track cue_back_to_arrangement on Drums while rolling -> Arrangement resumes (> -30 dB) & transport stays rolling!
     bta = mcp("cue_back_to_arrangement", {"track_id": drums})
+    # Relocate to bar 20 while still rolling so we always measure a loud drum section (avoiding bar-23 rest)
+    mcp("transport_locate_sample", {"sample": 20 * BAR})
     time.sleep(0.15)
     drums_back_db = max_peak_db(drums, polls=12, interval=0.05)
     cl_d, td = track_cue(drums)
