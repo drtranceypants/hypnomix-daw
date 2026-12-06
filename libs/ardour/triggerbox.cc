@@ -2123,6 +2123,7 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 	std::vector<Sample*> bufp(nchans);
 	const bool do_stretch = stretching() && _segment_tempo > 1;
 
+	const Trigger::State state_before_transition = _state;
 	quantize_offset = 0;
 
 	/* see if we're going to start or stop or retrigger in this run() call */
@@ -2146,6 +2147,15 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 	case Stopping:
 		/* stuff to do */
 		break;
+	}
+
+	/* Hypnomix: DiskReader kept playing the Arrangement while this trigger was
+	 * WaitingToStart. Silence the remainder of this block from dest_offset
+	 * onward so the Session clip takes over on the exact boundary sample with
+	 * zero Arrangement overlap.
+	 */
+	if (in_process_context && state_before_transition == WaitingToStart && nframes > 0) {
+		bufs.silence (nframes, dest_offset);
 	}
 
 	/* We use session scratch buffers for both padding the start of the
@@ -3499,6 +3509,13 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	case WaitingToSwitch:
 	case Stopping:
 		break;
+	}
+
+	/* Hypnomix: silence Arrangement MIDI events at/after the exact quantized
+	 * start boundary when transitioning out of WaitingToStart.
+	 */
+	if (in_process_context && state_before_transition == WaitingToStart && orig_nframes > 0) {
+		bufs.silence (orig_nframes, dest_offset + quantize_offset);
 	}
 
 	if (orig_nframes == 0) {
@@ -5024,7 +5041,11 @@ TriggerBox::stop_all_immediately ()
 bool
 TriggerBox::compute_actively_playing () const
 {
-	return _currently_playing != 0;
+	if (!_currently_playing) {
+		return false;
+	}
+	const Trigger::State st = _currently_playing->state ();
+	return (st != Trigger::Stopped && st != Trigger::WaitingToStart);
 }
 
 void
@@ -5710,7 +5731,6 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		if ((_currently_playing = get_next_trigger()) != 0) {
 			maybe_swap_pending (_currently_playing->index());
 			_currently_playing->startup (bufs, 0);
-			_started_playing.store (true);
 			send_property_change (Properties::currently_playing);
 			active_trigger_boxes.fetch_add (1);
 		}
@@ -5972,6 +5992,16 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 		const samplepos_t    rec_cycle_start = start_sample;
 
 		frames_covered = _currently_playing->run (bufs, start_sample, end_sample, start_beats, end_beats, nframes, dest_offset, bpm, quantize_offset);
+
+		{
+			const Trigger::State post_run_state = _currently_playing->state ();
+			const bool           clip_played    = (rec_state_pre != Trigger::WaitingToStart && rec_state_pre != Trigger::Stopped)
+			                                      || (post_run_state != Trigger::WaitingToStart && post_run_state != Trigger::Stopped)
+			                                      || (rec_state_pre == Trigger::WaitingToStart && post_run_state == Trigger::Stopped && frames_covered > 0);
+			if (clip_played) {
+				_started_playing.store (true);
+			}
+		}
 
 		if (rec_arr_regions) {
 			const Trigger::State rec_state_post = _currently_playing->state ();
