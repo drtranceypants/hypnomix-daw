@@ -1014,6 +1014,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	}
 	int32_t playing_slot () const { return playing_snapshot ().slot; }
 	bool back_to_arrangement_pending () const { return _requests.back_to_arrangement.load (); }
+	void supersede_back_to_arrangement ();
 
 	TriggerPtr trigger_by_id (PBD::ID);
 
@@ -1124,8 +1125,9 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 	struct Requests {
 		std::atomic<bool> stop_all;
 		std::atomic<bool> back_to_arrangement;
+		std::atomic<bool> bta_superseded;
 
-		Requests () : stop_all (false), back_to_arrangement (false) {}
+		Requests () : stop_all (false), back_to_arrangement (false), bta_superseded (false) {}
 	};
 
 	static Temporal::BBT_Offset _assumed_trigger_duration;

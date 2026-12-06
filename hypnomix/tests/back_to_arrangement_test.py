@@ -252,6 +252,42 @@ try:
           len(hammer_errs) == 0 and bta_left_playing == 0 and off_thread_cp == 0,
           f"hammer_errs={len(hammer_errs)} bta_left_playing={bta_left_playing} off_thread_cp={off_thread_cp}")
 
+    # 8. R2-A: Stopped Back to Arrangement followed by cue_launch at +0, +80, +400 ms must launch 30/30,
+    # and a launch queued immediately after BTA while rolling must never be dropped by that BTA.
+    must("cue_set_props", {"track_id": ta, "slot": 0, "quantize": "none"})
+    r2a_lost = []
+    trial_idx = 0
+    for delay_ms in (0, 80, 400):
+        for k in range(10):
+            must("cue_launch", {"track_id": ta, "slot": 0, "wait": True})
+            time.sleep(0.05)
+            must("transport_stop")
+            if trial_idx % 2 == 0:
+                must("cue_back_to_arrangement", {})
+            else:
+                must("cue_back_to_arrangement", {"track_id": ta})
+            if delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+            must("cue_launch", {"track_id": ta, "slot": 0, "wait": True})
+            time.sleep(0.08)
+            cl_a = must("cue_list", {"track_id": ta})
+            tr_a = cl_a["tracks"][0]
+            st_a = tr_a["slots"][0].get("state")
+            ok_play = (cl_a.get("rolling") is True and tr_a.get("playingSlot") == 0 and st_a == "running")
+            if not ok_play and delay_ms == 0:
+                # Re-check at +400 ms to confirm whether permanently lost
+                time.sleep(0.32)
+                cl_a = must("cue_list", {"track_id": ta})
+                tr_a = cl_a["tracks"][0]
+                st_a = tr_a["slots"][0].get("state")
+                ok_play = (cl_a.get("rolling") is True and tr_a.get("playingSlot") == 0 and st_a == "running")
+            if not ok_play:
+                r2a_lost.append((delay_ms, k, cl_a.get("rolling"), tr_a.get("playingSlot"), st_a))
+            trial_idx += 1
+    check("Stopped BTA followed by cue_launch at +0/+80/+400 ms plays 30/30 times",
+          len(r2a_lost) == 0,
+          f"passed={30 - len(r2a_lost)}/30 lost={r2a_lost[:5]}")
+
     must("transport_stop")
 
 finally:

@@ -660,6 +660,7 @@ Trigger::bang (float velocity)
 	if (!_region) {
 		return;
 	}
+	_box.supersede_back_to_arrangement ();
 	_pending_velocity_gain = velocity;
 	_bang.fetch_add (1);
 	DEBUG_TRACE (DEBUG::Triggers, string_compose ("bang on %1\n", _index));
@@ -5121,13 +5122,44 @@ void
 TriggerBox::back_to_arrangement ()
 {
 	/* Hypnomix: hand this track back to its Arrangement playlist without
-	 * stopping the transport. Clear RT-published flags immediately and stop
-	 * any active/queued clip on the next RT cycle.
+	 * stopping the transport. When transport is already stopped with no
+	 * active/queued clip and no pending bang, apply directly without
+	 * deferring an allstop to a later RT cycle (which could wipe a later
+	 * launch or stall when no process cycles run).
 	 */
-	_requests.back_to_arrangement.store (true);
-	_requests.stop_all.store (true);
 	_started_playing.store (false);
 	_actively_playing.store (false);
+	if (_session.transport_stopped () && !_session.transport_locating () && playing_slot () < 0) {
+		bool any_bang = false;
+		{
+			PBD::RWLock::ReaderLock lm (trigger_lock);
+			for (auto const& trig : all_triggers) {
+				if (trig && trig->bang_pending ()) {
+					any_bang = true;
+					break;
+				}
+			}
+		}
+		if (!any_bang) {
+			_requests.back_to_arrangement.store (false);
+			_requests.bta_superseded.store (false);
+			_requests.stop_all.store (false);
+			return;
+		}
+	}
+	_requests.back_to_arrangement.store (true);
+}
+
+void
+TriggerBox::supersede_back_to_arrangement ()
+{
+	/* Hypnomix: a launch queued after an unconsumed Back to Arrangement
+	 * must never be wiped by that earlier BTA. Convert the pending BTA into
+	 * a pre-bang stop of any prior clip so the new launch runs cleanly.
+	 */
+	if (_requests.back_to_arrangement.exchange (false)) {
+		_requests.bta_superseded.store (true);
+	}
 }
 
 void
@@ -5828,6 +5860,17 @@ TriggerBox::run_cycle (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 	 */
 
 	process_requests (bufs);
+
+	if (_requests.bta_superseded.exchange (false)) {
+		stop_all ();
+		if (_currently_playing) {
+			close_arr_rec_span (start_sample);
+			_currently_playing->shutdown (bufs, 0);
+			_currently_playing = 0;
+			send_property_change (Properties::currently_playing);
+		}
+		_started_playing.store (false);
+	}
 
 	/*  let each slot process any individual state requests
 	 */
@@ -6535,6 +6578,8 @@ TriggerBox::realtime_handle_transport_stopped ()
 	}
 
 	Processor::realtime_handle_transport_stopped ();
+	_requests.back_to_arrangement.store (false);
+	_requests.bta_superseded.store (false);
 	stop_all ();
 	_active_scene = -1;
 	_currently_playing = 0;

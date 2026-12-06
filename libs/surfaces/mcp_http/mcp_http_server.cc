@@ -10185,8 +10185,8 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 	}
 	ARDOUR::Session* sess = &session;
 	std::vector<std::string> cleared_ids;
-	bool had_playing = false;
-	std::string step1 = hx_run_on_ui (loop, id, 10000, [sess, tid, id, &cleared_ids, &had_playing] () -> std::string {
+	std::vector<std::string> target_ids;
+	std::string step1 = hx_run_on_ui (loop, id, 10000, [sess, tid, id, &cleared_ids, &target_ids] () -> std::string {
 		if (!tid.empty ()) {
 			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (*sess, tid));
 			if (!t || !t->triggerbox ()) {
@@ -10194,9 +10194,7 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 			}
 			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
 			const bool is_playing = (box->playing_slot () >= 0);
-			if (is_playing || t->cue_overrides_disk ()) {
-				had_playing = true;
-			}
+			target_ids.push_back (t->id ().to_s ());
 			if (t->left_arrangement () || t->cue_overrides_disk () || is_playing) {
 				cleared_ids.push_back (t->id ().to_s ());
 			}
@@ -10210,9 +10208,7 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 			}
 			std::shared_ptr<ARDOUR::TriggerBox> box = t->triggerbox ();
 			const bool is_playing = (box->playing_slot () >= 0);
-			if (is_playing || t->cue_overrides_disk ()) {
-				had_playing = true;
-			}
+			target_ids.push_back (t->id ().to_s ());
 			if (t->left_arrangement () || t->cue_overrides_disk () || is_playing) {
 				cleared_ids.push_back (t->id ().to_s ());
 			}
@@ -10223,20 +10219,21 @@ hx_cue_back_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, cons
 	if (step1 != "ok") {
 		return step1;
 	}
-	/* Wait briefly (<= 35 ms) using RT-written atomics (never TriggerBox::currently_playing())
-	 * for the RT cycle to consume back_to_arrangement and clear the playing slot. */
-	if (had_playing || session.transport_state_rolling ()) {
-		const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (35);
+	/* Wait briefly (<= 50 ms) using RT-written atomics (never TriggerBox::currently_playing())
+	 * whenever any target track still has a playing slot or unconsumed back_to_arrangement
+	 * request (returns immediately in 0 ms when stopped direct-apply handled everything). */
+	if (!target_ids.empty ()) {
+		const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (50);
 		while (std::chrono::steady_clock::now () < deadline && !hx_stopping.load ()) {
-			bool still_playing = false;
-			for (auto const& cid : cleared_ids) {
+			bool still_pending = false;
+			for (auto const& cid : target_ids) {
 				std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (route_by_mcp_id (session, cid));
 				if (t && t->triggerbox () && (t->triggerbox ()->playing_slot () >= 0 || t->triggerbox ()->back_to_arrangement_pending ())) {
-					still_playing = true;
+					still_pending = true;
 					break;
 				}
 			}
-			if (!still_playing) {
+			if (!still_pending) {
 				break;
 			}
 			std::this_thread::sleep_for (std::chrono::milliseconds (2));
@@ -10280,6 +10277,16 @@ hx_scene_launch (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptree
 	const int32_t    scene = (int32_t) *v;
 	ARDOUR::Session* sess  = &session;
 	return hx_run_on_ui (loop, id, 10000, [sess, scene, id] () -> std::string {
+		/* Hypnomix: ensure any unconsumed Back to Arrangement request does not drop this newer scene launch. */
+		for (auto const& r : hx_ordered_routes (*sess)) {
+			std::shared_ptr<ARDOUR::Track> t = std::dynamic_pointer_cast<ARDOUR::Track> (r);
+			if (t && t->triggerbox ()) {
+				ARDOUR::TriggerPtr tg = t->triggerbox ()->trigger ((uint32_t) scene);
+				if (tg && tg->playable () && !tg->cue_isolated ()) {
+					t->triggerbox ()->supersede_back_to_arrangement ();
+				}
+			}
+		}
 		/* every track's slot in this row starts on its quantization (cue-isolated slots excepted); the transport rolls */
 		sess->trigger_cue_row (scene);
 		return hx_result (id, string_compose ("Scene %1 launched", scene + 1), string_compose ("{\"scene\":%1}", scene));
