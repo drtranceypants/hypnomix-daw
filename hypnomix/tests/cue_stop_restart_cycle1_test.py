@@ -347,6 +347,55 @@ try:
           f"errors={len(stop_errors)} max_stop_ms={max_stop:.1f} cold_dup_tsc={tsc_cold_after - tsc_cold_before}"
           + (f" first_err={stop_errors[0]}" if stop_errors else ""))
 
+    # 9. R2-B: Launch immediately after a stop that pre-empted an in-flight locate (locating_to_stop:
+    #    DeclickToLocate / WaitingForLocate) must wait for locate+stop settlement instead of slipping through
+    #    while state=='locating' and being wiped by non_realtime_locate -> shutdown_from_fwd().
+    mcp("transport_stop")
+    mcp("cue_set_props", {"track_id": drums, "slot": 0, "quantize": "none"})
+    # Put clips on two extra tracks + a cue marker so far locates keep Butler in WaitingForLocate (~300 ms)
+    mcp("tracks_add", {"type": "audio", "name": "LocPad", "count": 3, "inputChannels": 2, "outputChannels": 2})
+    tl_loc = mcp("tracks_list")
+    loc_pads = [t["id"] for t in tl_loc.get("tracks", tl_loc) if str(t.get("name", "")).startswith("LocPad")]
+    for lp in loc_pads:
+        mcp("cue_set_clip", {"track_id": lp, "slot": 0, "file": tone_wav, "beats": 4, "quantize": "none"})
+    mcp("session_set_cue_record", {"enabled": True, "write_regions": False, "write_markers": True})
+    mcp("transport_locate_sample", {"sample": 0})
+    mcp("transport_play")
+    time.sleep(0.1)
+    mcp("scene_launch", {"scene": 0})
+    time.sleep(0.2)
+    mcp("transport_stop")
+    mcp("session_set_cue_record", {"enabled": False, "flush": False})
+    far_mark_sample = 3 * 3600 * SR
+    mcp("markers_add", {"name": "FarLocateMark", "sample": far_mark_sample})
+    r2b_slipped = []
+    r2b_missed = []
+    r2b_launch_ms = []
+    for k in range(5):
+        mcp("transport_locate_sample", {"sample": 2 * BAR + 1000})
+        mcp("transport_play")
+        time.sleep(0.05)
+        # transport_next_marker queues request_locate(FarLocateMark @ 3h) and returns immediately (DeclickToLocate/WaitingForLocate)
+        mv = mcp("transport_next_marker")
+        # transport_stop pre-empts the locate into locating_to_stop() and returns fast while locate is still running
+        mcp("transport_stop")
+        t_l0 = time.perf_counter()
+        mcp("cue_launch", {"track_id": drums, "slot": 0, "wait": False})
+        r2b_launch_ms.append((time.perf_counter() - t_l0) * 1000.0)
+        st_imm = mcp("transport_get_state")
+        if st_imm.get("state") == "locating":
+            r2b_slipped.append((k, round(r2b_launch_ms[-1], 1), st_imm.get("state"), mv.get("targetSample")))
+        time.sleep(0.35)
+        cl_b = mcp("cue_list", {"track_id": drums})
+        tr_b = cl_b["tracks"][0]
+        st_b = tr_b["slots"][0].get("state")
+        if not (cl_b.get("rolling") is True and tr_b.get("playingSlot") == 0 and st_b == "running"):
+            r2b_missed.append((k, cl_b.get("rolling"), tr_b.get("playingSlot"), st_b))
+        mcp("transport_stop")
+    check("R2-B: cue_launch after locating_to_stop (WaitingForLocate/DeclickToLocate) does not slip through while locating and plays 5/5",
+          len(r2b_slipped) == 0 and len(r2b_missed) == 0,
+          f"slipped={r2b_slipped} missed={r2b_missed} launch_ms={[round(x, 1) for x in r2b_launch_ms]}")
+
     mcp("transport_stop")
 
 finally:

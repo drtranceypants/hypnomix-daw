@@ -3724,7 +3724,8 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 static bool
 hx_transport_stop_settled (ARDOUR::Session& session)
 {
-	return session.transport_stopped () && !session.transport_locating () && !session.transport_stop_work_pending ()
+	return session.transport_stopped () && !session.transport_locating () && !session.declick_in_progress ()
+	    && !session.transport_stop_work_pending ()
 	    && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()
 	    && !ARDOUR::TriggerBox::post_record_flush_pending ();
 }
@@ -3765,14 +3766,24 @@ hx_wait_process_cycles (int timeout_ms)
 	}
 }
 
-/* a stop that is still under way (declicking, or its butler work queued) */
+/* a stop (or locate-to-stop / locate) that is still under way (declicking, WaitingForLocate, DeclickToLocate, or its butler work queued) */
 static bool
 hx_wait_pending_stop (ARDOUR::Session& session, int timeout_ms)
 {
-	if ((!session.transport_stopped_or_stopping () && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) || hx_transport_stop_settled (session)) {
+	auto ready = [&session] () {
+		const bool pending = session.transport_stopped_or_stopping ()
+		    || session.transport_stop_landed ()
+		    || session.transport_locating ()
+		    || session.declick_in_progress ()
+		    || session.transport_stop_work_pending ()
+		    || session.stop_request_pending ()
+		    || ARDOUR::TriggerBox::stop_request_pending ();
+		return !pending || hx_transport_stop_settled (session);
+	};
+	if (ready ()) {
 		return true;
 	}
-	return hx_wait_transport ([&session] () { return (!session.transport_stopped_or_stopping () && !session.stop_request_pending () && !ARDOUR::TriggerBox::stop_request_pending ()) || hx_transport_stop_settled (session); }, timeout_ms);
+	return hx_wait_transport (ready, timeout_ms);
 }
 
 /* Hypnomix: wait (bounded, 3 s default) for any post-record Butler did_record
