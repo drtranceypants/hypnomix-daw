@@ -354,6 +354,92 @@ try:
     must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "bar"})
     must("tempo_set_meter", {"bar": 2, "remove": True})
 
+    # 7. Head trimming (Finding 4): sourceStartSamples must equal the offset for
+    #    (a) Audio & MIDI cue_capture_to_arrangement with clip_offset_samples,
+    #    (b) auto-punch-in recording, and (c) mid-clip session_set_cue_record(enabled=True).
+    def clear_track_regions(tid):
+        for reg in get_regions(tid):
+            must("region_remove", {"region_id": reg["regionId"]})
+
+    clear_track_regions(aud_id)
+    clear_track_regions(mid_id)
+
+    # 7a. Audio & MIDI cue_capture_to_arrangement with clip_offset_samples=48000, length_samples=48000
+    cap_aud_off = must("cue_capture_to_arrangement", {
+        "track_id": aud_id, "slot": 0, "at_sample": 0,
+        "length_samples": 48000, "clip_offset_samples": 48000,
+    })
+    aud_cap_regs = get_regions(aud_id)
+    aud_cap_ss = aud_cap_regs[0].get("sourceStartSamples", -1) if aud_cap_regs else -1
+    check("Head trim (Audio capture): sourceStartSamples == 48000 and lengthSamples == 48000",
+          len(aud_cap_regs) == 1
+          and aud_cap_ss == 48000
+          and aud_cap_regs[0].get("lengthSamples") == 48000
+          and cap_aud_off.get("sourceStartSamples") == 48000,
+          f"cap={cap_aud_off} reg={aud_cap_regs}")
+
+    cap_mid_off = must("cue_capture_to_arrangement", {
+        "track_id": mid_id, "slot": 0, "at_sample": 0,
+        "length_samples": 48000, "clip_offset_samples": 48000,
+    })
+    mid_cap_regs = get_regions(mid_id)
+    mid_cap_ss = mid_cap_regs[0].get("sourceStartSamples", -1) if mid_cap_regs else -1
+    check("Head trim (MIDI capture): sourceStartSamples == 48000 and lengthSamples == 48000",
+          len(mid_cap_regs) == 1
+          and abs(mid_cap_ss - 48000) <= 4
+          and abs(mid_cap_regs[0].get("lengthSamples", -1) - 48000) <= 4
+          and abs(cap_mid_off.get("sourceStartSamples", -1) - 48000) <= 4,
+          f"cap={cap_mid_off} reg={mid_cap_regs}")
+
+    # 7b. Auto-punch-in [48000, 144000] during session_set_cue_record(enabled=True)
+    clear_track_regions(aud_id)
+    clear_track_regions(mid_id)
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "none"})
+    must("cue_set_props", {"track_id": mid_id, "slot": 0, "quantize": "none"})
+    must("markers_set_auto_punch_samples", {"startSample": 48000, "endSample": 144000})
+    must("transport_set_punch", {"punchIn": True, "punchOut": True})
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    must("transport_locate_sample", {"sample": 0})
+    must("scene_launch", {"scene": 0})
+    wait_sample_past(160000)
+    must("transport_stop")
+    must("transport_set_punch", {"punchIn": False, "punchOut": False})
+    must("session_set_cue_record", {"enabled": False, "flush": False})
+    punch_aud = get_regions(aud_id)
+    punch_mid = get_regions(mid_id)
+    pa_ss = punch_aud[0].get("sourceStartSamples", -1) if punch_aud else -1
+    pm_ss = punch_mid[0].get("sourceStartSamples", -1) if punch_mid else -1
+    check("Head trim (auto-punch-in [48000, 144000]): Audio & MIDI sourceStartSamples == 48000",
+          len(punch_aud) == 1 and len(punch_mid) == 1
+          and punch_aud[0]["startSample"] == 48000 and punch_aud[0]["lengthSamples"] == 96000
+          and abs(pa_ss - 48000) <= 2048
+          and abs(pm_ss - 48000) <= 2048,
+          f"aud={punch_aud} mid={punch_mid}")
+
+    # 7c. Mid-clip session_set_cue_record(enabled=True) ~0.8s into playback
+    clear_track_regions(aud_id)
+    clear_track_regions(mid_id)
+    must("transport_locate_sample", {"sample": 0})
+    must("scene_launch", {"scene": 0})
+    wait_sample_past(36000)
+    must("session_set_cue_record", {"enabled": True, "write_regions": True, "write_markers": False})
+    wait_sample_past(84000)
+    must("transport_stop")
+    must("session_set_cue_record", {"enabled": False, "flush": False})
+    midclip_aud = get_regions(aud_id)
+    midclip_mid = get_regions(mid_id)
+    ma_ss = midclip_aud[0].get("sourceStartSamples", -1) if midclip_aud else -1
+    mm_ss = midclip_mid[0].get("sourceStartSamples", -1) if midclip_mid else -1
+    check("Head trim (mid-clip record enable): Audio & MIDI sourceStartSamples matches startSample offset",
+          len(midclip_aud) == 1 and len(midclip_mid) == 1
+          and midclip_aud[0]["startSample"] >= 30000
+          and abs(ma_ss - midclip_aud[0]["startSample"]) <= 2048
+          and abs(mm_ss - midclip_mid[0]["startSample"]) <= 2048,
+          f"aud={midclip_aud} mid={midclip_mid}")
+
+    must("cue_set_props", {"track_id": aud_id, "slot": 0, "quantize": "bar"})
+    must("cue_set_props", {"track_id": mid_id, "slot": 0, "quantize": "bar"})
+
 finally:
     if proc and proc.poll() is None:
         proc.send_signal(signal.SIGTERM)

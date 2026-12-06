@@ -3514,6 +3514,8 @@ playlist_regions_json (const std::shared_ptr<ARDOUR::Playlist>& playlist, bool i
 			ss << ",\"warped\":" << ((sp || ar->has_warp_map ()) ? "true" : "false")
 			   << ",\"warpEngine\":" << (sp ? "\"live\"" : (ar->has_warp_map () ? "\"render\"" : "null"))
 			   << ",\"followTempo\":" << (sp && sp->follow ? "true" : "false");
+		} else {
+			ss << ",\"sourceStartSamples\":" << region->start_sample ();
 		}
 		ss << "}";
 	}
@@ -10630,31 +10632,51 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		pl->clear_changes ();
 		pl->clear_owned_changes ();
 		if (pl->data_type () == ARDOUR::DataType::AUDIO) {
-			const samplecnt_t src_len = src_region->length_samples ();
-			const samplecnt_t off     = (src_len > 0 && clip_off > 0) ? (clip_off % src_len) : 0;
+			const samplecnt_t src_len   = src_region->length_samples ();
+			const samplecnt_t off       = (src_len > 0 && clip_off > 0) ? (clip_off % src_len) : 0;
+			const samplecnt_t avail     = std::max<samplecnt_t> (0, src_len - off);
+			const samplecnt_t piece_len = (want_len > 0) ? std::min (want_len, avail) : avail;
+			pl->add_region (region_copy, Temporal::timepos_t (at_sample), 1.0, false);
+			if (piece_len > 0 && piece_len < region_copy->length_samples ()) {
+				region_copy->set_length (Temporal::timecnt_t (piece_len, Temporal::timepos_t (at_sample)));
+			}
 			if (off > 0) {
 				region_copy->set_start (Temporal::timepos_t (src_region->start_sample () + off));
 			}
-			pl->add_region (region_copy, Temporal::timepos_t (at_sample), 1.0, false);
-			if (want_len > 0 && want_len < region_copy->length_samples ()) {
-				region_copy->set_length (Temporal::timecnt_t (want_len, Temporal::timepos_t (at_sample)));
-			}
 		} else {
 			Temporal::TempoMap::SharedPtr tmap (Temporal::TempoMap::use ());
-			const Temporal::Beats         b_start = tmap->quarters_at_sample (at_sample);
-			pl->add_region (region_copy, Temporal::timepos_t (b_start), 1.0, false);
-			if (want_len > 0) {
-				const Temporal::Beats b_end = tmap->quarters_at_sample (at_sample + want_len);
-				if (b_end > b_start && (b_end - b_start) < region_copy->length ().beats ()) {
-					Temporal::timecnt_t new_len (b_end - b_start, Temporal::timepos_t (b_start));
-					new_len.set_time_domain (pl->time_domain ());
-					region_copy->set_length (new_len);
+			const Temporal::Beats         b_start   = tmap->quarters_at_sample (at_sample);
+			const Temporal::Beats         src_b_len = src_region->length ().beats ();
+			Temporal::Beats               b_off;
+			if (clip_off > 0 && src_b_len > Temporal::Beats ()) {
+				b_off = tmap->quarters_at_sample (at_sample + clip_off) - b_start;
+				if (b_off >= src_b_len) {
+					b_off = b_off % src_b_len;
 				}
+			}
+			const Temporal::Beats b_avail = (src_b_len > b_off) ? (src_b_len - b_off) : Temporal::Beats ();
+			Temporal::Beats       b_piece = b_avail;
+			if (want_len > 0) {
+				const Temporal::Beats b_end  = tmap->quarters_at_sample (at_sample + want_len);
+				const Temporal::Beats b_want = (b_end > b_start) ? (b_end - b_start) : Temporal::Beats ();
+				if (b_want > Temporal::Beats () && b_want < b_piece) {
+					b_piece = b_want;
+				}
+			}
+			pl->add_region (region_copy, Temporal::timepos_t (b_start), 1.0, false);
+			if (b_piece > Temporal::Beats () && b_piece < region_copy->length ().beats ()) {
+				Temporal::timecnt_t new_len (b_piece, Temporal::timepos_t (b_start));
+				new_len.set_time_domain (pl->time_domain ());
+				region_copy->set_length (new_len);
+			}
+			if (b_off > Temporal::Beats ()) {
+				region_copy->set_start (Temporal::timepos_t (src_region->start ().beats () + b_off));
 			}
 		}
 		pl->rdiff_and_add_command (&session);
-		const samplepos_t start_s = region_copy->position_sample ();
-		const samplecnt_t len_s   = region_copy->length_samples ();
+		const samplepos_t start_s     = region_copy->position_sample ();
+		const samplecnt_t len_s       = region_copy->length_samples ();
+		const samplepos_t src_start_s = region_copy->start_sample ();
 		session.maybe_update_session_range (Temporal::timepos_t (start_s), Temporal::timepos_t (start_s + len_s));
 		if (ARDOUR::Location* sr = session.locations () ? session.locations ()->session_range_location () : nullptr) {
 			if (Temporal::timepos_t (start_s + len_s) > sr->end ()) {
@@ -10674,6 +10696,7 @@ hx_cue_capture_to_arrangement (ARDOUR::Session& session, PBD::EventLoop* loop, c
 		   << ",\"startSample\":" << start_s
 		   << ",\"lengthSamples\":" << len_s
 		   << ",\"endSample\":" << (start_s + len_s)
+		   << ",\"sourceStartSamples\":" << src_start_s
 		   << ",\"undoable\":true"
 		   << "}";
 		return hx_result (id, "Cue clip captured to Arrangement", ss.str ());

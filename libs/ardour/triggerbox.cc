@@ -6710,12 +6710,12 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 				if (!copy) {
 					continue;
 				}
-				if (off > 0) {
-					copy->set_start (timepos_t (src_region->start_sample () + off));
-				}
 				pl->add_region (copy, timepos_t (sp.start_sample), 1.0, false);
 				if (piece_len < copy->length_samples ()) {
 					copy->set_length (timecnt_t (piece_len, timepos_t (sp.start_sample)));
+				}
+				if (off > 0) {
+					copy->set_start (timepos_t (src_region->start_sample () + off));
 				}
 				const samplepos_t actual_start = copy->position_sample ();
 				const samplepos_t actual_end   = actual_start + copy->length_samples ();
@@ -6734,8 +6734,11 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 
 				Temporal::Beats b_off;
 				if (sp.clip_offset > 0) {
-					const samplepos_t ref_s = std::max<samplepos_t> (0, sp.start_sample - sp.clip_offset);
-					b_off = b_start - tmap->quarters_at_sample (ref_s);
+					if (sp.start_sample >= sp.clip_offset) {
+						b_off = b_start - tmap->quarters_at_sample (sp.start_sample - sp.clip_offset);
+					} else {
+						b_off = tmap->quarters_at_sample (sp.start_sample + sp.clip_offset) - b_start;
+					}
 					if (b_off >= src_b_len) {
 						b_off = b_off % src_b_len;
 					}
@@ -6752,14 +6755,14 @@ TriggerBox::flush_arrangement_regions (Session& session, samplepos_t fallback_en
 				if (!copy) {
 					continue;
 				}
-				if (b_off > Temporal::Beats ()) {
-					copy->set_start (timepos_t (src_region->start ().beats () + b_off));
-				}
 				pl->add_region (copy, timepos_t (b_start), 1.0, false);
 				if (b_piece < copy->length ().beats ()) {
 					timecnt_t new_len (b_piece, timepos_t (b_start));
 					new_len.set_time_domain (pl->time_domain ());
 					copy->set_length (new_len);
+				}
+				if (b_off > Temporal::Beats ()) {
+					copy->set_start (timepos_t (src_region->start ().beats () + b_off));
 				}
 				const samplepos_t actual_start = copy->position_sample ();
 				const samplepos_t actual_end   = actual_start + copy->length_samples ();
