@@ -315,10 +315,16 @@ TransportFSM::process_event (Event& ev, bool already_deferred, bool& deferred)
 			break;
 		case DeclickToLocate:
 		case WaitingForLocate:
-			if (!already_deferred) {
-				defer (ev);
-			}
-			deferred = true;
+			/* Hypnomix: a stop pre-empts a locate in progress (as
+			 * in Live): the locate still lands (its disk refill
+			 * is under way), but the transport stays stopped
+			 * there instead of rolling on. Deferring the stop
+			 * until the locate was done made it wait for the
+			 * butler's refill, which took seconds.
+			 */
+			set_roll_after (false);
+			_last_locate.ltd = MustStop;
+			purge_deferred_starts ();
 			break;
 		case DeclickToStop:
 			/* already doing it. Hypnomix: but a start deferred
@@ -326,15 +332,7 @@ TransportFSM::process_event (Event& ev, bool already_deferred, bool& deferred)
 			 * roll) is older than this stop; drop it, or the
 			 * transport rolls again right after stopping.
 			 */
-			for (EventList::iterator e = deferred_events.begin(); e != deferred_events.end(); ) {
-				if (e->type == StartTransport) {
-					Event* dev = &(*e);
-					e = deferred_events.erase (e);
-					delete dev;
-				} else {
-					++e;
-				}
-			}
+			purge_deferred_starts ();
 			break;
 		default:
 			bad_transition (ev); return false;
@@ -737,6 +735,20 @@ TransportFSM::roll_after_locate () const
 
 	api->set_transport_speed (most_recently_requested_speed);
 	api->start_transport (for_loop);
+}
+
+void
+TransportFSM::purge_deferred_starts ()
+{
+	for (EventList::iterator e = deferred_events.begin(); e != deferred_events.end(); ) {
+		if (e->type == StartTransport) {
+			Event* dev = &(*e);
+			e = deferred_events.erase (e);
+			delete dev;
+		} else {
+			++e;
+		}
+	}
 }
 
 void

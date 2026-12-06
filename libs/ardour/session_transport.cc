@@ -950,6 +950,8 @@ Session::request_stop (bool abort, bool clear_state, TransportRequestSource orig
 		DEBUG_TRACE (DEBUG::Transport, string_compose ("Request transport stop @ %4 snapped to %1 => %2 => %3\n", samples, now, rounded, _transport_sample));
 	} else {
 		ev = new SessionEvent (SessionEvent::EndRoll, SessionEvent::Add, SessionEvent::Immediate, audible_sample(), 0.0, abort, clear_state);
+		_hx_stop_request_time.store (g_get_monotonic_time ());
+		_hx_stop_requests.fetch_add (1);
 		DEBUG_TRACE (DEBUG::Transport, string_compose ("Request transport stop, audible %3 transport %4 abort = %1, clear state = %2\n", abort, clear_state, audible_sample(), _transport_sample));
 	}
 
@@ -2171,6 +2173,19 @@ bool
 Session::transport_stopped() const
 {
 	return _transport_fsm->stopped();
+}
+
+bool
+Session::stop_request_pending () const
+{
+	/* bounded: never block cue rolls for long if a stop request were lost */
+	return _hx_stop_requests.load () != _hx_stops_taken.load () && g_get_monotonic_time () - _hx_stop_request_time.load () < 1000000;
+}
+
+bool
+Session::transport_stop_landed () const
+{
+	return _transport_fsm->stopped () || _transport_fsm->locating_to_stop ();
 }
 
 bool

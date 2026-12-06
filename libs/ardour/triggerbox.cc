@@ -5222,6 +5222,11 @@ TriggerBox::maybe_request_roll (Session& s)
 	 * box per cycle (each is a SessionEvent from this thread's RT pool; while
 	 * the transport cannot start yet, 40+ boxes exhausted it within seconds:
 	 * "RT-n POOL OUT OF MEMORY" and the engine exits) */
+	if (s.stop_request_pending ()) {
+		/* Hypnomix: a stop is on its way to the process thread; a roll
+		 * requested now would land right after it and restart the transport */
+		return;
+	}
 	if (!roll_requested.exchange (true)) {
 		s.request_roll ();
 	}
@@ -6045,7 +6050,12 @@ TriggerBox::non_realtime_transport_stop (samplepos_t now, bool /*flush*/)
 		t->shutdown_from_fwd ();
 	}
 
-	fast_forward (_session.cue_events(), now);
+	/* Hypnomix: no fast_forward here. Session::non_realtime_stop always
+	 * follows this with a locate (to the stop position, or to the pending
+	 * locate target), and TriggerBox::non_realtime_locate fast-forwards
+	 * there. Walking the cues here too ran once per box, serially in the
+	 * butler, and kept a stop's butler work busy for up to 1.5 s.
+	 */
 }
 
 void

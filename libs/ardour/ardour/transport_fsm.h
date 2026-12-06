@@ -183,6 +183,8 @@ struct TransportFSM
 	bool rolling () const            { return _motion_state == Rolling; }
 	bool stopped () const            { return _motion_state == Stopped; }
 	bool stopping () const           { return _motion_state == DeclickToStop; }
+	/* Hypnomix: a locate in progress that a stop pre-empted; it lands stopped */
+	bool locating_to_stop () const   { return (_motion_state == WaitingForLocate || _motion_state == DeclickToLocate) && current_roll_after_locate_status && !*current_roll_after_locate_status; }
 	bool waiting_for_butler() const  { return _butler_state == WaitingForButler; }
 	bool declick_in_progress() const { return _motion_state == DeclickToLocate || _motion_state == DeclickToStop; }
 	bool declicking_for_locate() const { return _motion_state == DeclickToLocate; }
@@ -215,6 +217,7 @@ struct TransportFSM
 	int _reverse_after_declick;
 
 	void defer (Event& ev);
+	void purge_deferred_starts ();
 	void bad_transition (Event const &);
 	void set_roll_after (bool) const;
 	bool compute_should_roll (LocateTransportDisposition) const;

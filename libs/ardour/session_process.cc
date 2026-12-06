@@ -905,9 +905,19 @@ Session::process_event (SessionEvent* ev)
 
 	if (non_realtime_work_pending()) {
 
-		/* except locates, which we have the capability to handle */
+		/* except locates, which we have the capability to handle.
+		 *
+		 * Hypnomix: and stops. Buffer overwrites (after a session
+		 * load, after captures change playlists) and a locate's
+		 * refill keep non-realtime work pending almost back to back,
+		 * and a stop queued behind them waited seconds (sometimes
+		 * with the transport still rolling). The FSM takes a stop in
+		 * any state: Rolling declicks to Stopped and schedules the
+		 * butler (which restarts its current work to take it), a
+		 * locate in progress is pre-empted and lands stopped.
+		 */
 
-		if (ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop) {
+		if (ev->type != SessionEvent::Locate && ev->type != SessionEvent::AutoLoop && ev->type != SessionEvent::EndRoll) {
 			DEBUG_TRACE (DEBUG::SessionEvents, string_compose ("Postponing and moving event to immediate queue: %1 @ %2\n", enum_2_string (ev->type), _transport_sample));
 			immediate_events.insert (immediate_events.end(), ev);
 			_remove_event (ev);
@@ -983,8 +993,22 @@ Session::process_event (SessionEvent* ev)
 		break;
 
 	case SessionEvent::EndRoll:
-		if (_transport_fsm->stopped ()) {
-			/* Hypnomix: a stop while already stopped still cancels
+		_hx_stops_taken.store (_hx_stop_requests.load ());
+		/* Hypnomix: plays still queued behind butler work are older
+		 * than this stop; the stop wins (they would roll the
+		 * transport again once the work is done).
+		 */
+		for (Events::iterator i = immediate_events.begin (); i != immediate_events.end ();) {
+			if ((*i)->type == SessionEvent::StartRoll || ((*i)->type == SessionEvent::SetTransportSpeed && (*i)->speed != 0)) {
+				delete *i;
+				i = immediate_events.erase (i);
+			} else {
+				++i;
+			}
+		}
+		if (_transport_fsm->stopped () || _transport_fsm->locating () || _transport_fsm->declicking_for_locate ()) {
+			/* Hypnomix: a stop while already stopped (or locating:
+			 * the stop pre-empts the locate) still cancels
 			 * launches made just before it (a scene not yet taken by
 			 * the trigger boxes, slots waiting to start). They would
 			 * otherwise roll the transport right after this stop.

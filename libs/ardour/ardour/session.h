@@ -907,6 +907,16 @@ public:
 	bool transport_rolling() const;
 	bool transport_will_roll_forwards() const;
 	bool transport_locating() const;
+	/* Hypnomix: the transport has stopped moving for a stop request: Stopped, or a
+	 * locate in progress that will land stopped (a stop pre-empted it). */
+	bool transport_stop_landed () const;
+	/* Hypnomix: an immediate stop was requested and the process thread has not
+	 * taken it yet. Cue slots must not ask for a roll meanwhile: that roll would
+	 * queue behind the stop and start the transport again right after it. */
+	bool stop_request_pending () const;
+	/* Hypnomix: stop or locate work still queued for (or running in) the butler;
+	 * buffer overwrites alone do not count. */
+	bool transport_stop_work_pending () const { return post_transport_work () & (PostTransportStop | PostTransportLocate); }
 	/** Hypnomix: true while the butler still has transport work queued
 	 *  (the non-realtime half of a stop or locate). A control surface waits
 	 *  for this to clear before it reports a stop as done.
@@ -1738,6 +1748,9 @@ private:
 	static const PostTransportWork ProcessCannotProceedMask = PostTransportWork (PostTransportAudition);
 
 	std::atomic<PostTransportWork> _post_transport_work; /* accessed only atomic ops */
+	std::atomic<uint32_t> _hx_stop_requests {0};
+	std::atomic<uint32_t> _hx_stops_taken {0};
+	std::atomic<int64_t>  _hx_stop_request_time {0};
 	PostTransportWork post_transport_work() const        { return _post_transport_work.load(); }
 	void set_post_transport_work (PostTransportWork ptw) { _post_transport_work.store (ptw); }
 	void add_post_transport_work (PostTransportWork ptw);
