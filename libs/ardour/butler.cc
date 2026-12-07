@@ -237,6 +237,7 @@ Butler::thread_work ()
 
 		DEBUG_TRACE (DEBUG::Butler, "at restart for disk work\n");
 		disk_work_outstanding = false;
+		err                   = 0;
 
 		if (transport_work_requested ()) {
 			DEBUG_TRACE (DEBUG::Butler, string_compose ("do transport work @ %1\n", g_get_monotonic_time ()));

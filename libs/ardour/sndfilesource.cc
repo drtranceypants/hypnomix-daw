@@ -267,6 +267,8 @@ SndFileSource::SndFileSource (Session& s, const AudioFileSource& other, const st
 		throw failed_constructor();
 	}
 
+	sf_command (_sndfile, SFC_SET_CLIPPING, 0, SF_TRUE);
+
 #if 0
 	/* setting flac compression quality above the default does not produce a significant size
 	 * improvement (not for large raw recordings anyway, the_CLA tests 2017-10-02, >> 250MB files,
@@ -467,6 +469,17 @@ SndFileSource::open ()
 
 	if (writable()) {
 		sf_command (_sndfile, SFC_SET_UPDATE_HEADER_AUTO, 0, SF_FALSE);
+		if (clamped_at_unity ()) {
+			/* libsndfile leaves float-to-integer clipping off by default.
+			 * For FLAC (16-bit and 24-bit), any float sample with |x| > 1.0
+			 * scales outside the integer range and libFLAC rejects the block,
+			 * causing sf_writef_float() to return 0 on the first butler write
+			 * chunk (~2.73 s at 48 kHz) and leaving a header-only FLAC file.
+			 * For clamped integer PCM (WAV/AIFF) it also prevents wraparound;
+			 * floating-point sources (clamped_at_unity() == false) stay unclamped.
+			 */
+			sf_command (_sndfile, SFC_SET_CLIPPING, 0, SF_TRUE);
+		}
 
                 if (_flags & Broadcast) {
 
@@ -753,6 +766,9 @@ SndFileSource::write_float (Sample const * data, samplepos_t sample_pos, samplec
 	}
 
 	if (sf_writef_float (_sndfile, data, cnt) != (ssize_t) cnt) {
+		char errbuf[256];
+		sf_error_str (_sndfile, errbuf, sizeof (errbuf) - 1);
+		error << string_compose (_("%1: write failed (%2)"), _path, errbuf) << endmsg;
 		return 0;
 	}
 
