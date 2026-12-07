@@ -6,7 +6,7 @@ import sys
 
 
 # The HypnoMix Studio engine's own version (the app's engine_addon.json names the one it works with).
-HX_ENGINE_VERSION = '0.5.0'
+HX_ENGINE_VERSION = '0.5.1'
 
 def options(opt):
     pass
