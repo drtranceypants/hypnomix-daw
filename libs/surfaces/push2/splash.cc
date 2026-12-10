@@ -103,7 +103,7 @@ SplashLayout::render (Rect const& area, Cairo::RefPtr<Cairo::Context> context) c
 
 	Pango::FontDescription fd2 ("Sans Italic 18");
 	some_text->set_font_description (fd2);
-	some_text->set_text (_("Ableton Push 2 Support"));
+	some_text->set_text (_p2.is_push3 () ? _("Ableton Push 3 Support") : _("Ableton Push 2 Support"));
 
 	context->move_to (200, 80);
 	context->set_source_rgb (0.764, 0.882, 0.882);

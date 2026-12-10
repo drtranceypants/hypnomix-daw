@@ -304,6 +304,8 @@ class Push2 : public MIDISurface
 	static bool available ();
 	static bool match_usb (uint16_t, uint16_t);
 	static bool probe (std::string&, std::string&);
+	static bool push3_connected ();
+	bool is_push3 () const { return _push3; }
 
 	std::string input_port_name () const;
 	std::string output_port_name () const;
@@ -457,6 +459,7 @@ class Push2 : public MIDISurface
 
   private:
 	libusb_device_handle* _handle;
+	bool _push3;
 	ModifierState         _modifier_state;
 
 	int begin_using_device ();

@@ -232,7 +232,7 @@ MIDISurface::port_registration_handler ()
 
 		auto po = std::find_if (midi_outputs.begin(), midi_outputs.end(), is_the_output);
 		if (po != midi_outputs.end()) {
-				AudioEngine::instance()->connect (_async_in->name(), *po);
+				AudioEngine::instance()->connect (_async_out->name(), *po);
 		}
 	} else {
 		/* regular partial string search */
@@ -243,7 +243,7 @@ MIDISurface::port_registration_handler ()
 
 		auto po = std::find_if (midi_outputs.begin(), midi_outputs.end(), is_the_output);
 		if (po != midi_outputs.end()) {
-			AudioEngine::instance()->connect (_async_in->name(), *po);
+			AudioEngine::instance()->connect (_async_out->name(), *po);
 		}
 
 	}

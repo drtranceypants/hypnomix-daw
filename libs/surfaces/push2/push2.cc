@@ -78,6 +78,7 @@ using namespace Gtkmm2ext;
 
 #define ABLETON 0x2982
 #define PUSH2   0x1967
+#define PUSH3   0x1969 /* Push 3, Controller mode (USB to the computer) */
 
 static int
 row_interval_semitones (const Push2::RowInterval row_interval, const bool inkey)
@@ -109,7 +110,34 @@ Push2::available ()
 bool
 Push2::match_usb (uint16_t vendor, uint16_t device)
 {
-	return vendor == ABLETON && device == PUSH2;
+	return vendor == ABLETON && (device == PUSH2 || device == PUSH3);
+}
+
+/* Which Push is plugged in? A Push 2 wins if both are present, so a
+ * Push 2 setup behaves exactly as before.
+ */
+bool
+Push2::push3_connected ()
+{
+	if (libusb_init (0) != LIBUSB_SUCCESS) {
+		return false;
+	}
+	libusb_device** list = 0;
+	bool push2 = false;
+	bool push3 = false;
+	ssize_t n = libusb_get_device_list (0, &list);
+	for (ssize_t i = 0; i < n; ++i) {
+		struct libusb_device_descriptor d;
+		if (libusb_get_device_descriptor (list[i], &d) == 0 && d.idVendor == ABLETON) {
+			push2 |= d.idProduct == PUSH2;
+			push3 |= d.idProduct == PUSH3;
+		}
+	}
+	if (list) {
+		libusb_free_device_list (list, 1);
+	}
+	libusb_exit (0);
+	return push3 && !push2;
 }
 
 bool
@@ -125,7 +153,11 @@ Push2::probe (std::string& i, std::string& o)
 		if  (pn.find ("Ableton Push 2 MIDI 1") != string::npos) {
 			return true;
 		}
-		return pn.find ("Ableton Push 2 Live") != string::npos;
+		if  (pn.find ("Ableton Push 3 MIDI 1") != string::npos) {
+			return true;
+		}
+		return pn.find ("Ableton Push 2 Live") != string::npos
+			|| pn.find ("Ableton Push 3 Live") != string::npos;
 	};
 
 	auto pi = std::find_if (midi_inputs.begin (), midi_inputs.end (), has_push2);
@@ -143,6 +175,7 @@ Push2::probe (std::string& i, std::string& o)
 Push2::Push2 (ARDOUR::Session& s)
 	: MIDISurface (s, X_("Ableton Push 2"), X_("Push 2"), true)
 	, _handle (0)
+	, _push3 (push3_connected ())
 	, _modifier_state (None)
 	, _splash_start (0)
 	, _current_layout (0)
@@ -295,7 +328,7 @@ Push2::device_acquire ()
 		return 0;
 	}
 
-	if ((_handle = libusb_open_device_with_vid_pid (NULL, ABLETON, PUSH2)) == 0) {
+	if ((_handle = libusb_open_device_with_vid_pid (NULL, ABLETON, _push3 ? PUSH3 : PUSH2)) == 0) {
 		DEBUG_TRACE (DEBUG::Push2, "failed to open USB handle\n");
 		return -1;
 	}
@@ -992,6 +1025,10 @@ Push2::pad_filter (MidiBuffer& in, MidiBuffer& out) const
 std::string
 Push2::input_port_name () const
 {
+	if (_push3) {
+		/* leading ':' = regex on the port's hardware name (MIDISurface) */
+		return X_(":Ableton Push 3 (Live Port|MIDI 1)");
+	}
 #ifdef __APPLE__
 	/* the origin of the numeric magic identifiers is known only to Ableton
 	   and may change in time. This is part of how CoreMIDI works.
@@ -1005,6 +1042,9 @@ Push2::input_port_name () const
 std::string
 Push2::output_port_name () const
 {
+	if (_push3) {
+		return X_(":Ableton Push 3 (Live Port|MIDI 1)");
+	}
 #ifdef __APPLE__
 	/* the origin of the numeric magic identifiers is known only to Ableton
 	   and may change in time. This is part of how CoreMIDI works.

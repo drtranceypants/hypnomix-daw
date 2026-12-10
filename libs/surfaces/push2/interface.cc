@@ -71,7 +71,7 @@ probe_push2_midi_protocol ()
 static std::map<std::string, std::vector<std::string>>
 enumerate_push2 ()
 {
-	return {{"Ableton", {"Push 2"}}};
+	return {{"Ableton", {"Push 2", "Push 3"}}};
 }
 
 static ControlProtocolDescriptor push2_descriptor = {
@@ -80,7 +80,7 @@ static ControlProtocolDescriptor push2_descriptor = {
 	/* module     */ 0,
 	/* available  */ Push2::available,
 	/* probe_port */ probe_push2_midi_protocol,
-	/* match usb  */ 0, // Push2::match_usb,
+	/* match usb  */ 0, // Push2::match_usb (knows Push 2 and Push 3),
 	/* initialize */ new_push2,
 	/* destroy    */ delete_push2,
 	/* enumerate  */ enumerate_push2,
