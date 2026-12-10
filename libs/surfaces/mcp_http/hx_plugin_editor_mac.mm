@@ -10,7 +10,9 @@
 #include <glib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <dlfcn.h>
 #include <map>
 #include <memory>
@@ -32,11 +34,25 @@
 #include "ardour/vst3_plugin.h"
 #endif
 
+#ifdef VST3_SUPPORT
+@interface HxVst3WindowDelegate : NSObject <NSWindowDelegate> {
+@public
+	ARDOUR::PluginInsert* _key;
+	uint64_t              _gen;
+}
+- (instancetype)initWithKey:(ARDOUR::PluginInsert*)key generation:(uint64_t)gen;
+@end
+#endif
+
 namespace {
 
 struct EditorRecord {
 	NSPanel*                      panel           = nullptr;
 	id                            close_observer  = nullptr;
+#ifdef VST3_SUPPORT
+	HxVst3WindowDelegate*         window_delegate = nullptr;
+#endif
+	uint64_t                      generation      = 0;
 	std::string                   title;
 	int                           width           = 0;
 	int                           height          = 0;
@@ -50,10 +66,18 @@ struct EditorRecord {
 	PBD::ScopedConnection         resize_conn;
 };
 
-static std::mutex                                    g_ed_mu;
-static std::map<ARDOUR::PluginInsert*, EditorRecord> g_editors;
-static PBD::EventLoop*                               g_event_loop = nullptr;
-static guint                                         g_cocoa_pump_id = 0;
+static std::mutex                                                     g_ed_mu;
+static std::map<ARDOUR::PluginInsert*, std::unique_ptr<EditorRecord>> g_editors;
+static uint64_t                                                       g_next_gen = 1;
+static std::atomic<PBD::EventLoop*>                                   g_event_loop{ nullptr };
+static guint                                                          g_cocoa_pump_id = 0;
+
+static NSString*
+ns_title (std::string const& s)
+{
+	NSString* t = [NSString stringWithUTF8String:s.c_str ()];
+	return t ? t : @"";
+}
 
 static void
 stop_cocoa_pump_locked ()
@@ -105,12 +129,19 @@ ensure_cocoa_pump_locked ()
 static void
 ensure_nsapp ()
 {
+	static bool s_launched = false;
 	if (NSApp == nullptr) {
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 	}
+	if (!s_launched && ![NSApp isRunning] && !hx_gdk_is_pumping ()) {
+		s_launched = true;
+		[NSApp finishLaunching];
+	}
 }
 
+/* Always invoked on the main thread and OUTSIDE g_ed_mu so AppKit / plug-in view callbacks
+ * (IPlugView::removed, NSWindow notifications/delegates) can never deadlock re-entering g_ed_mu. */
 static void
 teardown_record (EditorRecord& rec)
 {
@@ -121,6 +152,13 @@ teardown_record (EditorRecord& rec)
 		rec.close_observer = nullptr;
 	}
 #ifdef VST3_SUPPORT
+	if (rec.panel != nullptr && rec.window_delegate != nullptr) {
+		[rec.panel setDelegate:nullptr];
+	}
+	if (rec.window_delegate != nullptr) {
+		[rec.window_delegate release];
+		rec.window_delegate = nullptr;
+	}
 	if (rec.is_vst3) {
 		if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (rec.plugin)) {
 			vst3->close_view (); /* calls IPlugView::removed () itself */
@@ -136,36 +174,38 @@ teardown_record (EditorRecord& rec)
 	}
 }
 
-/* only_panel: when set, tear down only if the record still holds that panel (a queued title-bar close
- * must not close a window opened again since). The plug-in is released after the lock is dropped. */
+/* only_gen: when non-zero, tear down only if the record still carries that generation
+ * (prevents ABA pointer reuse and stops a queued title-bar close from closing a reopened window). */
 static void
-teardown_by_key_on_main (ARDOUR::PluginInsert* key, NSPanel* only_panel = nullptr)
+teardown_by_key_on_main (ARDOUR::PluginInsert* key, uint64_t only_gen = 0)
 {
-	std::shared_ptr<ARDOUR::Plugin> keep;
+	std::unique_ptr<EditorRecord> rec;
 	{
 		std::lock_guard<std::mutex> lk (g_ed_mu);
 		auto                        it = g_editors.find (key);
-		if (it != g_editors.end () && (only_panel == nullptr || it->second.panel == only_panel)) {
-			@autoreleasepool {
-				teardown_record (it->second);
-			}
-			keep = std::move (it->second.plugin);
+		if (it != g_editors.end () && (only_gen == 0 || it->second->generation == only_gen)) {
+			rec = std::move (it->second);
 			g_editors.erase (it);
 			stop_cocoa_pump_locked ();
+		}
+	}
+	if (rec) {
+		@autoreleasepool {
+			teardown_record (*rec);
 		}
 	}
 }
 
 struct HxDeferredClose {
 	ARDOUR::PluginInsert* key;
-	NSPanel*              panel; /* identity only, never messaged */
+	uint64_t              generation;
 };
 
 static gboolean
 hx_deferred_close_cb (gpointer data)
 {
 	std::unique_ptr<HxDeferredClose> req (static_cast<HxDeferredClose*> (data));
-	teardown_by_key_on_main (req->key, req->panel);
+	teardown_by_key_on_main (req->key, req->generation);
 	return G_SOURCE_REMOVE;
 }
 
@@ -184,13 +224,15 @@ create_au_cocoa_view (AudioUnit au)
 			if (err == noErr && info->mCocoaAUViewBundleLocation != NULL) {
 				NSURL*    bundleURL = (__bridge NSURL*)info->mCocoaAUViewBundleLocation;
 				NSBundle* bundle    = [NSBundle bundleWithURL:bundleURL];
-				if (bundle) {
+				if (bundle && dataSize >= sizeof (CFURLRef) + sizeof (CFStringRef) && info->mCocoaAUViewClass[0] != NULL) {
+					[bundle load];
 					NSString* clsName = (__bridge NSString*)info->mCocoaAUViewClass[0];
 					Class     cls     = [bundle classNamed:clsName];
-					if (cls && [cls conformsToProtocol:@protocol (AUCocoaUIBase)]) {
+					if (cls && ([cls conformsToProtocol:@protocol (AUCocoaUIBase)]
+					            || [cls instancesRespondToSelector:@selector (uiViewForAudioUnit:withSize:)])) {
 						id<AUCocoaUIBase> factory = [[cls alloc] init];
 						if (factory) {
-							view = [[factory uiViewForAudioUnit:au withSize:NSMakeSize (600, 400)] retain];
+							view = [[factory uiViewForAudioUnit:au withSize:NSMakeSize (800, 520)] retain];
 							[(NSObject*)factory release];
 						}
 					}
@@ -222,10 +264,83 @@ create_au_cocoa_view (AudioUnit au)
 
 } // namespace
 
+#ifdef VST3_SUPPORT
+@implementation HxVst3WindowDelegate
+
+- (instancetype)initWithKey:(ARDOUR::PluginInsert*)key generation:(uint64_t)gen
+{
+	if ((self = [super init])) {
+		_key = key;
+		_gen = gen;
+	}
+	return self;
+}
+
+- (NSSize)windowWillResize:(NSWindow*)sender toSize:(NSSize)frameSize
+{
+	std::shared_ptr<ARDOUR::Plugin> plug;
+	{
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		auto                        it = g_editors.find (_key);
+		if (it != g_editors.end () && it->second->generation == _gen && !it->second->closing && it->second->is_vst3) {
+			plug = it->second->plugin;
+		}
+	}
+	if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (plug)) {
+		Steinberg::IPlugView* view = vst3->view ();
+		if (view) {
+			NSRect              cr = [sender contentRectForFrameRect:NSMakeRect (0, 0, frameSize.width, frameSize.height)];
+			Steinberg::ViewRect vr{ 0, 0, std::max (240, (int)cr.size.width), std::max (140, (int)cr.size.height) };
+			if (view->checkSizeConstraint (&vr) == Steinberg::kResultOk) {
+				int    cw = std::max (240, (int)(vr.right - vr.left));
+				int    ch = std::max (140, (int)(vr.bottom - vr.top));
+				NSRect fr = [sender frameRectForContentRect:NSMakeRect (0, 0, cw, ch)];
+				return fr.size;
+			}
+		}
+	}
+	return frameSize;
+}
+
+- (void)windowDidResize:(NSNotification*)note
+{
+	NSWindow* sender = [note object];
+	if (!sender || ![sender contentView]) {
+		return;
+	}
+	NSSize cs = [[sender contentView] bounds].size;
+	int    cw = std::max (240, (int)cs.width);
+	int    ch = std::max (140, (int)cs.height);
+
+	std::shared_ptr<ARDOUR::Plugin> plug;
+	{
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		auto                        it = g_editors.find (_key);
+		if (it != g_editors.end () && it->second->generation == _gen && !it->second->closing && it->second->is_vst3) {
+			if (it->second->width == cw && it->second->height == ch) {
+				return;
+			}
+			it->second->width  = cw;
+			it->second->height = ch;
+			plug               = it->second->plugin;
+		}
+	}
+	if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (plug)) {
+		Steinberg::IPlugView* view = vst3->view ();
+		if (view) {
+			Steinberg::ViewRect vr{ 0, 0, cw, ch };
+			view->onSize (&vr);
+		}
+	}
+}
+
+@end
+#endif
+
 void
 hx_plugin_editor_set_event_loop (PBD::EventLoop* loop)
 {
-	g_event_loop = loop;
+	g_event_loop.store (loop, std::memory_order_release);
 }
 
 bool
@@ -244,31 +359,45 @@ hx_plugin_editor_open (
 		return false;
 	}
 
-	ARDOUR::PluginInsert* key = insert.get ();
+	ARDOUR::PluginInsert*         key            = insert.get ();
+	std::unique_ptr<EditorRecord> stale_closing;
+	NSPanel*                      existing_panel = nullptr;
 	{
 		std::lock_guard<std::mutex> lk (g_ed_mu);
 		auto                        it = g_editors.find (key);
-		if (it != g_editors.end () && it->second.closing) {
-			/* closed from its title bar, teardown still queued: finish it now and open a new window */
-			std::shared_ptr<ARDOUR::Plugin> keep = std::move (it->second.plugin);
-			@autoreleasepool {
-				teardown_record (it->second);
-			}
+		if (it != g_editors.end () && it->second->closing) {
+			/* closed from its title bar, teardown still queued: detach now, tear down outside the lock */
+			stale_closing = std::move (it->second);
 			g_editors.erase (it);
+			stop_cocoa_pump_locked ();
 			it = g_editors.end ();
 		}
-		if (it != g_editors.end () && it->second.panel != nullptr) {
-			@autoreleasepool {
-				[it->second.panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
-				[it->second.panel orderFrontRegardless];
-			}
-			it->second.title = title;
+		if (it != g_editors.end () && it->second->panel != nullptr) {
+			existing_panel   = it->second->panel;
+			it->second->title = title;
 			out_state.open   = true;
-			out_state.title  = it->second.title;
-			out_state.width  = it->second.width;
-			out_state.height = it->second.height;
-			return true;
+			out_state.title  = it->second->title;
+			out_state.width  = it->second->width;
+			out_state.height = it->second->height;
 		}
+	}
+	if (existing_panel != nullptr) {
+		/* Outside g_ed_mu (safe: teardown also runs on this same main thread). */
+		@autoreleasepool {
+			[existing_panel setTitle:ns_title (title)];
+			if (!hx_gdk_is_pumping ()) {
+				[NSApp activateIgnoringOtherApps:YES];
+				[existing_panel makeKeyAndOrderFront:nullptr];
+			}
+			[existing_panel orderFrontRegardless];
+		}
+		return true;
+	}
+	if (stale_closing) {
+		@autoreleasepool {
+			teardown_record (*stale_closing);
+		}
+		stale_closing.reset ();
 	}
 
 	std::shared_ptr<ARDOUR::Plugin> plugin = insert->plugin ();
@@ -280,10 +409,36 @@ hx_plugin_editor_open (
 	@autoreleasepool {
 		ensure_nsapp ();
 
-		NSView* host_view = nullptr;
-		int     w         = 0;
-		int     h         = 0;
-		bool    is_vst3   = false;
+		NSView*  host_view  = nullptr;
+		NSPanel* panel      = nullptr;
+		int      w          = 0;
+		int      h          = 0;
+		bool     is_vst3    = false;
+		bool     resizable  = false;
+
+		auto make_panel = [&] (int pw, int ph, bool can_resize) -> NSPanel* {
+			NSRect            rect  = NSMakeRect (120, 120, pw, ph);
+			NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow;
+			if (can_resize) {
+				style |= NSWindowStyleMaskResizable;
+			}
+			NSPanel* p = [[NSPanel alloc] initWithContentRect:rect
+			                                        styleMask:style
+			                                          backing:NSBackingStoreBuffered
+			                                            defer:NO];
+			[p setTitle:ns_title (title)];
+			[p setFloatingPanel:YES];
+			/* The headless engine is an accessory app in a separate process from Hypnomix.app:
+			 * keep the plug-in panel above Hypnomix.app (including fullscreen Spaces) and never auto-hide. */
+			if (!hx_gdk_is_pumping ()) {
+				[p setHidesOnDeactivate:NO];
+				[p setLevel:NSFloatingWindowLevel];
+				[p setCollectionBehavior:NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary];
+			}
+			[p setReleasedWhenClosed:NO];
+			[p center];
+			return p;
+		};
 
 #ifdef AUDIOUNIT_SUPPORT
 		if (auto au_plug = std::dynamic_pointer_cast<ARDOUR::AUPlugin> (plugin)) {
@@ -291,9 +446,13 @@ hx_plugin_editor_open (
 			if (ca_au && ca_au->AU ()) {
 				host_view = create_au_cocoa_view (ca_au->AU ());
 				if (host_view) {
-					NSRect f = [host_view frame];
-					w        = std::max (240, (int)f.size.width);
-					h        = std::max (140, (int)f.size.height);
+					NSRect f  = [host_view frame];
+					w         = (f.size.width >= 100) ? (int)f.size.width : 800;
+					h         = (f.size.height >= 80) ? (int)f.size.height : 520;
+					resizable = true;
+					panel     = make_panel (w, h, resizable);
+					[panel setContentView:host_view];
+					[host_view release];
 				}
 			}
 		}
@@ -301,7 +460,7 @@ hx_plugin_editor_open (
 
 #ifdef VST3_SUPPORT
 		std::shared_ptr<ARDOUR::VST3Plugin> vst3_plug;
-		if (!host_view) {
+		if (!panel) {
 			if (auto vst3 = std::dynamic_pointer_cast<ARDOUR::VST3Plugin> (plugin)) {
 				Steinberg::IPlugView* view = vst3->view ();
 				if (view && view->isPlatformTypeSupported (Steinberg::kPlatformTypeNSView) == Steinberg::kResultTrue) {
@@ -313,115 +472,137 @@ hx_plugin_editor_open (
 						w = 640;
 						h = 420;
 					}
+					resizable = (view->canResize () == Steinberg::kResultTrue);
+					/* Create the NSPanel and attach host_view to it BEFORE calling IPlugView::attached():
+					 * Metal/OpenGL VST3 plug-ins dereference [parentNSView window] inside attached()
+					 * and SIGSEGV if host_view is windowless. */
+					panel     = make_panel (w, h, resizable);
 					host_view = [[NSView alloc] initWithFrame:NSMakeRect (0, 0, w, h)];
+					[host_view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+					[panel setContentView:host_view];
+					[host_view release];
 					if (view->attached ((__bridge void*)host_view, Steinberg::kPlatformTypeNSView) != Steinberg::kResultOk) {
-						/* VST3PI owns this view (_view): a bare view->release () here left VST3PI with a dangling
-						 * pointer that the next view () or terminate () would use. close_view () releases it and
-						 * clears _view; its removed () on a view that never attached is a no-op for plug-ins. */
+						/* VST3PI owns this view (_view): close_view () releases it and clears _view. */
 						vst3->close_view ();
-						[host_view release];
-						host_view = nullptr;
+						[panel orderOut:nullptr];
+						[panel setContentView:nullptr];
+						[panel close];
+						[panel release];
+						panel = nullptr;
 					} else {
 						is_vst3   = true;
 						vst3_plug = vst3;
+						Steinberg::ViewRect after_rect;
+						if (view->getSize (&after_rect) == Steinberg::kResultOk) {
+							int aw = std::max (240, (int)(after_rect.right - after_rect.left));
+							int ah = std::max (140, (int)(after_rect.bottom - after_rect.top));
+							if (aw != w || ah != h) {
+								w = aw;
+								h = ah;
+								[panel setContentSize:NSMakeSize (w, h)];
+							}
+						}
 					}
+				} else if (view) {
+					vst3->close_view ();
 				}
 			}
 		}
 #endif
 
-		if (!host_view) {
+		if (!panel) {
 			error_out = "this plug-in has no window; use its controls";
 			return false;
 		}
 
-		NSRect            rect  = NSMakeRect (120, 120, w, h);
-		NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow;
-		NSPanel*          panel = [[NSPanel alloc] initWithContentRect:rect
-		                                                     styleMask:style
-		                                                       backing:NSBackingStoreBuffered
-		                                                         defer:NO];
-		[panel setTitle:[NSString stringWithUTF8String:title.c_str ()]];
-		[panel setFloatingPanel:YES];
-		/* The headless engine is an accessory app that is never active: an NSPanel hides itself while its
-		 * app is inactive (hidesOnDeactivate defaults to YES), so the window was created but never on screen.
-		 * Under GDK (GUI Studio) the app is a regular, active app and keeps the usual panel behaviour. */
-		if (!hx_gdk_is_pumping ()) {
-			[panel setHidesOnDeactivate:NO];
-		}
-		[panel setReleasedWhenClosed:NO];
-		[panel setContentView:host_view];
-		[host_view release];
-		[panel orderFrontRegardless];
-
-		std::lock_guard<std::mutex> lk (g_ed_mu);
-		EditorRecord&               rec = g_editors[key];
-		rec.panel                       = panel;
-		rec.title                       = title;
-		rec.width                       = w;
-		rec.height                      = h;
-		rec.is_vst3                     = is_vst3;
-		rec.plugin                      = plugin;
-
-		rec.close_observer = [[NSNotificationCenter defaultCenter]
-		    addObserverForName:NSWindowWillCloseNotification
-		                object:panel
-		                 queue:nullptr
-		            usingBlock:^ (NSNotification*) {
-			            /* Title-bar close: we are inside -[NSWindow close]. Releasing the panel here would free
-			             * it under AppKit's feet, so mark the record closed now and tear down from the main loop. */
-			            {
-				            std::lock_guard<std::mutex> lk2 (g_ed_mu);
-				            auto                        it2 = g_editors.find (key);
-				            if (it2 != g_editors.end () && it2->second.panel == panel) {
-					            it2->second.closing = true;
-				            }
-			            }
-			            g_idle_add (hx_deferred_close_cb, new HxDeferredClose{ key, panel });
-		            }];
+		uint64_t gen = 0;
+		{
+			std::lock_guard<std::mutex>   lk (g_ed_mu);
+			auto                          rec_ptr = std::make_unique<EditorRecord> ();
+			EditorRecord&                 rec     = *rec_ptr;
+			gen                                   = g_next_gen++;
+			rec.generation                        = gen;
+			rec.panel                             = panel;
+			rec.title                             = title;
+			rec.width                             = w;
+			rec.height                            = h;
+			rec.is_vst3                           = is_vst3;
+			rec.plugin                            = plugin;
 
 #ifdef VST3_SUPPORT
-		if (vst3_plug) {
-			vst3_plug->OnResizeView.connect_same_thread (rec.resize_conn, [key] (int nw, int nh) {
-				auto do_resize = [key, nw, nh] () {
-					const int cw    = std::max (240, nw);
-					const int ch    = std::max (140, nh);
-					NSPanel*  panel = nullptr;
-					{
-						std::lock_guard<std::mutex> lk2 (g_ed_mu);
-						auto                        it = g_editors.find (key);
-						if (it != g_editors.end () && it->second.panel != nullptr && !it->second.closing) {
-							panel             = it->second.panel;
-							it->second.width  = cw;
-							it->second.height = ch;
-						}
-					}
-					/* Outside the lock: a plug-in may answer the frame change by asking to resize again from
-					 * inside setContentSize. Teardown also runs on this (main) thread, so the panel stays valid. */
-					if (panel != nullptr) {
-						@autoreleasepool {
-							[panel setContentSize:NSMakeSize (cw, ch)];
-						}
-					}
-				};
-				if ([NSThread isMainThread]) {
-					do_resize ();
-				} else if (g_event_loop) {
-					g_event_loop->call_slot (MISSING_INVALIDATOR, do_resize);
-				}
-			});
-		}
+			if (is_vst3 && resizable) {
+				rec.window_delegate = [[HxVst3WindowDelegate alloc] initWithKey:key generation:gen];
+				[panel setDelegate:rec.window_delegate];
+			}
 #endif
 
-		insert->DropReferences.connect_same_thread (rec.drop_conn, [key] () {
-			if ([NSThread isMainThread]) {
-				teardown_by_key_on_main (key);
-			} else if (g_event_loop) {
-				g_event_loop->call_slot (MISSING_INVALIDATOR, [key] () { teardown_by_key_on_main (key); });
-			}
-		});
+			rec.close_observer = [[NSNotificationCenter defaultCenter]
+			    addObserverForName:NSWindowWillCloseNotification
+			                object:panel
+			                 queue:nullptr
+			            usingBlock:^ (NSNotification*) {
+				            /* Title-bar close: we are inside -[NSWindow close]. Releasing the panel here would free
+				             * it under AppKit's feet, so mark the record closed now and tear down from the main loop. */
+				            {
+					            std::lock_guard<std::mutex> lk2 (g_ed_mu);
+					            auto                        it2 = g_editors.find (key);
+					            if (it2 != g_editors.end () && it2->second->generation == gen) {
+						            it2->second->closing = true;
+					            }
+				            }
+				            g_idle_add (hx_deferred_close_cb, new HxDeferredClose{ key, gen });
+			            }];
 
-		ensure_cocoa_pump_locked ();
+#ifdef VST3_SUPPORT
+			if (vst3_plug) {
+				vst3_plug->OnResizeView.connect_same_thread (rec.resize_conn, [key, gen] (int nw, int nh) {
+					auto do_resize = [key, gen, nw, nh] () {
+						const int cw    = std::max (240, nw);
+						const int ch    = std::max (140, nh);
+						NSPanel*  panel = nullptr;
+						{
+							std::lock_guard<std::mutex> lk2 (g_ed_mu);
+							auto                        it = g_editors.find (key);
+							if (it != g_editors.end () && it->second->generation == gen && it->second->panel != nullptr && !it->second->closing) {
+								panel              = it->second->panel;
+								it->second->width  = cw;
+								it->second->height = ch;
+							}
+						}
+						/* Outside the lock: a plug-in may answer the frame change by asking to resize again from
+						 * inside setContentSize. Teardown also runs on this (main) thread, so the panel stays valid. */
+						if (panel != nullptr) {
+							@autoreleasepool {
+								[panel setContentSize:NSMakeSize (cw, ch)];
+							}
+						}
+					};
+					if ([NSThread isMainThread]) {
+						do_resize ();
+					} else if (PBD::EventLoop* loop = g_event_loop.load (std::memory_order_acquire)) {
+						loop->call_slot (MISSING_INVALIDATOR, do_resize);
+					}
+				});
+			}
+#endif
+
+			insert->DropReferences.connect_same_thread (rec.drop_conn, [key, gen] () {
+				if ([NSThread isMainThread]) {
+					teardown_by_key_on_main (key, gen);
+				} else if (PBD::EventLoop* loop = g_event_loop.load (std::memory_order_acquire)) {
+					loop->call_slot (MISSING_INVALIDATOR, [key, gen] () { teardown_by_key_on_main (key, gen); });
+				}
+			});
+
+			g_editors[key] = std::move (rec_ptr);
+			ensure_cocoa_pump_locked ();
+		}
+
+		if (!hx_gdk_is_pumping ()) {
+			[NSApp activateIgnoringOtherApps:YES];
+			[panel makeKeyAndOrderFront:nullptr];
+		}
+		[panel orderFrontRegardless];
 
 		out_state.open   = true;
 		out_state.title  = title;
@@ -437,19 +618,24 @@ hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
 	if (!insert || ![NSThread isMainThread]) {
 		return false;
 	}
-	std::shared_ptr<ARDOUR::Plugin> keep; /* released after the lock */
-	std::lock_guard<std::mutex>     lk (g_ed_mu);
-	auto                            it = g_editors.find (insert.get ());
-	if (it == g_editors.end ()) {
-		return false;
+	std::unique_ptr<EditorRecord> rec;
+	bool                          was_open = false;
+	{
+		std::lock_guard<std::mutex> lk (g_ed_mu);
+		auto                        it = g_editors.find (insert.get ());
+		if (it == g_editors.end ()) {
+			return false;
+		}
+		was_open = !it->second->closing;
+		rec      = std::move (it->second);
+		g_editors.erase (it);
+		stop_cocoa_pump_locked ();
 	}
-	const bool was_open = !it->second.closing;
-	@autoreleasepool {
-		teardown_record (it->second);
+	if (rec) {
+		@autoreleasepool {
+			teardown_record (*rec);
+		}
 	}
-	keep = std::move (it->second.plugin);
-	g_editors.erase (it);
-	stop_cocoa_pump_locked ();
 	return was_open;
 }
 
@@ -462,13 +648,13 @@ hx_plugin_editor_state (std::shared_ptr<ARDOUR::PluginInsert> insert)
 	}
 	std::lock_guard<std::mutex> lk (g_ed_mu);
 	auto                        it = g_editors.find (insert.get ());
-	if (it == g_editors.end () || it->second.panel == nullptr || it->second.closing) {
+	if (it == g_editors.end () || it->second->panel == nullptr || it->second->closing) {
 		return st;
 	}
 	st.open   = true;
-	st.title  = it->second.title;
-	st.width  = it->second.width;
-	st.height = it->second.height;
+	st.title  = it->second->title;
+	st.width  = it->second->width;
+	st.height = it->second->height;
 	return st;
 }
 
@@ -476,21 +662,28 @@ void
 hx_plugin_editor_close_all ()
 {
 	auto do_close_all = [] () {
-		std::vector<std::shared_ptr<ARDOUR::Plugin>> keep; /* released after the lock */
-		std::lock_guard<std::mutex>                  lk (g_ed_mu);
-		@autoreleasepool {
+		std::vector<std::unique_ptr<EditorRecord>> recs;
+		{
+			std::lock_guard<std::mutex> lk (g_ed_mu);
+			recs.reserve (g_editors.size ());
 			for (auto& kv : g_editors) {
-				teardown_record (kv.second);
-				keep.push_back (std::move (kv.second.plugin));
+				recs.push_back (std::move (kv.second));
+			}
+			g_editors.clear ();
+			stop_cocoa_pump_locked ();
+		}
+		@autoreleasepool {
+			for (auto& rec : recs) {
+				if (rec) {
+					teardown_record (*rec);
+				}
 			}
 		}
-		g_editors.clear ();
-		stop_cocoa_pump_locked ();
 	};
 
 	if ([NSThread isMainThread]) {
 		do_close_all ();
-	} else if (g_event_loop) {
+	} else if (PBD::EventLoop* loop = g_event_loop.load (std::memory_order_acquire)) {
 		/* Shared, not on this stack: after the 5 s timeout the queued slot may still run later. */
 		struct Done {
 			std::mutex              mu;
@@ -498,7 +691,7 @@ hx_plugin_editor_close_all ()
 			bool                    done = false;
 		};
 		auto d = std::make_shared<Done> ();
-		g_event_loop->call_slot (MISSING_INVALIDATOR, [d, do_close_all] () {
+		loop->call_slot (MISSING_INVALIDATOR, [d, do_close_all] () {
 			do_close_all ();
 			std::lock_guard<std::mutex> lk (d->mu);
 			d->done = true;
