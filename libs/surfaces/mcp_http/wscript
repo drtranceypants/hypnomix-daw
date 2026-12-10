@@ -31,9 +31,9 @@ def build(bld):
         obj.use_darwin = 'libappleutility'
         obj.defines   += [ 'LINK_PLATFORM_MACOSX=1' ]
     elif is_windows:
-        obj.source    += ' hx_plugin_editor_stub.cc'
+        obj.source    += ' hx_plugin_editor_win.cc'
         obj.defines   += [ 'LINK_PLATFORM_WINDOWS=1', '_WIN32_WINNT=0x0601', 'WINVER=0x0601' ]
-        obj.lib        = ['ws2_32', 'iphlpapi']
+        obj.lib        = ['ws2_32', 'iphlpapi', 'user32', 'gdi32']
     else:
         obj.source    += ' hx_plugin_editor_stub.cc'
         obj.defines   += [ 'LINK_PLATFORM_LINUX=1' ]

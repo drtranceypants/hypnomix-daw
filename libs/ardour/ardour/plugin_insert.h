@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "pbd/mutex.h"
 #include "pbd/stack_allocator.h"
 #include "pbd/timing.h"
 
@@ -71,6 +72,7 @@ public:
 	void update_id (PBD::ID);
 	void set_owner (SessionObject*);
 	void set_state_dir (const std::string& d = "");
+	bool has_deferred_plugin_state () const;
 
 	void run (BufferSet& in, samplepos_t start_sample, samplepos_t end_sample, double speed, pframes_t nframes, bool);
 	void silence (samplecnt_t nframes, samplepos_t start_sample);
@@ -394,6 +396,13 @@ private:
 	std::atomic<int> _flush;
 	uint32_t         _watchdog_strikes;
 	std::string      _wd_id; /* first plug-in's unique id, set in add_plugin (non-RT) */
+
+	void apply_deferred_plugin_state ();
+	mutable PBD::Mutex       _deferred_state_lock;
+	std::unique_ptr<XMLNode> _deferred_plugin_state;
+	int                      _deferred_plugin_state_version;
+	PBD::ID                  _deferred_plugin_state_old_id;
+	bool                     _deferred_plugin_state_regen_ids;
 };
 
 } // namespace ARDOUR

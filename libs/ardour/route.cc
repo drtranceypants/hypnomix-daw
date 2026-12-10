@@ -70,6 +70,7 @@
 #include "ardour/internal_return.h"
 #include "ardour/internal_send.h"
 #include "ardour/macro_bank.h"
+#include "ardour/modulator_bank.h"
 #include "ardour/meter.h"
 #include "ardour/delayline.h"
 #include "ardour/midi_buffer.h"
@@ -149,6 +150,8 @@ Route::Route (Session& sess, string name, PresentationInfo::Flag flag, DataType 
 	, _pinmgr_proxy (0)
 	, _patch_selector_dialog (0)
 	, _track_delay_ms (0.0)
+	, _xfade_assign (CrossfadeNone)
+	, _xfade_gain_cur (1.0f)
 {
 	processor_max_streams.reset();
 
@@ -608,6 +611,24 @@ Route::process_output_buffers (BufferSet& bufs,
 				latency -= proc->effective_latency ();
 			} else {
 				latency += proc->effective_latency ();
+			}
+		}
+
+		if (proc == _main_outs && nframes > 0) {
+			const int xfa = _xfade_assign.load (std::memory_order_relaxed);
+			const float target = (xfa == CrossfadeNone) ? 1.0f : _session.crossfader_gain_for (xfa);
+			if (target != 1.0f || _xfade_gain_cur != 1.0f) {
+				const float start_g = _xfade_gain_cur;
+				const float delta   = (target - start_g) / static_cast<float> (nframes);
+				for (BufferSet::audio_iterator ai = bufs.audio_begin (); ai != bufs.audio_end (); ++ai) {
+					Sample* sp = ai->data ();
+					float g = start_g;
+					for (pframes_t nx = 0; nx < nframes; ++nx) {
+						sp[nx] *= g;
+						g += delta;
+					}
+				}
+				_xfade_gain_cur = target;
 			}
 		}
 
@@ -2749,6 +2770,12 @@ Route::state (bool save_template) const
 	if (_track_delay_ms != 0.0) {
 		node->set_property (X_("track-delay-ms"), _track_delay_ms);
 	}
+	{
+		const int xfa = _xfade_assign.load (std::memory_order_relaxed);
+		if (xfa != CrossfadeNone) {
+			node->set_property (X_("crossfade-assign"), xfa);
+		}
+	}
 
 	if (_route_group) {
 		node->set_property (X_("route-group"), _route_group->name());
@@ -2883,6 +2910,14 @@ Route::set_state (const XMLNode& node, int version)
 	node.get_property (X_("strict-io"), _strict_io);
 	_track_delay_ms = 0.0;
 	node.get_property (X_("track-delay-ms"), _track_delay_ms);
+	{
+		int xfa = CrossfadeNone;
+		node.get_property (X_("crossfade-assign"), xfa);
+		if (xfa < CrossfadeNone || xfa > CrossfadeB) {
+			xfa = CrossfadeNone;
+		}
+		_xfade_assign.store (xfa, std::memory_order_relaxed);
+	}
 
 	if (is_monitor()) {
 		/* monitor bus does not get a panner, but if (re)created
@@ -3288,6 +3323,14 @@ Route::import_state (const XMLNode& node, bool use_pbd_ids, bool processor_only)
 	node.get_property (X_("strict-io"), _strict_io);
 	_track_delay_ms = 0.0;
 	node.get_property (X_("track-delay-ms"), _track_delay_ms);
+	{
+		int xfa = CrossfadeNone;
+		node.get_property (X_("crossfade-assign"), xfa);
+		if (xfa < CrossfadeNone || xfa > CrossfadeB) {
+			xfa = CrossfadeNone;
+		}
+		_xfade_assign.store (xfa, std::memory_order_relaxed);
+	}
 
 	MeterType meter_type;
 	if (node.get_property (X_("meter-type"), meter_type)) {
@@ -3791,6 +3834,12 @@ Route::set_processor_state (XMLNode const& node, int version, XMLProperty const*
 
 		} else if (prop->value() == "macrobank") {
 			processor.reset (new MacroBankProcessor (_session));
+			processor->set_owner (this);
+		} else if (prop->value() == "modulatorbank") {
+			processor.reset (new ModulatorBankProcessor (_session));
+			processor->set_owner (this);
+		} else if (prop->value() == "frozenaudio") {
+			processor.reset (new FrozenAudioProcessor (_session));
 			processor->set_owner (this);
 		} else if (prop->value() == "sursend") {
 			_surround_send.reset (new SurroundSend (_session, _mute_master));
@@ -4486,6 +4535,21 @@ Route::set_track_delay_ms (double ms)
 	_session.set_dirty ();
 	if (_disk_reader) {
 		_session.request_locate (_session.transport_sample (), false, RollIfAppropriate);
+	} else if (_delayline) {
+		/* HypnoMix 0.6.0: apply positive delay on buses/groups via the route's latency delayline */
+		_session.update_latency_compensation (false, false);
+	}
+}
+
+void
+Route::set_crossfade_assign (CrossfadeAssign a)
+{
+	int v = static_cast<int> (a);
+	if (v < CrossfadeNone || v > CrossfadeB) {
+		v = CrossfadeNone;
+	}
+	if (_xfade_assign.exchange (v, std::memory_order_relaxed) != v) {
+		_session.set_dirty ();
 	}
 }
 
@@ -5046,6 +5110,15 @@ Route::update_signal_latency (bool apply_to_delayline, bool* delayline_update_ne
 		if (latcomp < 0) {
 			latcomp = 0;
 		}
+		if (_session.reduced_latency_monitoring ()) {
+			const MonitorState ms = monitoring_state ();
+			if (ms == MonitoringInput || ms == MonitoringCue) {
+				latcomp = 0;
+			}
+		}
+		if (!_disk_reader && _track_delay_ms > 0.0) {
+			latcomp += std::max<sampleoffset_t> (0, track_delay_samples ());
+		}
 		if (_delayline->delay () != latcomp) {
 			*delayline_update_needed = true;
 		}
@@ -5073,7 +5146,18 @@ Route::apply_latency_compensation ()
 	cout << "ROUTE " << name() << " delay for " << latcomp << " (c: " << latcomp_capt << ")" << endl;
 #endif
 
-	if (_delayline->set_delay (latcomp > 0 ? latcomp : 0)) {
+	samplecnt_t target_delay = latcomp > 0 ? latcomp : 0;
+	if (_session.reduced_latency_monitoring ()) {
+		const MonitorState ms = monitoring_state ();
+		if (ms == MonitoringInput || ms == MonitoringCue) {
+			target_delay = 0;
+		}
+	}
+	if (!_disk_reader && _track_delay_ms > 0.0) {
+		target_delay += std::max<sampleoffset_t> (0, track_delay_samples ());
+	}
+
+	if (_delayline->set_delay (target_delay)) {
 		DEBUG_TRACE (DEBUG::LatencyRoute, string_compose ("%1: delay changed to %2\n", _name, latcomp));
 		/* public port latency update is needed,
 		 * Session::update_latency() calls this->set_public_port_latencies()

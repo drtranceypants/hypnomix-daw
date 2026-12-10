@@ -26,6 +26,8 @@
 #include <cmath>
 #include <climits>
 #include <cfloat>
+#include <cstring>
+#include <algorithm>
 
 #include <set>
 
@@ -66,11 +68,127 @@ namespace PBD {
   DEFINE_ENUM_CONVERT(ARDOUR::Source::Flag);
 }
 
+namespace {
+
+inline uint64_t
+hx_splitmix64 (uint64_t x)
+{
+	x += 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+
+class NoteChanceSink : public Evoral::EventSink<samplepos_t>
+{
+public:
+	NoteChanceSink (Evoral::EventSink<samplepos_t>& dst,
+	                std::shared_ptr<std::vector<MidiRegion::NoteMeta> const> meta,
+	                Temporal::Beats source_origin_beats,
+	                uint64_t seed,
+	                uint64_t* suppressed_lo,
+	                uint64_t* suppressed_hi,
+	                std::atomic<uint64_t>& counter)
+		: _dst (dst)
+		, _meta (std::move (meta))
+		, _origin_beats (source_origin_beats)
+		, _seed (seed)
+		, _sup_lo (suppressed_lo)
+		, _sup_hi (suppressed_hi)
+		, _counter (counter)
+	{}
+
+	uint32_t write (samplepos_t time, Evoral::EventType type, uint32_t size, const uint8_t* buf) override
+	{
+		if (!_meta || _meta->empty () || type != Evoral::MIDI_EVENT || size < 3 || !buf) {
+			return _dst.write (time, type, size, buf);
+		}
+		const uint8_t st    = buf[0] & 0xF0;
+		const uint8_t ch    = buf[0] & 0x0F;
+		const uint8_t pitch = buf[1] & 0x7F;
+		const uint8_t vel   = buf[2] & 0x7F;
+
+		auto is_sup = [&] () -> bool {
+			return (pitch < 64) ? ((_sup_lo[ch] & (1ULL << pitch)) != 0)
+			                    : ((_sup_hi[ch] & (1ULL << (pitch - 64))) != 0);
+		};
+		auto set_sup = [&] (bool on) {
+			if (pitch < 64) {
+				if (on) _sup_lo[ch] |= (1ULL << pitch);
+				else    _sup_lo[ch] &= ~(1ULL << pitch);
+			} else {
+				const uint64_t bit = 1ULL << (pitch - 64);
+				if (on) _sup_hi[ch] |= bit;
+				else    _sup_hi[ch] &= ~bit;
+			}
+		};
+
+		if (st == MIDI_CMD_NOTE_ON && vel > 0) {
+			const Temporal::Beats src_b = timepos_t (time).beats () - _origin_beats;
+			const int64_t ticks = src_b.to_ticks ();
+			const MidiRegion::NoteMeta* best = nullptr;
+			int64_t best_dist = 49;
+			for (auto const& m : *_meta) {
+				if (m.channel == ch && m.pitch == pitch) {
+					const int64_t d = std::llabs (m.beat_ticks - ticks);
+					if (d < best_dist) {
+						best_dist = d;
+						best = &m;
+					}
+				}
+			}
+			if (best) {
+				const uint64_t seq = _counter.fetch_add (1, std::memory_order_relaxed);
+				const uint64_t h1 = hx_splitmix64 (_seed ^ ((uint64_t)time * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)ch << 8) ^ pitch ^ (seq * 0x517cc1b727220a95ULL));
+				const double u = static_cast<double> (h1 >> 11) * (1.0 / 9007199254740992.0);
+				if (best->probability <= 0.0f || (best->probability < 1.0f && u >= static_cast<double> (best->probability))) {
+					set_sup (true);
+					return size;
+				}
+				set_sup (false);
+				if (best->vel_range != 0) {
+					const uint64_t h2 = hx_splitmix64 (h1 ^ 0x2545f4914f6cdd1dULL);
+					const double v = static_cast<double> (h2 >> 11) * (1.0 / 9007199254740992.0);
+					const int dv = static_cast<int> (std::llround (v * static_cast<double> (best->vel_range)));
+					const int nv = std::max (1, std::min (127, static_cast<int> (vel) + dv));
+					uint8_t mod[3] = { buf[0], buf[1], static_cast<uint8_t> (nv) };
+					return _dst.write (time, type, size, mod);
+				}
+			} else {
+				set_sup (false);
+			}
+		} else if (st == MIDI_CMD_NOTE_OFF || (st == MIDI_CMD_NOTE_ON && vel == 0)) {
+			if (is_sup ()) {
+				set_sup (false);
+				return size;
+			}
+		}
+
+		return _dst.write (time, type, size, buf);
+	}
+
+private:
+	Evoral::EventSink<samplepos_t>&                          _dst;
+	std::shared_ptr<std::vector<MidiRegion::NoteMeta> const> _meta;
+	Temporal::Beats                                          _origin_beats;
+	uint64_t                                                 _seed;
+	uint64_t*                                                _sup_lo;
+	uint64_t*                                                _sup_hi;
+	std::atomic<uint64_t>&                                   _counter;
+};
+
+} // anonymous namespace
+
 /* Basic MidiRegion constructor (many channels) */
 MidiRegion::MidiRegion (const SourceList& srcs)
 	: Region (srcs)
 	, _ignore_shift (false)
+	, _note_meta (new NoteMetaList ())
+	, _has_note_meta (false)
+	, _note_rng_counter (1)
 {
+	std::memset (_suppressed_lo, 0, sizeof (_suppressed_lo));
+	std::memset (_suppressed_hi, 0, sizeof (_suppressed_hi));
 	/* by default MIDI regions are transparent,
 	 * this should probably be set depending on use-case,
 	 * (eg. loop recording, vs copy/edit/paste)
@@ -86,7 +204,12 @@ MidiRegion::MidiRegion (const SourceList& srcs)
 MidiRegion::MidiRegion (std::shared_ptr<const MidiRegion> other)
 	: Region (other)
 	, _ignore_shift (false)
+	, _note_meta (new NoteMetaList (*other->_note_meta.reader ()))
+	, _has_note_meta (other->_has_note_meta.load (std::memory_order_relaxed))
+	, _note_rng_counter (1)
 {
+	std::memset (_suppressed_lo, 0, sizeof (_suppressed_lo));
+	std::memset (_suppressed_hi, 0, sizeof (_suppressed_hi));
 	assert(_name.val().find("/") == string::npos);
 	midi_source(0)->ModelChanged.connect_same_thread (_source_connection, std::bind (&MidiRegion::model_changed, this));
 	model_changed ();
@@ -96,7 +219,12 @@ MidiRegion::MidiRegion (std::shared_ptr<const MidiRegion> other)
 MidiRegion::MidiRegion (std::shared_ptr<const MidiRegion> other, timecnt_t const & offset)
 	: Region (other, offset)
 	, _ignore_shift (false)
+	, _note_meta (new NoteMetaList (*other->_note_meta.reader ()))
+	, _has_note_meta (other->_has_note_meta.load (std::memory_order_relaxed))
+	, _note_rng_counter (1)
 {
+	std::memset (_suppressed_lo, 0, sizeof (_suppressed_lo));
+	std::memset (_suppressed_hi, 0, sizeof (_suppressed_hi));
 	assert(_name.val().find("/") == string::npos);
 	midi_source(0)->ModelChanged.connect_same_thread (_source_connection, std::bind (&MidiRegion::model_changed, this));
 	model_changed ();
@@ -186,6 +314,12 @@ MidiRegion::clone (std::shared_ptr<MidiSource> newsrc, ThawList* tl) const
 	plist.add (Properties::layer, 0);
 
 	std::shared_ptr<MidiRegion> ret (std::dynamic_pointer_cast<MidiRegion> (RegionFactory::create (newsrc, plist, true, tl)));
+	if (ret && _has_note_meta.load (std::memory_order_relaxed)) {
+		RCUWriter<NoteMetaList> w (ret->_note_meta);
+		std::shared_ptr<NoteMetaList> copy = w.get_copy ();
+		*copy = *_note_meta.reader ();
+		ret->_has_note_meta.store (!copy->empty (), std::memory_order_relaxed);
+	}
 
 	return ret;
 }
@@ -281,10 +415,31 @@ MidiRegion::_read_at (const SourceList&              /*srcs*/,
 
 	/* This call reads events from a source and writes them to `dst' timed in session samples */
 
+	const timepos_t src_origin = position().earlier (_start.val());
+	if (_has_note_meta.load (std::memory_order_relaxed)) {
+		NoteChanceSink sink (dst, _note_meta.reader (), src_origin.beats (), id ().counter (),
+		                     _suppressed_lo, _suppressed_hi, _note_rng_counter);
+		if (src->midi_read (
+			    lm,
+			    sink,
+			    src_origin,
+			    _start.val() + internal_offset,
+			    to_read,
+			    loop_range,
+			    cursor,
+			    tracker,
+			    filter,
+			    _filtered_parameters
+			    ) != to_read) {
+			return timecnt_t(); /* "read nothing" */
+		}
+		return to_read;
+	}
+
 	if (src->midi_read (
 		    lm, // source lock
 		    dst, // destination buffer
-		    position().earlier (_start.val()), // start position of the source on timeline
+		    src_origin, // start position of the source on timeline
 		    _start.val() + internal_offset, // where to start reading in the source
 		    to_read, // read duration in samples
 		    loop_range,
@@ -477,17 +632,36 @@ MidiRegion::render_range (Evoral::EventSink<samplepos_t>& dst,
 
 	emit_discrete_region_start_controls (dst, src, source_position (), read_start, filter, _filtered_parameters);
 
-	src->midi_read (
-		lm, // source lock
-		dst, // destination buffer
-		source_position(), // start position of the source in session samples
-		read_start,
-		read_length,
-		0,
-		cursor,
-		&tracker,
-		filter,
-		_filtered_parameters);
+	if (_has_note_meta.load (std::memory_order_relaxed)) {
+		uint64_t r_sup_lo[16] = {0};
+		uint64_t r_sup_hi[16] = {0};
+		std::atomic<uint64_t> r_cnt (1);
+		NoteChanceSink sink (dst, _note_meta.reader (), source_position ().beats (), id ().counter (),
+		                     r_sup_lo, r_sup_hi, r_cnt);
+		src->midi_read (
+			lm,
+			sink,
+			source_position (),
+			read_start,
+			read_length,
+			0,
+			cursor,
+			&tracker,
+			filter,
+			_filtered_parameters);
+	} else {
+		src->midi_read (
+			lm, // source lock
+			dst, // destination buffer
+			source_position(), // start position of the source in session samples
+			read_start,
+			read_length,
+			0,
+			cursor,
+			&tracker,
+			filter,
+			_filtered_parameters);
+	}
 
 	/* resolve any notes that were "cut off" by the end of the region. The
 	 * Note-Off's get inserted at the end of the region
@@ -503,7 +677,20 @@ MidiRegion::render_range (Evoral::EventSink<samplepos_t>& dst,
 XMLNode&
 MidiRegion::state () const
 {
-	return Region::state ();
+	XMLNode& node (Region::state ());
+	std::shared_ptr<NoteMetaList const> metas = _note_meta.reader ();
+	if (metas && !metas->empty ()) {
+		XMLNode* list_node = node.add_child (X_("NoteMetaList"));
+		for (auto const& m : *metas) {
+			XMLNode* mn = list_node->add_child (X_("NoteMeta"));
+			mn->set_property (X_("ticks"), m.beat_ticks);
+			mn->set_property (X_("pitch"), (unsigned int)m.pitch);
+			mn->set_property (X_("channel"), (unsigned int)m.channel);
+			mn->set_property (X_("probability"), m.probability);
+			mn->set_property (X_("vel-range"), (int)m.vel_range);
+		}
+	}
+	return node;
 }
 
 int
@@ -516,7 +703,102 @@ MidiRegion::set_state (const XMLNode& node, int version)
 		override_opaqueness (false);
 	}
 
+	{
+		RCUWriter<NoteMetaList> w (_note_meta);
+		std::shared_ptr<NoteMetaList> list = w.get_copy ();
+		list->clear ();
+		if (XMLNode const* lnode = node.child (X_("NoteMetaList"))) {
+			for (auto const* mn : lnode->children ()) {
+				if (mn->name () != X_("NoteMeta")) {
+					continue;
+				}
+				NoteMeta m;
+				unsigned int pitch = 60, ch = 0;
+				int vr = 0;
+				mn->get_property (X_("ticks"), m.beat_ticks);
+				mn->get_property (X_("pitch"), pitch);
+				mn->get_property (X_("channel"), ch);
+				mn->get_property (X_("probability"), m.probability);
+				mn->get_property (X_("vel-range"), vr);
+				m.pitch       = static_cast<uint8_t> (std::min (127u, pitch));
+				m.channel     = static_cast<uint8_t> (std::min (15u, ch));
+				m.probability = std::max (0.0f, std::min (1.0f, m.probability));
+				m.vel_range   = static_cast<int8_t> (std::max (-127, std::min (127, vr)));
+				list->push_back (m);
+			}
+		}
+		_has_note_meta.store (!list->empty (), std::memory_order_relaxed);
+	}
+
 	return ret;
+}
+
+void
+MidiRegion::set_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel, float probability, int8_t vel_range)
+{
+	probability = std::max (0.0f, std::min (1.0f, probability));
+	const int vr = std::max (-127, std::min (127, (int)vel_range));
+	const bool is_default = (std::fabs (probability - 1.0f) < 1e-5f && vr == 0);
+	{
+		RCUWriter<NoteMetaList> w (_note_meta);
+		std::shared_ptr<NoteMetaList> list = w.get_copy ();
+		auto it = std::find_if (list->begin (), list->end (), [&] (NoteMeta const& m) {
+			return m.channel == channel && m.pitch == pitch && std::llabs (m.beat_ticks - beat_ticks) <= 4;
+		});
+		if (is_default) {
+			if (it != list->end ()) {
+				list->erase (it);
+			}
+		} else if (it != list->end ()) {
+			it->beat_ticks  = beat_ticks;
+			it->probability = probability;
+			it->vel_range   = static_cast<int8_t> (vr);
+		} else {
+			NoteMeta m;
+			m.beat_ticks  = beat_ticks;
+			m.pitch       = pitch;
+			m.channel     = channel;
+			m.probability = probability;
+			m.vel_range   = static_cast<int8_t> (vr);
+			list->push_back (m);
+		}
+		_has_note_meta.store (!list->empty (), std::memory_order_relaxed);
+	}
+	_session.set_dirty ();
+}
+
+bool
+MidiRegion::get_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel, float& probability, int8_t& vel_range) const
+{
+	std::shared_ptr<NoteMetaList const> list = _note_meta.reader ();
+	if (!list || list->empty ()) {
+		probability = 1.0f;
+		vel_range   = 0;
+		return false;
+	}
+	for (auto const& m : *list) {
+		if (m.channel == channel && m.pitch == pitch && std::llabs (m.beat_ticks - beat_ticks) <= 4) {
+			probability = m.probability;
+			vel_range   = m.vel_range;
+			return true;
+		}
+	}
+	probability = 1.0f;
+	vel_range   = 0;
+	return false;
+}
+
+void
+MidiRegion::clear_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel)
+{
+	set_note_meta (beat_ticks, pitch, channel, 1.0f, 0);
+}
+
+std::vector<MidiRegion::NoteMeta>
+MidiRegion::note_metas () const
+{
+	std::shared_ptr<NoteMetaList const> list = _note_meta.reader ();
+	return list ? *list : std::vector<NoteMeta> ();
 }
 
 void

@@ -1,0 +1,484 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Session version="7004" session-range-is-free="1" id-counter="355" name-counter="1" event-counter="0" vca-counter="1">
+  <ProgramVersion created-with="HypnoMix Studio 0.6.0" modified-with="HypnoMix Studio 0.6.0" />
+  <description>Full band recording and mixing starter (115 BPM): Drums, Bass, Guitar L/R, Keys, Lead Vocal, and Reverb Bus.</description>
+  <Config>
+    <Option name="use-region-fades" value="1" />
+    <Option name="use-transport-fades" value="1" />
+    <Option name="use-monitor-fades" value="1" />
+    <Option name="native-file-data-format" value="FormatFloat" />
+    <Option name="native-file-header-format" value="WAVE" />
+    <Option name="auto-input" value="1" />
+  </Config>
+  <Metadata />
+  <Sources />
+  <Regions />
+  <Locations>
+    <Location id="100" name="session" start="a0" end="a0" flags="IsSessionRange" locked="0" timestamp="0" cue="0" />
+  </Locations>
+  <Bundles />
+  <VCAManager />
+  <Routes>
+    <Route version="7004" id="101" name="Master" default-type="audio" strict-io="1" active="1" denormal-protection="0" meter-point="MeterOutput" disk-io-point="DiskIOPreFader" meter-type="MeterK14" volume-applies-to-output="1">
+      <PresentationInfo order="0" flags="MasterOut,OrderSet" color="0" />
+      <Controllable name="solo" id="102" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="103" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="104" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Master" id="105" direction="Input" default-type="audio">
+        <Port name="Master/audio_in 1" type="audio" direction="Input">
+          <Connection other="Drums/audio_out 1" />
+          <Connection other="Bass/audio_out 1" />
+          <Connection other="Guitar L/audio_out 1" />
+          <Connection other="Guitar R/audio_out 1" />
+          <Connection other="Keys/audio_out 1" />
+          <Connection other="Lead Vocal/audio_out 1" />
+          <Connection other="Reverb Bus/audio_out 1" />
+        </Port>
+        <Port name="Master/audio_in 2" type="audio" direction="Input">
+          <Connection other="Drums/audio_out 2" />
+          <Connection other="Bass/audio_out 2" />
+          <Connection other="Guitar L/audio_out 2" />
+          <Connection other="Guitar R/audio_out 2" />
+          <Connection other="Keys/audio_out 2" />
+          <Connection other="Lead Vocal/audio_out 2" />
+          <Connection other="Reverb Bus/audio_out 2" />
+        </Port>
+      </IO>
+      <IO name="Master" id="106" direction="Output" default-type="audio">
+        <Port name="Master/audio_out 1" type="audio" direction="Output">
+          <Connection other="system:playback_1" />
+        </Port>
+        <Port name="Master/audio_out 2" type="audio" direction="Output">
+          <Connection other="system:playback_2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="107" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="108" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="109" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="110" flags="" value="0.5" />
+        <Controllable name="pan-width" id="111" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="112" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="113" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="114" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="115" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="116" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="117" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="118" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="119" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="120" name="meter-Master" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="121" name="Master" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Master" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+    </Route>
+    <Route version="7004" id="122" name="Drums" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="123" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="1" flags="AudioTrack,OrderSet" color="3816816639" />
+      <Controllable name="solo" id="124" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="125" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="126" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Drums" id="127" direction="Input" default-type="audio">
+        <Port name="Drums/audio_in 1" type="audio" direction="Input" />
+        <Port name="Drums/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Drums" id="128" direction="Output" default-type="audio">
+        <Port name="Drums/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Drums/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="129" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="130" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="131" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="132" flags="" value="0.5" />
+        <Controllable name="pan-width" id="133" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="134" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="135" name="recorder:Drums" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="136" name="player:Drums" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="137" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="138" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="139" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="140" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="141" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="142" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="143" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="144" name="meter-Drums" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="145" name="Drums" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Drums" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="146" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="147" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="148" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="149" name="Bass" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="150" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="2" flags="AudioTrack,OrderSet" color="1111638527" />
+      <Controllable name="solo" id="151" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="152" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="153" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Bass" id="154" direction="Input" default-type="audio">
+        <Port name="Bass/audio_in 1" type="audio" direction="Input" />
+        <Port name="Bass/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Bass" id="155" direction="Output" default-type="audio">
+        <Port name="Bass/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Bass/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="156" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="157" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="158" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="159" flags="" value="0.5" />
+        <Controllable name="pan-width" id="160" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="161" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="162" name="recorder:Bass" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="163" name="player:Bass" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="164" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="165" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="166" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="167" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="168" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="169" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="170" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="171" name="meter-Bass" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="172" name="Bass" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Bass" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="173" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="174" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="175" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="176" name="Guitar L" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="177" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="3" flags="AudioTrack,OrderSet" color="3984588799" />
+      <Controllable name="solo" id="178" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="179" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="180" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Guitar L" id="181" direction="Input" default-type="audio">
+        <Port name="Guitar L/audio_in 1" type="audio" direction="Input" />
+        <Port name="Guitar L/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Guitar L" id="182" direction="Output" default-type="audio">
+        <Port name="Guitar L/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Guitar L/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="183" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="184" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="185" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="186" flags="" value="0.5" />
+        <Controllable name="pan-width" id="187" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="188" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="189" name="recorder:Guitar L" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="190" name="player:Guitar L" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="191" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="192" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="193" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="194" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="195" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="196" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="197" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="198" name="meter-Guitar L" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="199" name="Guitar L" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Guitar L" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="200" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="201" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="202" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="203" name="Guitar R" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="204" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="4" flags="AudioTrack,OrderSet" color="3984588799" />
+      <Controllable name="solo" id="205" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="206" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="207" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Guitar R" id="208" direction="Input" default-type="audio">
+        <Port name="Guitar R/audio_in 1" type="audio" direction="Input" />
+        <Port name="Guitar R/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Guitar R" id="209" direction="Output" default-type="audio">
+        <Port name="Guitar R/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Guitar R/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="210" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="211" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="212" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="213" flags="" value="0.5" />
+        <Controllable name="pan-width" id="214" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="215" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="216" name="recorder:Guitar R" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="217" name="player:Guitar R" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="218" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="219" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="220" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="221" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="222" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="223" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="224" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="225" name="meter-Guitar R" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="226" name="Guitar R" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Guitar R" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="227" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="228" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="229" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="230" name="Keys" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="231" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="5" flags="AudioTrack,OrderSet" color="1120665599" />
+      <Controllable name="solo" id="232" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="233" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="234" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Keys" id="235" direction="Input" default-type="audio">
+        <Port name="Keys/audio_in 1" type="audio" direction="Input" />
+        <Port name="Keys/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Keys" id="236" direction="Output" default-type="audio">
+        <Port name="Keys/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Keys/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="237" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="238" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="239" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="240" flags="" value="0.5" />
+        <Controllable name="pan-width" id="241" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="242" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="243" name="recorder:Keys" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="244" name="player:Keys" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="245" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="246" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="247" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="248" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="249" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="250" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="251" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="252" name="meter-Keys" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="253" name="Keys" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Keys" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="254" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="255" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="256" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="257" name="Lead Vocal" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak" audio-playlist="258" alignment-choice="Automatic" mode="Normal">
+      <PresentationInfo order="6" flags="AudioTrack,OrderSet" color="4127195391" />
+      <Controllable name="solo" id="259" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="260" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="261" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Lead Vocal" id="262" direction="Input" default-type="audio">
+        <Port name="Lead Vocal/audio_in 1" type="audio" direction="Input" />
+        <Port name="Lead Vocal/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Lead Vocal" id="263" direction="Output" default-type="audio">
+        <Port name="Lead Vocal/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Lead Vocal/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="264" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="265" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="266" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="267" flags="" value="0.5" />
+        <Controllable name="pan-width" id="268" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="269" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="270" name="recorder:Lead Vocal" active="1" user-latency="0" use-user-latency="0" type="diskwriter" record-safe="0" />
+      <Processor id="271" name="player:Lead Vocal" active="1" user-latency="0" use-user-latency="0" type="diskreader" />
+      <Processor id="272" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="273" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="274" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="275" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="276" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="277" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="278" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="279" name="meter-Lead Vocal" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="280" name="Lead Vocal" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Lead Vocal" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+      <Controllable name="monitor" id="281" flags="RealTime" value="0" monitoring="" />
+      <Controllable name="rec-safe" id="282" flags="Toggle,RealTime" value="0" />
+      <Controllable name="rec-enable" id="283" flags="Toggle,RealTime" value="0" />
+    </Route>
+    <Route version="7004" id="284" name="Reverb Bus" default-type="audio" strict-io="0" active="1" denormal-protection="0" meter-point="MeterPostFader" disk-io-point="DiskIOPreFader" meter-type="MeterPeak">
+      <PresentationInfo order="7" flags="AudioBus,OrderSet" color="2223277055" />
+      <Controllable name="solo" id="285" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="286" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="287" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Reverb Bus" id="288" direction="Input" default-type="audio">
+        <Port name="Reverb Bus/audio_in 1" type="audio" direction="Input" />
+        <Port name="Reverb Bus/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Reverb Bus" id="289" direction="Output" default-type="audio">
+        <Port name="Reverb Bus/audio_out 1" type="audio" direction="Output">
+          <Connection other="Master/audio_in 1" />
+        </Port>
+        <Port name="Reverb Bus/audio_out 2" type="audio" direction="Output">
+          <Connection other="Master/audio_in 2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="290" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="291" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="292" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="293" flags="" value="0.5" />
+        <Controllable name="pan-width" id="294" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="295" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="296" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="297" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="298" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="299" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="300" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="301" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="302" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="303" name="meter-Reverb Bus" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="304" name="Reverb Bus" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Reverb Bus" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+    </Route>
+  </Routes>
+  <Playlists>
+    <Playlist id="123" name="Drums.1" type="audio" orig-track-id="122" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+    <Playlist id="150" name="Bass.1" type="audio" orig-track-id="149" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+    <Playlist id="177" name="Guitar L.1" type="audio" orig-track-id="176" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+    <Playlist id="204" name="Guitar R.1" type="audio" orig-track-id="203" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+    <Playlist id="231" name="Keys.1" type="audio" orig-track-id="230" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+    <Playlist id="258" name="Lead Vocal.1" type="audio" orig-track-id="257" pgroup-id="" shared-with-ids="" frozen="0" combine-ops="0" />
+  </Playlists>
+  <UnusedPlaylists />
+  <RouteGroups />
+  <Speakers>
+    <Speaker azimuth="240" elevation="0" distance="1" />
+    <Speaker azimuth="120" elevation="0" distance="1" />
+  </Speakers>
+  <TempoMap superclocks-per-second="282240000">
+    <Tempos>
+      <Tempo npm="115" enpm="115" note-type="4" type="Constant" locked-to-meter="0" continuing="0" active="1" sclock="0" quarters="0:0" bbt="1|1|0" omega="0" />
+    </Tempos>
+    <Meters>
+      <Meter note-value="4" divisions-per-bar="4" sclock="0" quarters="0:0" bbt="1|1|0" />
+    </Meters>
+    <MusicTimes />
+  </TempoMap>
+</Session>

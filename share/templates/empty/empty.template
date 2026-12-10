@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Session version="7004" session-range-is-free="1" id-counter="172" name-counter="1" event-counter="0" vca-counter="1">
+  <ProgramVersion created-with="HypnoMix Studio 0.6.0" modified-with="HypnoMix Studio 0.6.0" />
+  <description>Empty stereo session with Master bus at 120 BPM.</description>
+  <Config>
+    <Option name="use-region-fades" value="1" />
+    <Option name="use-transport-fades" value="1" />
+    <Option name="use-monitor-fades" value="1" />
+    <Option name="native-file-data-format" value="FormatFloat" />
+    <Option name="native-file-header-format" value="WAVE" />
+    <Option name="auto-input" value="1" />
+  </Config>
+  <Metadata />
+  <Sources />
+  <Regions />
+  <Locations>
+    <Location id="100" name="session" start="a0" end="a0" flags="IsSessionRange" locked="0" timestamp="0" cue="0" />
+  </Locations>
+  <Bundles />
+  <VCAManager />
+  <Routes>
+    <Route version="7004" id="101" name="Master" default-type="audio" strict-io="1" active="1" denormal-protection="0" meter-point="MeterOutput" disk-io-point="DiskIOPreFader" meter-type="MeterK14" volume-applies-to-output="1">
+      <PresentationInfo order="0" flags="MasterOut,OrderSet" color="0" />
+      <Controllable name="solo" id="102" flags="Toggle,RealTime" value="0" self-solo="0" soloed-by-upstream="0" soloed-by-downstream="0" />
+      <Controllable name="solo-iso" id="103" flags="Toggle,RealTime" value="0" solo-isolated="0" />
+      <Controllable name="solo-safe" id="104" flags="Toggle" value="0" solo-safe="0" />
+      <IO name="Master" id="105" direction="Input" default-type="audio">
+        <Port name="Master/audio_in 1" type="audio" direction="Input" />
+        <Port name="Master/audio_in 2" type="audio" direction="Input" />
+      </IO>
+      <IO name="Master" id="106" direction="Output" default-type="audio">
+        <Port name="Master/audio_out 1" type="audio" direction="Output">
+          <Connection other="system:playback_1" />
+        </Port>
+        <Port name="Master/audio_out 2" type="audio" direction="Output">
+          <Connection other="system:playback_2" />
+        </Port>
+      </IO>
+      <MuteMaster mute-point="PostFader,Listen,Main,SurroundSend" muted="0" />
+      <Controllable name="mute" id="107" flags="Toggle,RealTime" value="0" />
+      <Controllable name="phase" id="108" flags="Toggle" value="0" phase-invert="00" />
+      <Automation>
+        <AutomationList automation-id="mute" id="109" interpolation-style="Discrete" time-domain="AudioTime" state="Off" />
+      </Automation>
+      <Pannable>
+        <Controllable name="pan-azimuth" id="110" flags="" value="0.5" />
+        <Controllable name="pan-width" id="111" flags="" value="1" />
+        <Automation>
+          <AutomationList automation-id="pan-azimuth" id="112" interpolation-style="Linear" time-domain="AudioTime" state="Off" />
+        </Automation>
+      </Pannable>
+      <Processor id="113" name="Polarity" active="1" user-latency="0" use-user-latency="0" type="polarity" />
+      <Processor id="114" name="Amp" active="1" user-latency="0" use-user-latency="0" type="trim">
+        <Automation>
+          <AutomationList automation-id="trim" id="115" interpolation-style="Logarithmic" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="trimcontrol" id="116" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="117" name="Amp" active="1" user-latency="0" use-user-latency="0" type="amp">
+        <Automation>
+          <AutomationList automation-id="gain" id="118" interpolation-style="Exponential" time-domain="AudioTime" state="Off" />
+        </Automation>
+        <Controllable name="gaincontrol" id="119" flags="GainLike" value="1" />
+      </Processor>
+      <Processor id="120" name="meter-Master" active="1" user-latency="0" use-user-latency="0" type="meter" />
+      <Processor id="121" name="Master" active="1" user-latency="0" use-user-latency="0" own-input="1" own-output="0" output="Master" type="main-outs" role="Main">
+        <PannerShell bypassed="0" user-panner="" linked-to-route="1" />
+      </Processor>
+      <Slavable />
+    </Route>
+  </Routes>
+  <Playlists />
+  <UnusedPlaylists />
+  <RouteGroups />
+  <Speakers>
+    <Speaker azimuth="240" elevation="0" distance="1" />
+    <Speaker azimuth="120" elevation="0" distance="1" />
+  </Speakers>
+  <TempoMap superclocks-per-second="282240000">
+    <Tempos>
+      <Tempo npm="120" enpm="120" note-type="4" type="Constant" locked-to-meter="0" continuing="0" active="1" sclock="0" quarters="0:0" bbt="1|1|0" omega="0" />
+    </Tempos>
+    <Meters>
+      <Meter note-value="4" divisions-per-bar="4" sclock="0" quarters="0:0" bbt="1|1|0" />
+    </Meters>
+    <MusicTimes />
+  </TempoMap>
+</Session>

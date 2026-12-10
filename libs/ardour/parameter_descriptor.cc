@@ -102,8 +102,11 @@ ParameterDescriptor::ParameterDescriptor(const Evoral::Parameter& parameter)
 		break;
 	case FadeInAutomation:
 	case FadeOutAutomation:
-	case EnvelopeAutomation:
 		upper  = 2.0f;
+		normal = 1.0f;
+		break;
+	case EnvelopeAutomation:
+		upper  = 4.0f; /* HypnoMix 0.6.0: support -inf..+12.04 dB clip gain envelopes */
 		normal = 1.0f;
 		break;
 	case PanSurroundX:

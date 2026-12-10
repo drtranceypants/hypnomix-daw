@@ -1196,6 +1196,34 @@ public:
 
 	std::shared_ptr<IO> click_io() { return _click_io; }
 	std::shared_ptr<Amp> click_gain() { return _click_gain; }
+	bool set_click_sound_preset (std::string const & preset);
+	std::string click_sound_preset () const { return _click_sound_preset; }
+	void set_click_subdivision (uint32_t div);
+	uint32_t click_subdivision () const { return _click_subdivision.load (std::memory_order_relaxed); }
+
+	/* HypnoMix 0.6.0: Native Crossfader */
+	enum CrossfaderCurve {
+		CrossfadeConstantPower = 0,
+		CrossfadeLinear        = 1,
+		CrossfadeTransition    = 2,
+		CrossfadeCut           = 3
+	};
+	void            set_crossfader (float position, CrossfaderCurve curve);
+	void            set_crossfader_position (float position);
+	void            set_crossfader_curve (CrossfaderCurve curve);
+	float           crossfader_position () const { return _xfade_position.load (std::memory_order_relaxed); }
+	CrossfaderCurve crossfader_curve () const { return static_cast<CrossfaderCurve> (_xfade_curve.load (std::memory_order_relaxed)); }
+	float           crossfader_gain_for (int assign) const;
+
+	/* HypnoMix 0.6.0: Reduced Latency When Monitoring */
+	void set_reduced_latency_monitoring (bool yn);
+	bool reduced_latency_monitoring () const { return _reduced_latency_monitoring.load (std::memory_order_relaxed); }
+
+	/* HypnoMix 0.6.0: MIDI Record Quantize */
+	void   set_record_quantize (bool enabled, double grid_beats, double strength);
+	bool   record_quantize_enabled () const { return _record_quantize_enabled; }
+	double record_quantize_grid_beats () const { return _record_quantize_grid_beats; }
+	double record_quantize_strength () const { return _record_quantize_strength; }
 
 	/* disk, buffer loads */
 
@@ -2270,6 +2298,14 @@ private:
 	Click* get_click();
 	samplepos_t _clicks_cleared;
 	samplecnt_t _count_in_samples;
+	std::string _click_sound_preset;
+	std::atomic<uint32_t> _click_subdivision;
+	std::atomic<float> _xfade_position;
+	std::atomic<int>   _xfade_curve;
+	std::atomic<bool>  _reduced_latency_monitoring;
+	bool               _record_quantize_enabled;
+	double             _record_quantize_grid_beats;
+	double             _record_quantize_strength;
 	void setup_click_sounds (int which);
 	void setup_click_sounds (Sample**, Sample const *, samplecnt_t*, samplecnt_t, std::string const &);
 	void clear_clicks ();

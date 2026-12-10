@@ -1,0 +1,110 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<urn:hypnomix:maintainer>
+    a foaf:Person ;
+    foaf:name "HypnoMix" .
+
+<urn:hypnomix:tuner>
+    a lv2:Plugin, doap:Project, lv2:AnalyserPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "A4 Reference" ;
+        lv2:symbol "a4_ref" ;
+        lv2:default 440.0 ;
+        lv2:minimum 415.0 ;
+        lv2:maximum 465.0 ;
+        unit:unit unit:hz ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Frequency" ;
+        lv2:symbol "freq_hz" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 4000.0 ;
+        unit:unit unit:hz ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "MIDI Note" ;
+        lv2:symbol "midi_note" ;
+        lv2:default -1.0 ;
+        lv2:minimum -1.0 ;
+        lv2:maximum 127.0 ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Cents" ;
+        lv2:symbol "cents" ;
+        lv2:default 0.0 ;
+        lv2:minimum -50.0 ;
+        lv2:maximum 50.0 ;
+        unit:unit unit:cent ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Confidence" ;
+        lv2:symbol "confidence" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 6 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 7 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 8 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 9 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+Real-time YIN autocorrelation chromatic tuner with configurable A4 reference (415-465 Hz),
+reporting detected frequency, nearest MIDI note, cents deviation (-50..+50), and tracking
+confidence with zero-latency bit-exact stereo audio pass-through.
+""" ;
+
+    doap:name "HypnoMix Tuner" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:maintainer> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

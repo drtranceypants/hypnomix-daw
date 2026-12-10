@@ -22,7 +22,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <vector>
+
+#include "pbd/rcu.h"
 
 #include "temporal/beats.h"
 #include "temporal/range.h"
@@ -122,6 +126,20 @@ class LIBARDOUR_API MidiRegion : public Region
 	void start_domain_bounce (Temporal::DomainBounceInfo&);
 	void finish_domain_bounce (Temporal::DomainBounceInfo&);
 
+	/* HypnoMix 0.6.0: per-note probability (chance 0..1) and velocity range (-127..+127) */
+	struct NoteMeta {
+		int64_t beat_ticks  = 0;
+		uint8_t pitch       = 60;
+		uint8_t channel     = 0;
+		float   probability = 1.0f;
+		int8_t  vel_range   = 0;
+	};
+	void set_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel, float probability, int8_t vel_range);
+	bool get_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel, float& probability, int8_t& vel_range) const;
+	void clear_note_meta (int64_t beat_ticks, uint8_t pitch, uint8_t channel);
+	std::vector<NoteMeta> note_metas () const;
+	bool has_note_meta () const { return _has_note_meta.load (std::memory_order_relaxed); }
+
   protected:
 
 	virtual bool can_trim_start_before_source_start () const {
@@ -164,6 +182,12 @@ class LIBARDOUR_API MidiRegion : public Region
 	PBD::ScopedConnection _source_connection;
 	PBD::ScopedConnection _model_contents_connection;
 	bool _ignore_shift;
+	typedef std::vector<NoteMeta> NoteMetaList;
+	SerializedRCUManager<NoteMetaList> _note_meta;
+	std::atomic<bool>                  _has_note_meta;
+	mutable uint64_t                   _suppressed_lo[16];
+	mutable uint64_t                   _suppressed_hi[16];
+	mutable std::atomic<uint64_t>      _note_rng_counter;
 };
 
 } /* namespace ARDOUR */

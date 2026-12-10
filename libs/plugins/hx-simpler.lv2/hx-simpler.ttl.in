@@ -4,6 +4,7 @@
 @prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
 @prefix midi:  <http://lv2plug.in/ns/ext/midi#> .
 @prefix patch: <http://lv2plug.in/ns/ext/patch#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
 @prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix state: <http://lv2plug.in/ns/ext/state#> .
@@ -226,4 +227,118 @@
 		lv2:minimum 1 ;
 		lv2:maximum 96 ;
 		lv2:portProperty lv2:integer ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 22 ;
+		lv2:symbol "transpose" ;
+		lv2:name "Transpose" ;
+		lv2:default 0 ;
+		lv2:minimum -48 ;
+		lv2:maximum 48 ;
+		lv2:portProperty lv2:integer ;
+		units:unit units:semitone12TET ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 23 ;
+		lv2:symbol "detune" ;
+		lv2:name "Detune" ;
+		lv2:default 0.0 ;
+		lv2:minimum -50.0 ;
+		lv2:maximum 50.0 ;
+		units:unit units:cent ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 24 ;
+		lv2:symbol "vel_vol" ;
+		lv2:name "Vel > Vol" ;
+		lv2:default 100.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 100.0 ;
+		units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 25 ;
+		lv2:symbol "filter_drive" ;
+		lv2:name "Filter Drive" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 24.0 ;
+		units:unit units:db ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 26 ;
+		lv2:symbol "lfo_rate" ;
+		lv2:name "LFO Rate" ;
+		lv2:default 2.0 ;
+		lv2:minimum 0.05 ;
+		lv2:maximum 30.0 ;
+		units:unit units:hz ;
+		lv2:portProperty pprop:logarithmic ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 27 ;
+		lv2:symbol "lfo_depth" ;
+		lv2:name "LFO Depth" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 1.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 28 ;
+		lv2:symbol "lfo_target" ;
+		lv2:name "LFO Target" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 3 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Pitch" ; rdf:value 0 ] ;
+		lv2:scalePoint [ rdfs:label "Filter" ; rdf:value 1 ] ;
+		lv2:scalePoint [ rdfs:label "Volume" ; rdf:value 2 ] ;
+		lv2:scalePoint [ rdfs:label "Pan" ; rdf:value 3 ] ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 29 ;
+		lv2:symbol "pitch_env_amt" ;
+		lv2:name "Pitch Env Amount" ;
+		lv2:default 0.0 ;
+		lv2:minimum -48.0 ;
+		lv2:maximum 48.0 ;
+		units:unit units:semitone12TET ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 30 ;
+		lv2:symbol "pitch_env_decay" ;
+		lv2:name "Pitch Env Decay" ;
+		lv2:default 0.15 ;
+		lv2:minimum 0.005 ;
+		lv2:maximum 5.0 ;
+		units:unit units:s ;
+		lv2:portProperty pprop:logarithmic ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 31 ;
+		lv2:symbol "oneshot_fade_in" ;
+		lv2:name "One-Shot Fade In" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 5.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 32 ;
+		lv2:symbol "oneshot_fade_out" ;
+		lv2:name "One-Shot Fade Out" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 5.0 ;
+		units:unit units:s ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 33 ;
+		lv2:symbol "snap" ;
+		lv2:name "Snap Zero-Cross" ;
+		lv2:default 0 ;
+		lv2:minimum 0 ;
+		lv2:maximum 1 ;
+		lv2:portProperty lv2:integer , lv2:toggled ;
 	] .

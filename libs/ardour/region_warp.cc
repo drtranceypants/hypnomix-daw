@@ -37,15 +37,20 @@
 #include <glib/gstdio.h>
 
 #include <rubberband/RubberBandStretcher.h>
+#ifdef HAVE_AUBIO4
+#include <aubio/aubio.h>
+#endif
 
 #include "pbd/basename.h"
 #include "pbd/error.h"
+#include "pbd/memento_command.h"
 #include "pbd/stateful_diff_command.h"
 #include "pbd/xml++.h"
 
 #include "ardour/audiofilesource.h"
 #include "ardour/audioregion.h"
 #include "ardour/audiosource.h"
+#include "ardour/automation_list.h"
 #include "ardour/playlist.h"
 #include "ardour/region_factory.h"
 #include "ardour/region_warp.h"
@@ -480,6 +485,16 @@ ARDOUR::warp_mode_name (WarpMode m)
 			return "crisp";
 		case WarpRepitch:
 			return "repitch";
+		case WarpBeats:
+			return "beats";
+		case WarpTones:
+			return "tones";
+		case WarpTexture:
+			return "texture";
+		case WarpComplex:
+			return "complex";
+		case WarpComplexPro:
+			return "complex_pro";
 		default:
 			return "smooth";
 	}
@@ -498,6 +513,16 @@ ARDOUR::warp_mode_from_name (string const& n, WarpMode& m)
 		m = WarpCrisp;
 	} else if (l == "repitch" || l == "re-pitch") {
 		m = WarpRepitch;
+	} else if (l == "beats") {
+		m = WarpBeats;
+	} else if (l == "tones") {
+		m = WarpTones;
+	} else if (l == "texture") {
+		m = WarpTexture;
+	} else if (l == "complex") {
+		m = WarpComplex;
+	} else if (l == "complex_pro" || l == "complexpro" || l == "complex pro") {
+		m = WarpComplexPro;
 	} else {
 		return false;
 	}
@@ -593,10 +618,22 @@ WarpSpec::clip_beat (double s, double rate) const
 	return x.beat + (s - x.source) * (y.beat - x.beat) / (y.source - x.source);
 }
 
+bool
+WarpSpec::has_pitch () const
+{
+	return std::fabs (semitones) > 1e-6 || std::fabs (cents) > 1e-6;
+}
+
+bool
+WarpSpec::is_empty () const
+{
+	return anchors.empty () && !follow && !has_pitch ();
+}
+
 string
 WarpSpec::to_string () const
 {
-	if (anchors.empty () && !follow) {
+	if (is_empty ()) {
 		return string ();
 	}
 	std::ostringstream o;
@@ -616,6 +653,24 @@ WarpSpec::to_string () const
 		for (size_t i = 0; i < anchors.size (); ++i) {
 			o << (i ? "," : "") << anchors[i].natural << ":" << anchors[i].source;
 		}
+	}
+	if (std::fabs (semitones) > 1e-6) {
+		o << ";semi=" << fmt_double (semitones);
+	}
+	if (std::fabs (cents) > 1e-6) {
+		o << ";cents=" << fmt_double (cents);
+	}
+	if (std::fabs (formants - 100.0) > 1e-6) {
+		o << ";formants=" << fmt_double (formants);
+	}
+	if (!preserve.empty () && preserve != "transients") {
+		o << ";preserve=" << preserve;
+	}
+	if (std::fabs (transient_envelope - 100.0) > 1e-6) {
+		o << ";tenv=" << fmt_double (transient_envelope);
+	}
+	if (!transient_loop.empty () && transient_loop != "off") {
+		o << ";tloop=" << transient_loop;
 	}
 	return o.str ();
 }
@@ -653,6 +708,26 @@ WarpSpec::parse (string const& str, WarpSpec& out)
 			if (!parse_double (v, out.sref)) {
 				return false;
 			}
+		} else if (k == "semi") {
+			if (!parse_double (v, out.semitones)) {
+				return false;
+			}
+		} else if (k == "cents") {
+			if (!parse_double (v, out.cents)) {
+				return false;
+			}
+		} else if (k == "formants") {
+			if (!parse_double (v, out.formants)) {
+				return false;
+			}
+		} else if (k == "preserve") {
+			out.preserve = v;
+		} else if (k == "tenv") {
+			if (!parse_double (v, out.transient_envelope)) {
+				return false;
+			}
+		} else if (k == "tloop") {
+			out.transient_loop = v;
 		} else if (k == "a" || k == "b") {
 			vector<string> pts = split (v, ',');
 			for (size_t j = 0; j < pts.size (); ++j) {
@@ -679,13 +754,16 @@ WarpSpec::parse (string const& str, WarpSpec& out)
 	if (!(out.bpm > 0)) {
 		return false;
 	}
-	return !out.anchors.empty () || out.follow;
+	return !out.is_empty ();
 }
 
 bool
 WarpSpec::operator== (WarpSpec const& o) const
 {
-	return mode == o.mode && anchors == o.anchors && follow == o.follow && bpm == o.bpm && qref == o.qref && sref == o.sref && beats == o.beats;
+	return mode == o.mode && anchors == o.anchors && follow == o.follow && bpm == o.bpm && qref == o.qref && sref == o.sref && beats == o.beats &&
+	       std::fabs (semitones - o.semitones) <= 1e-6 && std::fabs (cents - o.cents) <= 1e-6 &&
+	       std::fabs (formants - o.formants) <= 1e-6 && preserve == o.preserve &&
+	       std::fabs (transient_envelope - o.transient_envelope) <= 1e-6 && transient_loop == o.transient_loop;
 }
 
 bool
@@ -722,8 +800,24 @@ RegionWarp::set_live (std::shared_ptr<AudioRegion> region, WarpSpec const& spec,
 		len = std::min<samplecnt_t> (len, orig[c]->length ().samples ());
 	}
 
-	const bool empty = spec.anchors.empty () && !spec.follow;
+	const bool empty = spec.is_empty ();
 	if (!empty) {
+		if (spec.semitones < -48.0 || spec.semitones > 48.0 || !std::isfinite (spec.semitones)) {
+			err = "semitones must be between -48 and +48";
+			return std::shared_ptr<AudioRegion> ();
+		}
+		if (spec.cents < -50.0 || spec.cents > 50.0 || !std::isfinite (spec.cents)) {
+			err = "cents must be between -50 and +50";
+			return std::shared_ptr<AudioRegion> ();
+		}
+		if (spec.formants < 0.0 || spec.formants > 100.0 || !std::isfinite (spec.formants)) {
+			err = "formants must be between 0 and 100";
+			return std::shared_ptr<AudioRegion> ();
+		}
+		if (spec.transient_envelope < 0.0 || spec.transient_envelope > 100.0 || !std::isfinite (spec.transient_envelope)) {
+			err = "transient_envelope must be between 0 and 100";
+			return std::shared_ptr<AudioRegion> ();
+		}
 		if (!spec.anchors.empty ()) {
 			err = WarpMap::validate (spec.anchors, len);
 			if (!err.empty ()) {
@@ -761,9 +855,57 @@ RegionWarp::set_live (std::shared_ptr<AudioRegion> region, WarpSpec const& spec,
 		err = "the region has no warp";
 		return std::shared_ptr<AudioRegion> ();
 	}
+
+	/* Snapshot old anchors for envelope remapping if the region has an active gain envelope */
+	bool               old_oor = false;
+	vector<WarpAnchor> old_anchors;
+	if (region->envelope_active () && region->envelope () && !region->envelope ()->empty ()) {
+		old_anchors = region->effective_warp_anchors (old_oor);
+	}
+
 	s.begin_reversible_command (what);
 	region->clear_changes ();
+	XMLNode* env_before = nullptr;
+	if (region->envelope_active () && region->envelope () && !region->envelope ()->empty ()) {
+		env_before = &region->envelope ()->get_state ();
+	}
 	region->set_live_warp (empty ? 0 : &spec, true);
+
+	if (env_before && region->envelope ()) {
+		bool               new_oor = false;
+		vector<WarpAnchor> new_anchors = region->effective_warp_anchors (new_oor);
+		if (old_anchors != new_anchors) {
+			WarpPlan old_p, new_p;
+			old_p.anchors = old_anchors;
+			new_p.anchors = new_anchors;
+			const samplepos_t reg_start = region->start_sample ();
+			const samplecnt_t reg_len   = region->length_samples ();
+			std::shared_ptr<AutomationList> env = region->envelope ();
+			std::vector<std::pair<samplepos_t, double>> remapped;
+			for (auto const* ev : *env) {
+				if (!ev) {
+					continue;
+				}
+				const double old_nat = (double)reg_start + (double)ev->when.samples ();
+				const double src_pos = old_p.map (old_nat);
+				const double new_nat = new_p.inverse_map (src_pos);
+				const samplepos_t new_off = std::max<samplepos_t> (0, std::min<samplepos_t> (reg_len, (samplepos_t)llround (new_nat - (double)reg_start)));
+				remapped.push_back (std::make_pair (new_off, ev->value));
+			}
+			std::stable_sort (remapped.begin (), remapped.end (), [] (auto const& a, auto const& b) { return a.first < b.first; });
+			env->freeze ();
+			env->clear ();
+			for (auto const& pt : remapped) {
+				env->fast_simple_add (Temporal::timepos_t (pt.first), pt.second);
+			}
+			env->thaw ();
+			XMLNode& env_after = env->get_state ();
+			s.add_command (new MementoCommand<AutomationList> (*env.get (), env_before, &env_after));
+		} else {
+			delete env_before;
+		}
+	}
+
 	s.add_command (new StatefulDiffCommand (region));
 	s.commit_reversible_command ();
 	return region;
@@ -889,4 +1031,145 @@ RegionWarp::bake (std::shared_ptr<AudioRegion> region, string& err)
 	m.set (an, ids);
 	SourceList osl (orig.begin (), orig.end ());
 	return replace_in_playlist (region, nsrcs, osl, m, _("bake region warp"), err, 0);
+}
+
+bool
+RegionWarp::detect_transients (std::shared_ptr<AudioRegion> region,
+                               vector<samplepos_t>&         out_offsets,
+                               vector<float>&               out_strengths,
+                               double                       sensitivity,
+                               double                       min_interval_ms,
+                               string&                      err)
+{
+	out_offsets.clear ();
+	out_strengths.clear ();
+	if (!region) {
+		err = "no region";
+		return false;
+	}
+	vector<std::shared_ptr<AudioSource> > orig;
+	if (!original_sources (region, orig, err)) {
+		return false;
+	}
+	const samplecnt_t rate = (samplecnt_t)llround (region->session ().sample_rate ());
+	if (rate <= 0) {
+		err = "invalid session sample rate";
+		return false;
+	}
+	const samplepos_t reg_start = region->start_sample ();
+	const samplecnt_t reg_len   = region->length_samples ();
+	if (reg_len <= 0) {
+		return true;
+	}
+	sensitivity     = std::max (0.0, std::min (1.0, sensitivity));
+	min_interval_ms = std::max (5.0, std::min (2000.0, min_interval_ms));
+
+	const uint32_t    nch      = orig.size ();
+	const samplecnt_t hop      = 256;
+	const samplecnt_t win      = 1024;
+	const samplecnt_t min_gap  = (samplecnt_t)llround (min_interval_ms * (double)rate / 1000.0);
+	vector<float>     chbuf (hop, 0.f);
+	vector<float>     mono (hop, 0.f);
+
+#ifdef HAVE_AUBIO4
+	aubio_onset_t* onset = new_aubio_onset ("default", (uint_t)win, (uint_t)hop, (uint_t)rate);
+	if (onset) {
+		/* Map sensitivity [0..1] -> aubio threshold [0.85..0.05] (lower = more sensitive) */
+		const smpl_t thresh = (smpl_t)(0.85 - 0.80 * sensitivity);
+		aubio_onset_set_threshold (onset, thresh);
+		aubio_onset_set_silence (onset, (smpl_t)(-50.0 - 20.0 * sensitivity));
+		aubio_onset_set_minioi_ms (onset, (smpl_t)min_interval_ms);
+
+		fvec_t* in_vec  = new_fvec ((uint_t)hop);
+		fvec_t* out_vec = new_fvec (1);
+
+		samplepos_t last_hit = -min_gap - 1;
+		for (samplecnt_t off = 0; off < reg_len; off += hop) {
+			const samplecnt_t n = std::min (hop, reg_len - off);
+			std::fill (mono.begin (), mono.end (), 0.f);
+			for (uint32_t c = 0; c < nch; ++c) {
+				std::fill (chbuf.begin (), chbuf.end (), 0.f);
+				const samplecnt_t got = orig[c]->read (&chbuf[0], reg_start + off, n);
+				for (samplecnt_t i = 0; i < got; ++i) {
+					mono[i] += chbuf[i];
+				}
+			}
+			const float inv_ch = 1.f / (float)std::max<uint32_t> (1, nch);
+			float       peak   = 0.f;
+			for (samplecnt_t i = 0; i < hop; ++i) {
+				const float v = mono[i] * inv_ch;
+				in_vec->data[i] = v;
+				const float av  = std::fabs (v);
+				if (av > peak) {
+					peak = av;
+				}
+			}
+			aubio_onset_do (onset, in_vec, out_vec);
+			if (out_vec->data[0] > 0.f) {
+				const samplepos_t pos = std::max<samplepos_t> (0, std::min<samplepos_t> (reg_len - 1, (samplepos_t)aubio_onset_get_last (onset)));
+				if (pos - last_hit >= min_gap) {
+					out_offsets.push_back (pos);
+					out_strengths.push_back (std::min (1.f, std::max (0.05f, peak)));
+					last_hit = pos;
+				}
+			}
+		}
+
+		del_fvec (in_vec);
+		del_fvec (out_vec);
+		del_aubio_onset (onset);
+	}
+#endif
+
+	/* Fallback / reinforcement when aubio is unavailable or found 0 onsets on sharp synthetic clicks */
+	if (out_offsets.empty ()) {
+		const size_t nframes = (size_t)((reg_len + hop - 1) / hop);
+		vector<float> energy (nframes, 0.f);
+		for (size_t f = 0; f < nframes; ++f) {
+			const samplecnt_t off = (samplecnt_t)f * hop;
+			const samplecnt_t n   = std::min (hop, reg_len - off);
+			std::fill (mono.begin (), mono.end (), 0.f);
+			for (uint32_t c = 0; c < nch; ++c) {
+				std::fill (chbuf.begin (), chbuf.end (), 0.f);
+				const samplecnt_t got = orig[c]->read (&chbuf[0], reg_start + off, n);
+				for (samplecnt_t i = 0; i < got; ++i) {
+					mono[i] += chbuf[i];
+				}
+			}
+			const float inv_ch = 1.f / (float)std::max<uint32_t> (1, nch);
+			double      sum2   = 0.0;
+			for (samplecnt_t i = 0; i < n; ++i) {
+				const double v = (double)mono[i] * inv_ch;
+				sum2 += v * v;
+			}
+			energy[f] = (float)std::sqrt (sum2 / (double)std::max<samplecnt_t> (1, n));
+		}
+		vector<float> flux (nframes, 0.f);
+		float         max_flux = 0.f;
+		for (size_t f = 0; f < nframes; ++f) {
+			const float prev = (f > 0) ? energy[f - 1] : 0.f;
+			const float d    = std::max (0.f, energy[f] - prev);
+			flux[f]          = d;
+			if (d > max_flux) {
+				max_flux = d;
+			}
+		}
+		if (max_flux > 1e-4f) {
+			const float thresh   = max_flux * (float)(0.45 - 0.35 * sensitivity);
+			samplepos_t last_hit = -min_gap - 1;
+			for (size_t f = 0; f < nframes; ++f) {
+				const float prev = (f > 0) ? flux[f - 1] : 0.f;
+				const float next = (f + 1 < nframes) ? flux[f + 1] : 0.f;
+				if (flux[f] >= thresh && flux[f] >= prev && flux[f] >= next) {
+					const samplepos_t pos = (samplepos_t)f * hop;
+					if (pos - last_hit >= min_gap) {
+						out_offsets.push_back (pos);
+						out_strengths.push_back (std::min (1.f, flux[f] / max_flux));
+						last_hit = pos;
+					}
+				}
+			}
+		}
+	}
+	return true;
 }

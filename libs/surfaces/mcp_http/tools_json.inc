@@ -3188,6 +3188,18 @@ R"mcp({
                 "lengthBeats": {
                   "type": "number",
                   "exclusiveMinimum": 0
+                },
+                "probability": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Per-note playback chance (0..1)."
+                },
+                "vel_range": {
+                  "type": "integer",
+                  "minimum": -127,
+                  "maximum": 127,
+                  "description": "Per-note velocity randomization range (-127..+127)."
                 }
               },
               "additionalProperties": false
@@ -4144,7 +4156,12 @@ R"mcp({
               "smooth",
               "mixed",
               "crisp",
-              "repitch"
+              "repitch",
+              "beats",
+              "tones",
+              "texture",
+              "complex",
+              "complex_pro"
             ],
             "description": "How stretched spans sound (live only; render is always smooth): smooth for vocals, pads and mixes, mixed for guitars, keys and bass, crisp for drums, repitch for varispeed (the pitch follows the speed, like Live's Re-Pitch)"
           },
@@ -4172,11 +4189,47 @@ R"mcp({
                 }
               }
             }
+          },
+          "semitones": {
+            "type": "integer",
+            "minimum": -48,
+            "maximum": 48,
+            "description": "Clip pitch shift in semitones (-48..+48)."
+          },
+          "cents": {
+            "type": "number",
+            "minimum": -50,
+            "maximum": 50,
+            "description": "Clip fine detune in cents (-50..+50)."
+          },
+          "formants": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Formant preservation amount (0..100) for complex_pro."
+          },
+          "preserve": {
+            "type": "string",
+            "description": "Beats mode transient preservation (transients, 1/4, 1/8, 1/16, 1/32)."
+          },
+          "transient_envelope": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Beats mode transient envelope (0..100)."
+          },
+          "transient_loop": {
+            "type": "string",
+            "enum": [
+              "off",
+              "forward",
+              "pingpong"
+            ],
+            "description": "Beats mode transient loop mode."
           }
         },
         "required": [
-          "region_id",
-          "anchors"
+          "region_id"
         ]
       }
     },
@@ -4507,6 +4560,28 @@ R"mcp({
             "minimum": 0,
             "maximum": 600000,
             "description": "Block up to this long for the bounce to finish"
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "Target export sample rate in Hz (e.g. 44100, 48000, 88200, 96000)."
+          },
+          "dither": {
+            "type": "string",
+            "enum": [
+              "none",
+              "rect",
+              "tri",
+              "shaped"
+            ],
+            "description": "Dither type for integer bit depths."
+          },
+          "mono": {
+            "type": "boolean",
+            "description": "Export a mono downmix (1 channel)."
+          },
+          "realtime": {
+            "type": "boolean",
+            "description": "Run export in realtime mode."
           }
         },
         "required": [
@@ -4931,6 +5006,7 @@ R"mcp({
           "tap": {
             "type": "string",
             "enum": [
+              "pre_fx",
               "pre_fader",
               "post_fader"
             ],
@@ -5933,6 +6009,38 @@ R"mcp({
           "name": {
             "type": "string",
             "description": "The clip's name"
+          },
+          "follow_length_beats": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Follow action length beats component."
+          },
+          "follow_length_sixteenths": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Follow action length sixteenths component."
+          },
+          "semitones": {
+            "type": "integer",
+            "minimum": -48,
+            "maximum": 48,
+            "description": "Clip pitch shift in semitones (-48..+48)."
+          },
+          "cents": {
+            "type": "number",
+            "minimum": -50,
+            "maximum": 50,
+            "description": "Clip fine detune in cents (-50..+50)."
+          },
+          "loop_start": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Clip loop start in beats."
+          },
+          "loop_end": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Clip loop end in beats."
           }
         },
         "required": [
@@ -9564,6 +9672,22 @@ R"mcp({
           "wait_ms": {
             "type": "number",
             "description": "Optional milliseconds to wait for the batch job to finish before returning."
+          },
+          "normalize": {
+            "type": "boolean",
+            "description": "Normalize each exported stem."
+          },
+          "normalize_dbfs": {
+            "type": "number",
+            "description": "Peak target in dBFS when normalize is true."
+          },
+          "mono": {
+            "type": "boolean",
+            "description": "Export mono downmix stems (1 channel)."
+          },
+          "realtime": {
+            "type": "boolean",
+            "description": "Run stems export in realtime mode."
           }
         },
         "required": [
@@ -9797,12 +9921,15 @@ R"mcp({
               "minimum": 0
             },
             "description": "Contiguous 0-based plug-in indices on the track"
+          },
+          "parallel": {
+            "type": "boolean",
+            "description": "Create a parallel multi-chain rack (allows empty plugin_indices)."
           }
         },
         "required": [
           "track_id",
-          "name",
-          "plugin_indices"
+          "name"
         ],
         "additionalProperties": true
       },
@@ -11899,6 +12026,31 @@ R"mcp({
           "emphasis": {
             "type": "boolean",
             "description": "Emphasize the first beat of each bar"
+          },
+          "output_ports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional hardware output ports for the metronome click (e.g. Cue 3/4)."
+          },
+          "sound": {
+            "type": "string",
+            "enum": [
+              "classic",
+              "wood",
+              "digital"
+            ],
+            "description": "Metronome click sound preset."
+          },
+          "subdivision": {
+            "type": "string",
+            "enum": [
+              "1/4",
+              "1/8",
+              "1/16"
+            ],
+            "description": "Metronome beat subdivision."
           }
         },
         "additionalProperties": false
@@ -11906,11 +12058,21 @@ R"mcp({
       "outputSchema": {
         "type": "object",
         "properties": {
-          "clickEnabled": { "type": "boolean" },
-          "clickGainDb": { "type": "number" },
-          "clickRecordOnly": { "type": "boolean" },
-          "clickEmphasis": { "type": "boolean" },
-          "countInBars": { "type": "integer" }
+          "clickEnabled": {
+            "type": "boolean"
+          },
+          "clickGainDb": {
+            "type": "number"
+          },
+          "clickRecordOnly": {
+            "type": "boolean"
+          },
+          "clickEmphasis": {
+            "type": "boolean"
+          },
+          "countInBars": {
+            "type": "integer"
+          }
         },
         "additionalProperties": true
       },
@@ -11929,21 +12091,38 @@ R"mcp({
         "properties": {
           "bars": {
             "type": "integer",
-            "enum": [0, 1, 2, 4],
+            "enum": [
+              0,
+              1,
+              2,
+              4
+            ],
             "description": "Number of count-in bars before recording starts (0, 1, 2, or 4)"
           }
         },
-        "required": ["bars"],
+        "required": [
+          "bars"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "clickEnabled": { "type": "boolean" },
-          "clickGainDb": { "type": "number" },
-          "clickRecordOnly": { "type": "boolean" },
-          "clickEmphasis": { "type": "boolean" },
-          "countInBars": { "type": "integer" }
+          "clickEnabled": {
+            "type": "boolean"
+          },
+          "clickGainDb": {
+            "type": "number"
+          },
+          "clickRecordOnly": {
+            "type": "boolean"
+          },
+          "clickEmphasis": {
+            "type": "boolean"
+          },
+          "countInBars": {
+            "type": "integer"
+          }
         },
         "additionalProperties": true
       },
@@ -12027,19 +12206,35 @@ R"mcp({
             "description": "Switch the open session to the newly saved copy (default true)."
           }
         },
-        "required": ["new_name"],
+        "required": [
+          "new_name"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "name": { "type": "string" },
-          "folder": { "type": "string" },
-          "copyMedia": { "type": "boolean" },
-          "switchTo": { "type": "boolean" },
-          "currentSessionName": { "type": "string" },
-          "currentSessionPath": { "type": "string" },
-          "undoable": { "type": "boolean" }
+          "name": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "copyMedia": {
+            "type": "boolean"
+          },
+          "switchTo": {
+            "type": "boolean"
+          },
+          "currentSessionName": {
+            "type": "string"
+          },
+          "currentSessionPath": {
+            "type": "string"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -12068,16 +12263,26 @@ R"mcp({
             "description": "Replace an existing template with the same name (default false)."
           }
         },
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "name": { "type": "string" },
-          "description": { "type": "string" },
-          "path": { "type": "string" },
-          "overwritten": { "type": "boolean" }
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "overwritten": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -12103,13 +12308,21 @@ R"mcp({
             "items": {
               "type": "object",
               "properties": {
-                "name": { "type": "string" },
-                "description": { "type": "string" },
-                "path": { "type": "string" }
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
               }
             }
           },
-          "count": { "type": "integer" }
+          "count": {
+            "type": "integer"
+          }
         },
         "additionalProperties": true
       },
@@ -12134,16 +12347,27 @@ R"mcp({
             "description": "New region name."
           }
         },
-        "required": ["region_id", "name"],
+        "required": [
+          "region_id",
+          "name"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "regionId": { "type": "string" },
-          "oldName": { "type": "string" },
-          "name": { "type": "string" },
-          "undoable": { "type": "boolean" }
+          "regionId": {
+            "type": "string"
+          },
+          "oldName": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -12166,19 +12390,35 @@ R"mcp({
           "ms": {
             "type": "number",
             "description": "Playback delay offset in milliseconds (-1000 to 1000)."
+          },
+          "delay_ms": {
+            "type": "number",
+            "description": "Alias for ms (track or bus delay in milliseconds)."
           }
         },
-        "required": ["track_id", "ms"],
+        "required": [
+          "track_id"
+        ],
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "trackId": { "type": "string" },
-          "trackName": { "type": "string" },
-          "delayMs": { "type": "number" },
-          "previousDelayMs": { "type": "number" },
-          "delaySamples": { "type": "integer" }
+          "trackId": {
+            "type": "string"
+          },
+          "trackName": {
+            "type": "string"
+          },
+          "delayMs": {
+            "type": "number"
+          },
+          "previousDelayMs": {
+            "type": "number"
+          },
+          "delaySamples": {
+            "type": "integer"
+          }
         },
         "additionalProperties": true
       },
@@ -12349,6 +12589,11 @@ R"mcp({
             "type": "boolean",
             "default": true,
             "description": "Split regions that cross the insert point before shifting"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Alias for at_sample."
           }
         },
         "additionalProperties": false
@@ -12356,15 +12601,33 @@ R"mcp({
       "outputSchema": {
         "type": "object",
         "properties": {
-          "atSample": { "type": "integer" },
-          "lengthSamples": { "type": "integer" },
-          "tracksAffected": { "type": "integer" },
-          "playlistsAffected": { "type": "integer" },
-          "markersMoved": { "type": "integer" },
-          "tempoMoved": { "type": "boolean" },
-          "automationMoved": { "type": "boolean" },
-          "split": { "type": "boolean" },
-          "undoable": { "type": "boolean" }
+          "atSample": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "tracksAffected": {
+            "type": "integer"
+          },
+          "playlistsAffected": {
+            "type": "integer"
+          },
+          "markersMoved": {
+            "type": "integer"
+          },
+          "tempoMoved": {
+            "type": "boolean"
+          },
+          "automationMoved": {
+            "type": "boolean"
+          },
+          "split": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -12436,6 +12699,16 @@ R"mcp({
             "type": "boolean",
             "default": true,
             "description": "Cut regions crossing the deleted range before closing the gap"
+          },
+          "start_samples": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Alias for start_sample."
+          },
+          "end_samples": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Alias for end_sample."
           }
         },
         "additionalProperties": false
@@ -12443,17 +12716,39 @@ R"mcp({
       "outputSchema": {
         "type": "object",
         "properties": {
-          "startSample": { "type": "integer" },
-          "endSample": { "type": "integer" },
-          "lengthSamples": { "type": "integer" },
-          "tracksAffected": { "type": "integer" },
-          "playlistsAffected": { "type": "integer" },
-          "markersMoved": { "type": "integer" },
-          "markersRemoved": { "type": "integer" },
-          "tempoMoved": { "type": "boolean" },
-          "automationMoved": { "type": "boolean" },
-          "split": { "type": "boolean" },
-          "undoable": { "type": "boolean" }
+          "startSample": {
+            "type": "integer"
+          },
+          "endSample": {
+            "type": "integer"
+          },
+          "lengthSamples": {
+            "type": "integer"
+          },
+          "tracksAffected": {
+            "type": "integer"
+          },
+          "playlistsAffected": {
+            "type": "integer"
+          },
+          "markersMoved": {
+            "type": "integer"
+          },
+          "markersRemoved": {
+            "type": "integer"
+          },
+          "tempoMoved": {
+            "type": "boolean"
+          },
+          "automationMoved": {
+            "type": "boolean"
+          },
+          "split": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -13038,13 +13333,27 @@ R"mcp({
       "outputSchema": {
         "type": "object",
         "properties": {
-          "path": { "type": "string" },
-          "pendingPath": { "type": "string" },
-          "snapshotName": { "type": "string" },
-          "dirty": { "type": "boolean" },
-          "wasDirty": { "type": "boolean" },
-          "bytes": { "type": "integer" },
-          "undoable": { "type": "boolean" }
+          "path": {
+            "type": "string"
+          },
+          "pendingPath": {
+            "type": "string"
+          },
+          "snapshotName": {
+            "type": "string"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "wasDirty": {
+            "type": "boolean"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -13060,25 +13369,54 @@ R"mcp({
       "inputSchema": {
         "type": "object",
         "properties": {
-          "id": { "type": "string", "description": "Track id (or use name)." },
-          "track_id": { "type": "string" },
-          "trackId": { "type": "string" },
-          "name": { "type": "string", "description": "Track name, when no id is given." },
-          "db": { "type": "number", "description": "Gain in dB." },
-          "gain_db": { "type": "number" }
+          "id": {
+            "type": "string",
+            "description": "Track id (or use name)."
+          },
+          "track_id": {
+            "type": "string"
+          },
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Track name, when no id is given."
+          },
+          "db": {
+            "type": "number",
+            "description": "Gain in dB."
+          },
+          "gain_db": {
+            "type": "number"
+          }
         },
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "trackId": { "type": "string" },
-          "name": { "type": "string" },
-          "requestedDb": { "type": "number" },
-          "db": { "type": "number" },
-          "clamped": { "type": "boolean" },
-          "fader": { "type": "object" },
-          "undoable": { "type": "boolean" }
+          "trackId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requestedDb": {
+            "type": "number"
+          },
+          "db": {
+            "type": "number"
+          },
+          "clamped": {
+            "type": "boolean"
+          },
+          "fader": {
+            "type": "object"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
@@ -13091,20 +13429,40 @@ R"mcp({
     {
       "name": "session_get_record_format",
       "description": "The format new takes are recorded in (file type wav/aiff/flac, bit depth 16/24/32 float) and whether recorded audio regions get short edge fades.",
-      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "fileType": { "type": "string" },
-          "bitDepth": { "type": "integer" },
-          "float": { "type": "boolean" },
-          "extension": { "type": "string" },
-          "createFades": { "type": "boolean" },
-          "dirty": { "type": "boolean" }
+          "fileType": {
+            "type": "string"
+          },
+          "bitDepth": {
+            "type": "integer"
+          },
+          "float": {
+            "type": "boolean"
+          },
+          "extension": {
+            "type": "string"
+          },
+          "createFades": {
+            "type": "boolean"
+          },
+          "dirty": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
-      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "session_set_record_format",
@@ -13112,51 +13470,125 @@ R"mcp({
       "inputSchema": {
         "type": "object",
         "properties": {
-          "file_type": { "type": "string", "enum": ["wav", "aiff", "flac"] },
-          "bit_depth": { "type": "integer", "enum": [16, 24, 32] },
-          "create_fades": { "type": "boolean" }
+          "file_type": {
+            "type": "string",
+            "enum": [
+              "wav",
+              "aiff",
+              "flac"
+            ]
+          },
+          "bit_depth": {
+            "type": "integer",
+            "enum": [
+              16,
+              24,
+              32
+            ]
+          },
+          "create_fades": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "fileType": { "type": "string" },
-          "bitDepth": { "type": "integer" },
-          "float": { "type": "boolean" },
-          "extension": { "type": "string" },
-          "createFades": { "type": "boolean" },
-          "changed": { "type": "boolean" },
-          "note": { "type": "string" },
-          "dirty": { "type": "boolean" },
-          "undoable": { "type": "boolean" }
+          "fileType": {
+            "type": "string"
+          },
+          "bitDepth": {
+            "type": "integer"
+          },
+          "float": {
+            "type": "boolean"
+          },
+          "extension": {
+            "type": "string"
+          },
+          "createFades": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "audio_get_device",
       "description": "The running audio backend and its settings: input and output device, sample rate, buffer size, the session's sample rate, whether the buffer size can change while running, and the devices the backend offers now (enumerated again, so newly plugged devices show).",
-      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "backend": { "type": "string" },
-          "running": { "type": "boolean" },
-          "separateIO": { "type": "boolean" },
-          "inputDevice": { "type": "string" },
-          "outputDevice": { "type": "string" },
-          "sampleRate": { "type": "number" },
-          "bufferSize": { "type": "integer" },
-          "sessionSampleRate": { "type": "integer" },
-          "canChangeBufferSizeLive": { "type": "boolean" },
-          "outputDevices": { "type": "array", "items": { "type": "string" } },
-          "inputDevices": { "type": "array", "items": { "type": "string" } }
+          "backend": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "separateIO": {
+            "type": "boolean"
+          },
+          "inputDevice": {
+            "type": "string"
+          },
+          "outputDevice": {
+            "type": "string"
+          },
+          "sampleRate": {
+            "type": "number"
+          },
+          "bufferSize": {
+            "type": "integer"
+          },
+          "sessionSampleRate": {
+            "type": "integer"
+          },
+          "canChangeBufferSizeLive": {
+            "type": "boolean"
+          },
+          "outputDevices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inputDevices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
         "additionalProperties": true
       },
-      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     },
     {
       "name": "audio_set_device",
@@ -13164,33 +13596,1272 @@ R"mcp({
       "inputSchema": {
         "type": "object",
         "properties": {
-          "output_device": { "type": "string", "description": "Output device name." },
-          "input_device": { "type": "string", "description": "Input device name, or 'None'." },
-          "device": { "type": "string", "description": "Same as output_device (for one-device backends)." },
-          "sample_rate": { "type": "number", "description": "Sample rate in Hz." },
-          "buffer_size": { "type": "integer", "description": "Buffer size in samples." }
+          "output_device": {
+            "type": "string",
+            "description": "Output device name."
+          },
+          "input_device": {
+            "type": "string",
+            "description": "Input device name, or 'None'."
+          },
+          "device": {
+            "type": "string",
+            "description": "Same as output_device (for one-device backends)."
+          },
+          "sample_rate": {
+            "type": "number",
+            "description": "Sample rate in Hz."
+          },
+          "buffer_size": {
+            "type": "integer",
+            "description": "Buffer size in samples."
+          }
         },
         "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "changed": { "type": "boolean" },
-          "live": { "type": "boolean" },
-          "running": { "type": "boolean" },
-          "inputDevice": { "type": "string" },
-          "outputDevice": { "type": "string" },
-          "sampleRate": { "type": "number" },
-          "bufferSize": { "type": "integer" },
-          "dirty": { "type": "boolean" },
-          "reconnected": { "type": "integer" },
-          "notReconnected": { "type": "array", "items": { "type": "string" } },
-          "undoable": { "type": "boolean" }
+          "changed": {
+            "type": "boolean"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "inputDevice": {
+            "type": "string"
+          },
+          "outputDevice": {
+            "type": "string"
+          },
+          "sampleRate": {
+            "type": "number"
+          },
+          "bufferSize": {
+            "type": "integer"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "reconnected": {
+            "type": "integer"
+          },
+          "notReconnected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "undoable": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": true
       },
-      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true }
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "surface_list",
+      "description": "List all discovered hardware control surfaces (Push 2/3, Mackie/MCU, Launchpad, Launchkey, FaderPort, Console1, SSL UF8, OSC, Generic MIDI, etc.) with active state and MIDI port connections.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "surface_set_active",
+      "description": "Activate or deactivate a discovered control surface by name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Surface name from surface_list."
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "string",
+            "description": "Optional surface configuration string."
+          }
+        },
+        "required": [
+          "name",
+          "active"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "surface_set_ports",
+      "description": "Connect or disconnect MIDI input/output ports on an active control surface.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "input_port": {
+            "type": "string",
+            "description": "MIDI input port name, or empty/'none' to disconnect."
+          },
+          "output_port": {
+            "type": "string",
+            "description": "MIDI output port name, or empty/'none' to disconnect."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "region_set_pitch",
+      "description": "Set live clip transpose (semitones -48..+48), detune (cents -50..+50), warp mode (beats, tones, texture, repitch, complex, complex_pro), and formants (0..100) on an audio region.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "region_id": {
+            "type": "string"
+          },
+          "semitones": {
+            "type": "number",
+            "minimum": -48,
+            "maximum": 48
+          },
+          "cents": {
+            "type": "number",
+            "minimum": -50,
+            "maximum": 50
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "beats",
+              "tones",
+              "texture",
+              "repitch",
+              "complex",
+              "complex_pro",
+              "smooth",
+              "mixed",
+              "crisp"
+            ]
+          },
+          "formants": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "region_detect_transients",
+      "description": "Detect audio onset transients on an audio region using aubio/energy-flux analysis, returning onset times in seconds and beats.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "region_id": {
+            "type": "string"
+          },
+          "sensitivity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "min_interval_ms": {
+            "type": "number",
+            "minimum": 10,
+            "maximum": 2000
+          }
+        },
+        "required": [
+          "region_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_variation_list",
+      "description": "List saved named Macro Variations for a track's 16-macro bank.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_variation_save",
+      "description": "Save the current values of all 16 macros on a track as a named Macro Variation (persisted in session XML, undoable).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_variation_recall",
+      "description": "Recall a saved named Macro Variation on a track, restoring all 16 macro values and pushing them to mapped targets (undoable).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_variation_delete",
+      "description": "Delete a saved named Macro Variation on a track (undoable).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "macro_randomize",
+      "description": "Randomize mapped (or selected) macros in a track's 16-macro bank within their mapped ranges (undoable).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "macro_indices": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15
+            }
+          },
+          "only_mapped": {
+            "type": "boolean"
+          },
+          "seed": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "mod_list",
+      "description": "List real-time audio-thread modulators (LFO, Envelope Follower, Shaper) and their target mappings on a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "mod_add",
+      "description": "Add a real-time audio-thread modulator (lfo, env_follower, or shaper) to a track (up to 16 per track).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "lfo",
+              "env_follower",
+              "shaper"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "waveform": {
+            "type": "string",
+            "enum": [
+              "sine",
+              "triangle",
+              "saw_up",
+              "saw_down",
+              "square",
+              "sample_hold"
+            ]
+          },
+          "rate_hz": {
+            "type": "number"
+          },
+          "tempo_sync": {
+            "type": "boolean"
+          },
+          "sync_beats": {
+            "type": "number"
+          },
+          "phase": {
+            "type": "number"
+          },
+          "depth": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "smooth_ms": {
+            "type": "number"
+          },
+          "attack_ms": {
+            "type": "number"
+          },
+          "release_ms": {
+            "type": "number"
+          },
+          "gain": {
+            "type": "number"
+          },
+          "sensitivity": {
+            "type": "number"
+          },
+          "env_peak_mode": {
+            "type": "boolean"
+          },
+          "shaper_points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "required": [
+          "track_id",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "mod_set",
+      "description": "Update parameters of an existing real-time modulator on a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "mod_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "mod_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "waveform": {
+            "type": "string"
+          },
+          "rate_hz": {
+            "type": "number"
+          },
+          "tempo_sync": {
+            "type": "boolean"
+          },
+          "sync_beats": {
+            "type": "number"
+          },
+          "phase": {
+            "type": "number"
+          },
+          "depth": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "smooth_ms": {
+            "type": "number"
+          },
+          "attack_ms": {
+            "type": "number"
+          },
+          "release_ms": {
+            "type": "number"
+          },
+          "gain": {
+            "type": "number"
+          },
+          "sensitivity": {
+            "type": "number"
+          },
+          "env_peak_mode": {
+            "type": "boolean"
+          },
+          "shaper_points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "mod_remove",
+      "description": "Remove a real-time modulator from a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "mod_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "mod_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "mod_map",
+      "description": "Map a real-time modulator to any automatable plug-in parameter or route control on the same track or another track (cross-track modulation).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "mod_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "mod_id": {
+            "type": "string"
+          },
+          "target_track_id": {
+            "type": "string",
+            "description": "Optional target track ID (defaults to track_id)."
+          },
+          "plugin_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "parameter_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "control_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "control": {
+            "type": "string",
+            "description": "Route control: gain, pan, pan_width, trim, send:N, macro:N."
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "depth": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "bipolar": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "mod_unmap",
+      "description": "Remove a target mapping from a real-time modulator.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "mod_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "mod_id": {
+            "type": "string"
+          },
+          "mapping_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "mapping_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_add_chain",
+      "description": "Add a parallel processing chain (backed by an internal subgroup bus and send) to a rack.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "gain_db": {
+            "type": "number"
+          },
+          "pan": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "chain_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "chain_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "fade_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "fade_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "key_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "key_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "vel_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "vel_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        "required": [
+          "rack_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "rack_remove_chain",
+      "description": "Remove a parallel chain and its internal bus/send from a rack.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string"
+          },
+          "chain_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rack_id",
+          "chain_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_set_chain",
+      "description": "Configure gain, pan, mute, solo, chain-selector zone/crossfade, key zone, and velocity zone on a parallel rack chain.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string"
+          },
+          "chain_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "gain_db": {
+            "type": "number"
+          },
+          "pan": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "mute": {
+            "type": "boolean"
+          },
+          "solo": {
+            "type": "boolean"
+          },
+          "chain_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "chain_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "fade_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "fade_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "key_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "key_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "vel_lo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          },
+          "vel_hi": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        "required": [
+          "rack_id",
+          "chain_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_set_chain_selector",
+      "description": "Set a parallel rack's Chain Selector (0..127), smoothly crossfading chains according to their zone and fade bounds.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string"
+          },
+          "selector": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        "required": [
+          "rack_id",
+          "selector"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_save_preset",
+      "description": "Save a rack's configuration and chain states to an .hxrack preset file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "rack_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rack_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "rack_load_preset",
+      "description": "Load a saved .hxrack preset onto a track.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track_id",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "track_set_pan_mode",
+      "description": "Switch a stereo track/bus between stereo_balance and split_stereo pan modes, optionally setting pan_l and pan_r (-1..+1).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "stereo_balance",
+              "split_stereo"
+            ]
+          },
+          "pan_l": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "pan_r": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "track_id",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_set_pan_width",
+      "description": "Set the stereo pan width (-1..+1; 0=mono, 1=full stereo, -1=swapped L/R) on a track or bus.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "track_id",
+          "width"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_set_crossfader",
+      "description": "Set the native real-time crossfader position (-1 full A .. 0 center .. +1 full B) and curve (constant_power, linear, transition, cut).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "type": "number",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "curve": {
+            "type": "string",
+            "enum": [
+              "constant_power",
+              "linear",
+              "transition",
+              "cut"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_set_crossfade_assign",
+      "description": "Assign a track or bus to crossfader bus A, B, or none.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "assign": {
+            "type": "string",
+            "enum": [
+              "none",
+              "A",
+              "B"
+            ]
+          }
+        },
+        "required": [
+          "track_id",
+          "assign"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "track_flatten",
+      "description": "Bounce an audio or MIDI track post-FX pre-fader to WAV, replace its clips in place (converting MIDI tracks to audio tracks), and strip its insert plug-ins.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "track_id": {
+            "type": "string"
+          },
+          "keep_original": {
+            "type": "boolean"
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 120000
+          }
+        },
+        "required": [
+          "track_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "session_set_reduced_latency_monitoring",
+      "description": "Enable or disable Reduced Latency When Monitoring, bypassing PDC delay on live-monitored tracks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "session_set_record_quantize",
+      "description": "Configure automatic MIDI Record Quantize (enabled, grid_beats, strength 0..1) applied to newly captured MIDI regions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "grid_beats": {
+            "type": "number",
+            "minimum": 0.03125,
+            "maximum": 16
+          },
+          "strength": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "scene_set_tempo",
+      "description": "Set optional tempo (BPM) and time signature (meter_num/meter_den) metadata on a Session View scene (0..63), applied atomically on scene_launch.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "bpm": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 999
+          },
+          "meter_num": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 32
+          },
+          "meter_den": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2,
+              4,
+              8,
+              16
+            ]
+          }
+        },
+        "required": [
+          "scene"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "scene_set_follow_action",
+      "description": "Configure a Session View scene follow action (action, action2, probability, bars, beats, sixteenths, target_scene) persisted in session XML.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "any",
+              "other",
+              "jump"
+            ]
+          },
+          "action2": {
+            "type": "string",
+            "enum": [
+              "none",
+              "stop",
+              "again",
+              "next",
+              "prev",
+              "first",
+              "last",
+              "any",
+              "other",
+              "jump"
+            ]
+          },
+          "probability": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "bars": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "beats": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "sixteenths": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "target_scene": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 63
+          }
+        },
+        "required": [
+          "scene",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      }
     }
   ]
-}
-)mcp"
+})mcp"

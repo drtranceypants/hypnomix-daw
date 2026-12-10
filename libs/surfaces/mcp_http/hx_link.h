@@ -43,11 +43,14 @@ public:
 
 	void set_tempo (double bpm);
 	void set_is_playing (bool playing);
+	void request_beat_at_time (double beat, double quantum = 4.0);
+	void force_beat_at_time (double beat, double quantum = 4.0);
 
 	void set_tempo_callback (std::function<void (double)> cb);
 	void set_start_stop_callback (std::function<void (bool)> cb);
 
 	LinkSnapshot snapshot (double quantum = 4.0) const;
+	LinkSnapshot audio_snapshot (double quantum = 4.0) const;
 
 private:
 	struct Impl;

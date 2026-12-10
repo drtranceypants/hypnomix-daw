@@ -26,6 +26,7 @@
 #include "libardour-config.h"
 #endif
 
+#include <cstdlib>
 #include <string>
 
 #include "pbd/assert.h"
@@ -73,6 +74,8 @@ PluginInsert::PluginInsert (Session& s, Temporal::TimeDomainProvider const & tdp
 	, _bypass_port (UINT32_MAX)
 	, _inverted_bypass_enable (false)
 	, _watchdog_strikes (0)
+	, _deferred_plugin_state_version (0)
+	, _deferred_plugin_state_regen_ids (false)
 {
 	_stat_reset.store (0);
 	_flush.store (0);
@@ -161,7 +164,7 @@ PluginInsert::set_count (uint32_t num)
 			std::shared_ptr<Plugin> p = plugin_factory (_plugins[0]);
 			add_plugin (p);
 
-			if (require_state) {
+			if (require_state && !has_deferred_plugin_state ()) {
 				_plugins[0]->set_insert_id (this->id ());
 				XMLNode& state = _plugins[0]->get_state ();
 				p->set_state (state, Stateful::current_state_version);
@@ -726,9 +729,68 @@ PluginInsert::find_next_event (timepos_t const & now, timepos_t const & end, Evo
 	return rv;
 }
 
+bool
+PluginInsert::has_deferred_plugin_state () const
+{
+	PBD::Mutex::Lock lm (_deferred_state_lock);
+	return _deferred_plugin_state != nullptr;
+}
+
+void
+PluginInsert::apply_deferred_plugin_state ()
+{
+	std::unique_ptr<XMLNode> deferred;
+	int version = 0;
+	PBD::ID old_id;
+	bool regen_ids = false;
+	{
+		PBD::Mutex::Lock lm (_deferred_state_lock);
+		if (!_deferred_plugin_state) {
+			return;
+		}
+		deferred = std::move (_deferred_plugin_state);
+		version = _deferred_plugin_state_version;
+		old_id = _deferred_plugin_state_old_id;
+		regen_ids = _deferred_plugin_state_regen_ids;
+	}
+
+	PBD::ID new_id = this->id ();
+	std::string uid = _plugins.empty () ? std::string () : _plugins[0]->unique_id ();
+	struct LoadMarkerGuard {
+		explicit LoadMarkerGuard (std::string const& id) {
+			if (!id.empty ()) {
+				PluginManager::instance ().begin_plugin_load_marker (id);
+			}
+		}
+		~LoadMarkerGuard () { PluginManager::instance ().end_plugin_load_marker (); }
+	} load_guard (uid);
+
+	for (Plugins::iterator i = _plugins.begin (); i != _plugins.end (); ++i) {
+		if (!regen_ids) {
+			(*i)->set_insert_id (new_id);
+		} else {
+			(*i)->set_insert_id (old_id);
+		}
+
+		(*i)->set_state (*deferred, version);
+
+		if (regen_ids) {
+			(*i)->set_insert_id (new_id);
+		}
+	}
+
+	for (Controls::const_iterator li = controls ().begin (); li != controls ().end (); ++li) {
+		std::shared_ptr<PBD::Controllable> c = std::dynamic_pointer_cast<PBD::Controllable> (li->second);
+		if (c) {
+			c->Changed (false, Controllable::NoGroup); /* EMIT SIGNAL */
+		}
+	}
+}
+
 void
 PluginInsert::activate ()
 {
+	apply_deferred_plugin_state ();
 	_timing_stats.reset ();
 	_watchdog_strikes = 0;
 	for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
@@ -2728,8 +2790,15 @@ PluginInsert::state () const
 		node.add_child_nocopy (_sidechain->get_state ());
 	}
 
-	_plugins[0]->set_insert_id(this->id());
-	node.add_child_nocopy (_plugins[0]->get_state());
+	{
+		PBD::Mutex::Lock lm (_deferred_state_lock);
+		if (_deferred_plugin_state) {
+			node.add_child_copy (*_deferred_plugin_state);
+		} else {
+			_plugins[0]->set_insert_id(this->id());
+			node.add_child_nocopy (_plugins[0]->get_state());
+		}
+	}
 
 	for (Controls::const_iterator c = controls().begin(); c != controls().end(); ++c) {
 		std::shared_ptr<AutomationControl> ac = std::dynamic_pointer_cast<AutomationControl> ((*c).second);
@@ -2811,6 +2880,22 @@ PluginInsert::set_state(const XMLNode& node, int version)
 
 	node.get_property ("id", old_id);
 
+	{
+		PBD::Mutex::Lock lm (_deferred_state_lock);
+		_deferred_plugin_state.reset ();
+	}
+
+	const bool is_third_party_plugin =
+		(type == ARDOUR::AudioUnit ||
+		 type == ARDOUR::VST3 ||
+		 type == ARDOUR::MacVST ||
+		 type == ARDOUR::Windows_VST ||
+		 type == ARDOUR::LXVST);
+	const char* no_defer_env = std::getenv ("HYPNOMIX_NO_DEFER_BYPASSED_PLUGINS");
+	const bool defer_bypassed_state =
+		(version >= 3000 && !active () && is_third_party_plugin &&
+		 !(no_defer_env && no_defer_env[0] == '1'));
+
 	for (niter = nlist.begin(); niter != nlist.end(); ++niter) {
 		/* find the node with the type-specific node name ("lv2", "ladspa", etc)
 		 * and set all plugins to the same state.
@@ -2818,6 +2903,18 @@ PluginInsert::set_state(const XMLNode& node, int version)
 		if ((*niter)->name() == _plugins[0]->state_node_name ()
 		    || (any_vst && ((*niter)->name() == "lxvst" || (*niter)->name() == "windows-vst" || (*niter)->name() == "mac-vst"))
 		   ) {
+
+			if (defer_bypassed_state) {
+				/* Defer expensive/crash-prone third-party AU/VST state restore
+				 * for bypassed (active="0") plug-ins until activate() is called,
+				 * preserving the raw XML state verbatim on save. */
+				PBD::Mutex::Lock lm (_deferred_state_lock);
+				_deferred_plugin_state.reset (new XMLNode (**niter));
+				_deferred_plugin_state_version = version;
+				_deferred_plugin_state_old_id = old_id;
+				_deferred_plugin_state_regen_ids = regenerate_xml_or_string_ids ();
+				break;
+			}
 
 			for (Plugins::iterator i = _plugins.begin(); i != _plugins.end(); ++i) {
 				/* Plugin state can include external files which are named after the ID.

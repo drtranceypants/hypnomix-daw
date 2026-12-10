@@ -70,7 +70,7 @@ struct Fnv {
 } // namespace
 
 int
-ARDOUR::warp_rubberband_options (WarpMode m)
+ARDOUR::warp_rubberband_options (WarpMode m, double formants)
 {
 	using RubberBand::RubberBandStretcher;
 	/* Smooth is phase A's word exactly (its renders must not change) */
@@ -85,6 +85,26 @@ ARDOUR::warp_rubberband_options (WarpMode m)
 		case WarpCrisp:
 			opt |= RubberBandStretcher::OptionWindowShort;
 			break;
+		case WarpBeats:
+			opt |= RubberBandStretcher::OptionWindowShort | RubberBandStretcher::OptionTransientsCrisp;
+			break;
+		case WarpTones:
+			opt |= RubberBandStretcher::OptionWindowLong | RubberBandStretcher::OptionTransientsSmooth
+			       | RubberBandStretcher::OptionPhaseLaminar | RubberBandStretcher::OptionPitchHighConsistency;
+			break;
+		case WarpTexture:
+			opt |= RubberBandStretcher::OptionWindowLong | RubberBandStretcher::OptionTransientsSmooth
+			       | RubberBandStretcher::OptionPhaseIndependent;
+			break;
+		case WarpComplex:
+			opt |= RubberBandStretcher::OptionWindowStandard | RubberBandStretcher::OptionPitchHighQuality;
+			break;
+		case WarpComplexPro:
+			opt |= RubberBandStretcher::OptionWindowStandard | RubberBandStretcher::OptionPitchHighQuality;
+			if (formants > 0.0) {
+				opt |= RubberBandStretcher::OptionFormantPreserved;
+			}
+			break;
 		case WarpRepitch: /* not stretched: warp_render_unit resamples */
 			break;
 	}
@@ -92,6 +112,12 @@ ARDOUR::warp_rubberband_options (WarpMode m)
 }
 
 /* ---- WarpPlan ------------------------------------------------------------ */
+
+bool
+WarpPlan::has_pitch () const
+{
+	return std::fabs (semitones) > 1e-6 || std::fabs (cents) > 1e-6;
+}
 
 double
 WarpPlan::map (double x) const
@@ -113,6 +139,28 @@ WarpPlan::map (double x) const
 	WarpAnchor const& b = *i;
 	WarpAnchor const& a = *(i - 1);
 	return a.source + (x - a.natural) * (double)(b.source - a.source) / (double)(b.natural - a.natural);
+}
+
+double
+WarpPlan::inverse_map (double s) const
+{
+	if (anchors.empty ()) {
+		return s;
+	}
+	if (s <= anchors.front ().source) {
+		return s + (double)(anchors.front ().natural - anchors.front ().source);
+	}
+	if (s >= anchors.back ().source) {
+		return s + (double)(anchors.back ().natural - anchors.back ().source);
+	}
+	vector<WarpAnchor>::const_iterator i = std::upper_bound (anchors.begin (), anchors.end (), (samplepos_t)std::floor (s),
+	                                                         [] (samplepos_t v, WarpAnchor const& a) { return v < a.source; });
+	if (i == anchors.begin ()) {
+		i = anchors.begin () + 1;
+	}
+	WarpAnchor const& b = *i;
+	WarpAnchor const& a = *(i - 1);
+	return a.natural + (s - a.source) * (double)(b.natural - a.natural) / (double)(b.source - a.source);
 }
 
 samplecnt_t
@@ -149,26 +197,41 @@ WarpPlan::speed_range (double& lo, double& hi) const
 
 std::shared_ptr<WarpPlan>
 WarpPlan::build (vector<WarpAnchor> const& in, vector<string> const& source_ids, samplecnt_t src_len, samplecnt_t rate, uint32_t nch, WarpMode mode,
-                 samplecnt_t unit_max, std::function<double (samplepos_t)> const& energy)
+                 samplecnt_t unit_max, std::function<double (samplepos_t)> const& energy,
+                 double semitones, double cents, double formants,
+                 string const& preserve, double transient_envelope, string const& transient_loop)
 {
 	std::shared_ptr<WarpPlan> p (new WarpPlan);
-	p->source_ids = source_ids;
-	p->src_len    = src_len;
-	p->rate       = rate;
-	p->nch        = nch;
-	p->mode       = mode;
+	p->source_ids         = source_ids;
+	p->src_len            = src_len;
+	p->rate               = rate;
+	p->nch                = nch;
+	p->mode               = mode;
+	p->semitones          = semitones;
+	p->cents              = cents;
+	p->formants           = formants;
+	p->preserve           = preserve.empty () ? "transients" : preserve;
+	p->transient_envelope = transient_envelope;
+	p->transient_loop     = transient_loop.empty () ? "off" : transient_loop;
 
-	if (in.empty ()) {
-		WarpPiece c = { far_left, far_right, WarpPiece::Copy, 0, 0 };
-		p->pieces.push_back (c);
-		return p;
+	const bool pitched = p->has_pitch ();
+	vector<WarpAnchor> eff_in = in;
+	if (eff_in.empty ()) {
+		if (!pitched || src_len <= 1) {
+			WarpPiece c = { far_left, far_right, WarpPiece::Copy, 0, 0 };
+			p->pieces.push_back (c);
+			return p;
+		}
+		/* Pitch-shifted clip with no time-warp anchors: synthesize an identity span across the source */
+		eff_in.push_back (WarpAnchor (0, 0));
+		eff_in.push_back (WarpAnchor (src_len, src_len));
 	}
 
-	/* clusters of consecutive stretched segments: [a, b] anchor indices */
-	auto clusters_of = [] (vector<WarpAnchor> const& an) {
+	/* clusters of consecutive stretched (or pitch-shifted) segments: [a, b] anchor indices */
+	auto clusters_of = [pitched] (vector<WarpAnchor> const& an) {
 		vector<std::pair<size_t, size_t> > cl;
 		for (size_t i = 0; i + 1 < an.size (); ++i) {
-			const bool unity = (an[i + 1].natural - an[i].natural) == (an[i + 1].source - an[i].source);
+			const bool unity = (!pitched) && ((an[i + 1].natural - an[i].natural) == (an[i + 1].source - an[i].source));
 			if (unity) {
 				continue;
 			}
@@ -183,7 +246,7 @@ WarpPlan::build (vector<WarpAnchor> const& in, vector<string> const& source_ids,
 
 	/* long clusters: add interpolated anchors (every second) inside long segments so the
 	 * cluster can be cut into units; the mapping moves by at most half a sample */
-	vector<WarpAnchor> an = in;
+	vector<WarpAnchor> an = eff_in;
 	{
 		vector<std::pair<size_t, size_t> > cl = clusters_of (an);
 		vector<bool>                       longseg (an.size (), false);
@@ -235,6 +298,12 @@ WarpPlan::build (vector<WarpAnchor> const& in, vector<string> const& source_ids,
 		f.i64 (rate);
 		f.i64 (nch);
 		f.i64 (src_len);
+		f.i64 ((int64_t)llround (p->semitones * 1000.0));
+		f.i64 ((int64_t)llround (p->cents * 1000.0));
+		f.i64 ((int64_t)llround (p->formants * 1000.0));
+		f.str (p->preserve);
+		f.i64 ((int64_t)llround (p->transient_envelope * 1000.0));
+		f.str (p->transient_loop);
 		for (size_t i = 0; i < source_ids.size (); ++i) {
 			f.str (source_ids[i]);
 		}
@@ -400,13 +469,19 @@ ARDOUR::warp_render_unit (WarpReadFn const& read, WarpPlan const& plan, size_t u
 	const samplecnt_t         inl  = in1 - in0;
 	const samplecnt_t         outl = (an[u.rb].natural + pad) - o0;
 
+	const double pitch_scale = std::pow (2.0, (plan.semitones + plan.cents / 100.0) / 12.0);
+	const bool   pitched     = plan.has_pitch ();
+
 	if (plan.mode == WarpRepitch) {
-		/* varispeed: output frame x plays the original at plan.map (x), 4-point cubic (Catmull-Rom)
-		 * interpolation. The map is continuous, so the unit meets the speed-1 copies and its
-		 * neighbours sample for sample: no crossfades are needed. */
+		/* varispeed: output frame x plays the original at plan.map (x) scaled by pitch_scale,
+		 * 4-point cubic (Catmull-Rom) interpolation. */
 		const samplecnt_t want = u.w1 - u.w0;
-		const double      s0   = std::min (plan.map ((double)u.w0), plan.map ((double)u.w1));
-		const double      s1   = std::max (plan.map ((double)u.w0), plan.map ((double)u.w1));
+		const double      base = an.empty () ? 0.0 : (double)an.front ().source;
+		auto              src_at = [&] (double nat) -> double {
+			return base + (plan.map (nat) - base) * pitch_scale;
+		};
+		const double      s0   = std::min (src_at ((double)u.w0), src_at ((double)u.w1));
+		const double      s1   = std::max (src_at ((double)u.w0), src_at ((double)u.w1));
 		const samplepos_t b0   = (samplepos_t)std::floor (s0) - 2;
 		const samplecnt_t bl   = (samplepos_t)std::ceil (s1) + 3 - b0;
 		std::shared_ptr<WarpUnitAudio> res (new WarpUnitAudio (nch, vector<float> (want, 0.f)));
@@ -421,7 +496,7 @@ ARDOUR::warp_render_unit (WarpReadFn const& read, WarpPlan const& plan, size_t u
 			}
 			vector<float>& c = (*res)[ch];
 			for (samplecnt_t i = 0; i < want; ++i) {
-				const double      x  = plan.map ((double)(u.w0 + i)) - (double)b0;
+				const double      x  = src_at ((double)(u.w0 + i)) - (double)b0;
 				const samplepos_t k  = (samplepos_t)std::floor (x);
 				const float       t  = (float)(x - (double)k);
 				if (k < 1 || k + 2 >= bl) {
@@ -434,7 +509,8 @@ ARDOUR::warp_render_unit (WarpReadFn const& read, WarpPlan const& plan, size_t u
 		return res;
 	}
 
-	RubberBandStretcher rbs (rate, nch, warp_rubberband_options (plan.mode), (double)outl / (double)inl, 1.0);
+	RubberBandStretcher rbs (rate, nch, warp_rubberband_options (plan.mode, plan.formants), (double)outl / (double)inl, pitch_scale);
+	rbs.setPitchScale (pitch_scale);
 	rbs.setExpectedInputDuration (inl);
 
 	const samplecnt_t      bs = 4096;
@@ -523,9 +599,9 @@ ARDOUR::warp_render_unit (WarpReadFn const& read, WarpPlan const& plan, size_t u
 	}
 
 	/* crossfade into / out of the speed-1 copies on both sides, inside the stretched span
-	 * (phase A's joins, unchanged) */
+	 * (phase A's joins, unchanged; skipped when pitch-shifted because copies are unpitched) */
 	const samplecnt_t xf = std::min<samplecnt_t> (std::max<samplecnt_t> (2, rate / 250), (u.x1 - u.x0) / 4);
-	if (xf > 1 && (u.copy_head || u.copy_tail)) {
+	if (!pitched && xf > 1 && (u.copy_head || u.copy_tail)) {
 		vector<float> tmp (xf);
 		for (uint32_t ch = 0; ch < nch; ++ch) {
 			if (u.copy_head) {

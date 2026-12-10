@@ -339,6 +339,14 @@ Session::Session (AudioEngine &eng,
 	, click_emphasis_length (0)
 	, _clicks_cleared (0)
 	, _count_in_samples (0)
+	, _click_sound_preset ("classic")
+	, _click_subdivision (1)
+	, _xfade_position (0.0f)
+	, _xfade_curve (CrossfadeConstantPower)
+	, _reduced_latency_monitoring (false)
+	, _record_quantize_enabled (false)
+	, _record_quantize_grid_beats (0.25)
+	, _record_quantize_strength (1.0)
 	, _play_range (false)
 	, _range_selection (timepos_t::max (Temporal::AudioTime), timepos_t::max (Temporal::AudioTime))
 	, _object_selection (timepos_t::max (Temporal::AudioTime), timepos_t::max (Temporal::AudioTime))
@@ -8556,4 +8564,93 @@ Session::rec_enabled_triggerbox () const
 
 	return re_tb;
 }
+
+void
+Session::set_crossfader (float position, CrossfaderCurve curve)
+{
+	if (position < -1.0f) position = -1.0f;
+	if (position >  1.0f) position =  1.0f;
+	int c = static_cast<int> (curve);
+	if (c < CrossfadeConstantPower || c > CrossfadeCut) {
+		c = CrossfadeConstantPower;
+	}
+	bool changed = (_xfade_position.exchange (position, std::memory_order_relaxed) != position);
+	changed |= (_xfade_curve.exchange (c, std::memory_order_relaxed) != c);
+	if (changed) {
+		set_dirty ();
+	}
+}
+
+void
+Session::set_crossfader_position (float position)
+{
+	set_crossfader (position, crossfader_curve ());
+}
+
+void
+Session::set_crossfader_curve (CrossfaderCurve curve)
+{
+	set_crossfader (crossfader_position (), curve);
+}
+
+float
+Session::crossfader_gain_for (int assign) const
+{
+	if (assign != 1 && assign != 2) {
+		return 1.0f;
+	}
+	const float pos = _xfade_position.load (std::memory_order_relaxed);
+	float x = 0.5f * (pos + 1.0f);
+	if (x < 0.0f) x = 0.0f;
+	if (x > 1.0f) x = 1.0f;
+
+	const int curve = _xfade_curve.load (std::memory_order_relaxed);
+	const bool is_a = (assign == 1);
+
+	switch (curve) {
+	case CrossfadeLinear:
+		return is_a ? (1.0f - x) : x;
+	case CrossfadeTransition:
+		if (is_a) {
+			return (x <= 0.5f) ? 1.0f : (1.0f - x) * 2.0f;
+		} else {
+			return (x >= 0.5f) ? 1.0f : x * 2.0f;
+		}
+	case CrossfadeCut:
+		if (is_a) {
+			return (x <= 0.95f) ? 1.0f : (1.0f - x) * 20.0f;
+		} else {
+			return (x >= 0.05f) ? 1.0f : x * 20.0f;
+		}
+	case CrossfadeConstantPower:
+	default: {
+		const float half_pi = 1.5707963267948966f;
+		return is_a ? std::cos (x * half_pi) : std::sin (x * half_pi);
+	}
+	}
+}
+
+void
+Session::set_reduced_latency_monitoring (bool yn)
+{
+	if (_reduced_latency_monitoring.exchange (yn, std::memory_order_relaxed) != yn) {
+		update_latency_compensation (true, false);
+		set_dirty ();
+	}
+}
+
+void
+Session::set_record_quantize (bool enabled, double grid_beats, double strength)
+{
+	if (grid_beats <= 0.0) {
+		grid_beats = 0.25;
+	}
+	if (strength < 0.0) strength = 0.0;
+	if (strength > 1.0) strength = 1.0;
+	_record_quantize_enabled    = enabled;
+	_record_quantize_grid_beats = grid_beats;
+	_record_quantize_strength   = strength;
+	set_dirty ();
+}
+
 

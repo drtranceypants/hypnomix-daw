@@ -87,12 +87,17 @@ private:
 	std::vector<PBD::ID>    _original;
 };
 
-/** How a live warp stretches (hypnomix/WARP.md "Modes"). Names follow the cue slots' stretch modes. */
+/** How a live warp stretches (hypnomix/WARP.md "Modes"). Supports legacy cue names plus all 6 Live 12 warp modes. */
 enum WarpMode {
-	WarpSmooth = 0, /* RubberBand R3 (finer), standard window: vocals, pads, mixes (phase A's word) */
-	WarpMixed  = 1, /* R3, short window: guitars, keys, bass; lighter CPU */
-	WarpCrisp  = 2, /* drums: R3 short window with short joins (R2 is not used: its keyframes land late) */
-	WarpRepitch = 3 /* varispeed (Live's Re-Pitch): no stretcher, the pitch follows the speed like tape */
+	WarpSmooth     = 0, /* RubberBand R3 (finer), standard window: vocals, pads, mixes (phase A's word) */
+	WarpMixed      = 1, /* R3, short window: guitars, keys, bass; lighter CPU */
+	WarpCrisp      = 2, /* drums: R3 short window with short joins */
+	WarpRepitch    = 3, /* varispeed (Live's Re-Pitch): no stretcher, pitch follows speed like tape */
+	WarpBeats      = 4, /* Live Beats: transient-preserving percussion mode */
+	WarpTones      = 5, /* Live Tones: monophonic/harmonic pitch-consistent mode */
+	WarpTexture    = 6, /* Live Texture: ambient/granular independent-phase mode */
+	WarpComplex    = 7, /* Live Complex: full-mix polyphonic R3 Finer without formant preservation */
+	WarpComplexPro = 8  /* Live Complex Pro: full-mix polyphonic R3 Finer with formant preservation */
 };
 
 LIBARDOUR_API std::string warp_mode_name (WarpMode);
@@ -116,7 +121,19 @@ struct LIBARDOUR_API WarpBeatAnchor {
  * anchors when there are any, else sref + beat * (rate * 60 / bpm); clip beat 0 sits at the
  * timeline quarter qref. The tempo map then says where every clip beat plays. */
 struct LIBARDOUR_API WarpSpec {
-	WarpSpec () : mode (WarpSmooth), follow (false), bpm (120), qref (0), sref (0) {}
+	WarpSpec ()
+		: mode (WarpSmooth)
+		, follow (false)
+		, bpm (120)
+		, qref (0)
+		, sref (0)
+		, semitones (0.0)
+		, cents (0.0)
+		, formants (100.0)
+		, preserve ("transients")
+		, transient_envelope (100.0)
+		, transient_loop ("off")
+	{}
 
 	WarpMode                    mode;
 	std::vector<WarpAnchor>     anchors;
@@ -125,6 +142,15 @@ struct LIBARDOUR_API WarpSpec {
 	double                      qref;
 	double                      sref;
 	std::vector<WarpBeatAnchor> beats;
+	double                      semitones;          /* -48 .. +48 */
+	double                      cents;              /* -50 .. +50 */
+	double                      formants;           /* 0 .. 100 (Complex Pro) */
+	std::string                 preserve;           /* transients, 1/4, 1/8, 1/16, 1/32 (Beats) */
+	double                      transient_envelope; /* 0 .. 100 (Beats) */
+	std::string                 transient_loop;     /* off, forward, pingpong (Beats) */
+
+	bool has_pitch () const;
+	bool is_empty () const;
 
 	/** the original frame of clip beat @p b (following) */
 	double clip_source (double b, double rate) const;
@@ -191,6 +217,18 @@ LIBARDOUR_API std::function<double (samplepos_t)> energy_fn (std::vector<std::sh
 /** the engine new warps use: "live" (default) or "render" (phase A files) */
 LIBARDOUR_API bool default_live ();
 LIBARDOUR_API void set_default_live (bool);
+
+/** Detect audio transients (onsets) inside @p region.
+ * @p out_offsets receives sample offsets relative to the region's start (0 .. length_samples).
+ * @p out_strengths receives normalized onset strength (0..1) per detected transient.
+ * @p sensitivity in [0, 1] (default 0.5; higher = more sensitive).
+ * @p min_interval_ms minimum gap between consecutive transients in milliseconds (default 30 ms). */
+LIBARDOUR_API bool detect_transients (std::shared_ptr<AudioRegion> region,
+                                      std::vector<samplepos_t>&    out_offsets,
+                                      std::vector<float>&          out_strengths,
+                                      double                       sensitivity,
+                                      double                       min_interval_ms,
+                                      std::string&                 err);
 
 } // namespace RegionWarp
 

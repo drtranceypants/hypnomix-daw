@@ -1,0 +1,516 @@
+@prefix atom:  <http://lv2plug.in/ns/ext/atom#> .
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix midi:  <http://lv2plug.in/ns/ext/midi#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+@prefix urid:  <http://lv2plug.in/ns/ext/urid#> .
+
+<urn:hypnomix:maintainer>
+    a foaf:Person ;
+    foaf:name "HypnoMix" .
+
+<urn:hypnomix:synth>
+    a lv2:Plugin, doap:Project, lv2:InstrumentPlugin ;
+    lv2:requiredFeature urid:map ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, atom:AtomPort ;
+        atom:bufferType atom:Sequence ;
+        atom:supports midi:MidiEvent ;
+        lv2:designation lv2:control ;
+        lv2:index 0 ;
+        lv2:symbol "midi_in" ;
+        lv2:name "MIDI In" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 1 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 2 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Osc 1 Wave" ;
+        lv2:symbol "osc1_wave" ;
+        lv2:default 2 ;
+        lv2:minimum 0 ;
+        lv2:maximum 6 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Sine"      ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Triangle"  ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Saw"       ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "Square/PW" ; rdf:value 3 ] ;
+        lv2:scalePoint [ rdfs:label "SuperSaw"  ; rdf:value 4 ] ;
+        lv2:scalePoint [ rdfs:label "Morph WT"  ; rdf:value 5 ] ;
+        lv2:scalePoint [ rdfs:label "2-Op FM"   ; rdf:value 6 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Osc 1 Shape" ;
+        lv2:symbol "osc1_pw" ;
+        lv2:default 0.5 ;
+        lv2:minimum 0.05 ;
+        lv2:maximum 0.95 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Osc 2 Wave" ;
+        lv2:symbol "osc2_wave" ;
+        lv2:default 2 ;
+        lv2:minimum 0 ;
+        lv2:maximum 6 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Sine"      ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Triangle"  ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Saw"       ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "Square/PW" ; rdf:value 3 ] ;
+        lv2:scalePoint [ rdfs:label "SuperSaw"  ; rdf:value 4 ] ;
+        lv2:scalePoint [ rdfs:label "Morph WT"  ; rdf:value 5 ] ;
+        lv2:scalePoint [ rdfs:label "2-Op FM"   ; rdf:value 6 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "Osc 2 Shape" ;
+        lv2:symbol "osc2_pw" ;
+        lv2:default 0.5 ;
+        lv2:minimum 0.05 ;
+        lv2:maximum 0.95 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:name "Osc 2 Semitones" ;
+        lv2:symbol "osc2_semi" ;
+        lv2:default 0 ;
+        lv2:minimum -24 ;
+        lv2:maximum 24 ;
+        lv2:portProperty lv2:integer ;
+        unit:unit unit:semitone12TET ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:name "Osc 2 Detune" ;
+        lv2:symbol "osc2_detune" ;
+        lv2:default 7.0 ;
+        lv2:minimum -50.0 ;
+        lv2:maximum 50.0 ;
+        unit:unit unit:cent ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 9 ;
+        lv2:name "Osc Mix" ;
+        lv2:symbol "osc_mix" ;
+        lv2:default 50.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 10 ;
+        lv2:name "Sub Osc" ;
+        lv2:symbol "sub_level" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 11 ;
+        lv2:name "Noise" ;
+        lv2:symbol "noise_level" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 12 ;
+        lv2:name "FM Ratio" ;
+        lv2:symbol "fm_ratio" ;
+        lv2:default 2.0 ;
+        lv2:minimum 0.5 ;
+        lv2:maximum 8.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 13 ;
+        lv2:name "Filter Type" ;
+        lv2:symbol "flt_type" ;
+        lv2:default 2 ;
+        lv2:minimum 0 ;
+        lv2:maximum 5 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Off"   ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "LP12"  ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "LP24"  ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "BP12"  ; rdf:value 3 ] ;
+        lv2:scalePoint [ rdfs:label "HP12"  ; rdf:value 4 ] ;
+        lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 5 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 14 ;
+        lv2:name "Filter Cutoff" ;
+        lv2:symbol "flt_cutoff" ;
+        lv2:default 4000.0 ;
+        lv2:minimum 20.0 ;
+        lv2:maximum 20000.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 15 ;
+        lv2:name "Filter Resonance" ;
+        lv2:symbol "flt_res" ;
+        lv2:default 0.15 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 0.96 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 16 ;
+        lv2:name "Filter Drive" ;
+        lv2:symbol "flt_drive" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 24.0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 17 ;
+        lv2:name "Filter Env Amount" ;
+        lv2:symbol "flt_env_amt" ;
+        lv2:default 2.0 ;
+        lv2:minimum -6.0 ;
+        lv2:maximum 6.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 18 ;
+        lv2:name "Filter Keytrack" ;
+        lv2:symbol "flt_keytrack" ;
+        lv2:default 50.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 19 ;
+        lv2:name "Amp Attack" ;
+        lv2:symbol "amp_a" ;
+        lv2:default 0.005 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 20 ;
+        lv2:name "Amp Decay" ;
+        lv2:symbol "amp_d" ;
+        lv2:default 0.25 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 21 ;
+        lv2:name "Amp Sustain" ;
+        lv2:symbol "amp_s" ;
+        lv2:default 0.8 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 22 ;
+        lv2:name "Amp Release" ;
+        lv2:symbol "amp_r" ;
+        lv2:default 0.25 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 23 ;
+        lv2:name "Mod Attack" ;
+        lv2:symbol "mod_a" ;
+        lv2:default 0.005 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 24 ;
+        lv2:name "Mod Decay" ;
+        lv2:symbol "mod_d" ;
+        lv2:default 0.35 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 25 ;
+        lv2:name "Mod Sustain" ;
+        lv2:symbol "mod_s" ;
+        lv2:default 0.2 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 26 ;
+        lv2:name "Mod Release" ;
+        lv2:symbol "mod_r" ;
+        lv2:default 0.3 ;
+        lv2:minimum 0.001 ;
+        lv2:maximum 10.0 ;
+        unit:unit unit:s ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 27 ;
+        lv2:name "LFO 1 Rate" ;
+        lv2:symbol "lfo1_rate" ;
+        lv2:default 3.0 ;
+        lv2:minimum 0.05 ;
+        lv2:maximum 25.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 28 ;
+        lv2:name "LFO 1 > Pitch" ;
+        lv2:symbol "lfo1_to_pitch" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 12.0 ;
+        unit:unit unit:semitone12TET ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 29 ;
+        lv2:name "LFO 1 > Cutoff" ;
+        lv2:symbol "lfo1_to_cutoff" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 4.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 30 ;
+        lv2:name "LFO 2 Rate" ;
+        lv2:symbol "lfo2_rate" ;
+        lv2:default 0.5 ;
+        lv2:minimum 0.05 ;
+        lv2:maximum 25.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 31 ;
+        lv2:name "LFO 2 > Shape" ;
+        lv2:symbol "lfo2_to_shape" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 32 ;
+        lv2:name "LFO 2 > Pan" ;
+        lv2:symbol "lfo2_to_pan" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 33 ;
+        lv2:name "Glide" ;
+        lv2:symbol "glide" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 2.0 ;
+        unit:unit unit:s ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 34 ;
+        lv2:name "Voices" ;
+        lv2:symbol "voices" ;
+        lv2:default 16 ;
+        lv2:minimum 1 ;
+        lv2:maximum 16 ;
+        lv2:portProperty lv2:integer ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 35 ;
+        lv2:name "Chorus Mix" ;
+        lv2:symbol "chorus_mix" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 36 ;
+        lv2:name "Chorus Rate" ;
+        lv2:symbol "chorus_rate" ;
+        lv2:default 0.6 ;
+        lv2:minimum 0.1 ;
+        lv2:maximum 5.0 ;
+        unit:unit unit:hz ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 37 ;
+        lv2:name "Delay Mix" ;
+        lv2:symbol "delay_mix" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 38 ;
+        lv2:name "Delay Time" ;
+        lv2:symbol "delay_time" ;
+        lv2:default 0.35 ;
+        lv2:minimum 0.02 ;
+        lv2:maximum 1.5 ;
+        unit:unit unit:s ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 39 ;
+        lv2:name "Delay Feedback" ;
+        lv2:symbol "delay_fb" ;
+        lv2:default 35.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 85.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 40 ;
+        lv2:name "MPE Bend Range" ;
+        lv2:symbol "mpe_bend_range" ;
+        lv2:default 48 ;
+        lv2:minimum 1 ;
+        lv2:maximum 96 ;
+        lv2:portProperty lv2:integer ;
+        unit:unit unit:semitone12TET ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 41 ;
+        lv2:name "MPE Slide > Cutoff" ;
+        lv2:symbol "mpe_slide_cutoff" ;
+        lv2:default 2.0 ;
+        lv2:minimum -4.0 ;
+        lv2:maximum 4.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 42 ;
+        lv2:name "MPE Slide > Shape" ;
+        lv2:symbol "mpe_slide_shape" ;
+        lv2:default 0.3 ;
+        lv2:minimum -1.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 43 ;
+        lv2:name "MPE Press > Cutoff" ;
+        lv2:symbol "mpe_press_cutoff" ;
+        lv2:default 1.5 ;
+        lv2:minimum -4.0 ;
+        lv2:maximum 4.0 ;
+        unit:unit unit:oct ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 44 ;
+        lv2:name "MPE Press > Vol" ;
+        lv2:symbol "mpe_press_vol" ;
+        lv2:default 0.25 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 45 ;
+        lv2:name "Velocity Sens" ;
+        lv2:symbol "vel_sens" ;
+        lv2:default 80.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 46 ;
+        lv2:name "Output Gain" ;
+        lv2:symbol "out_gain" ;
+        lv2:default -6.0 ;
+        lv2:minimum -36.0 ;
+        lv2:maximum 12.0 ;
+        unit:unit unit:db ;
+    ] ;
+
+    rdfs:comment """
+16-voice Polyphonic MPE Virtual-Analog / Wavetable / 2-op FM Synthesizer with dual multi-mode
+oscillators (Sine/Tri/Saw/Square-PW/SuperSaw/MorphWT/2-op FM), Sub Osc, Noise, ZDF SVF with
+pre-filter drive, Amp & Mod ADSRs, 2 per-voice LFOs, Glide, Stereo Chorus + Delay, and full
+5D MPE Pitch Bend (1-96 st) / Slide CC74 / Pressure / Strike / Lift expression.
+""" ;
+
+    doap:name "HypnoMix Synth" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:maintainer> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

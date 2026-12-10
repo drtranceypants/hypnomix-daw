@@ -15,6 +15,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #ifdef HAVE_LV2_1_18_6
 #include <lv2/atom/atom.h>
 #include <lv2/atom/forge.h>
@@ -73,7 +77,27 @@ enum {
 	PORT_SLICE_BASE,    /* 0..127, default 36 (C1) */
 	PORT_GAIN,          /* -60..+24 dB */
 	PORT_MPE_BEND_RANGE,/* 1..96 st, default 48 */
+	/* v0.6.0 appended backward-compatible ports (22..33) */
+	PORT_TRANSPOSE,     /* -48..+48 st */
+	PORT_DETUNE,        /* -50..+50 cents */
+	PORT_VEL_VOL,       /* 0..100 % */
+	PORT_FILTER_DRIVE,  /* 0..24 dB */
+	PORT_LFO_RATE,      /* 0.05..30 Hz */
+	PORT_LFO_DEPTH,     /* 0..1 */
+	PORT_LFO_TARGET,    /* 0=Pitch, 1=Filter, 2=Volume, 3=Pan */
+	PORT_PITCH_ENV_AMT, /* -48..+48 st */
+	PORT_PITCH_ENV_DECAY,/* 0.005..5.0 s */
+	PORT_ONESHOT_FADE_IN,/* 0..5.0 s */
+	PORT_ONESHOT_FADE_OUT,/* 0..5.0 s */
+	PORT_SNAP,          /* 0/1 zero-cross snap */
 	PORT_COUNT
+};
+
+enum {
+	SIMP_LFO_PITCH  = 0,
+	SIMP_LFO_FILTER = 1,
+	SIMP_LFO_VOL    = 2,
+	SIMP_LFO_PAN    = 3
 };
 
 enum {
@@ -100,6 +124,8 @@ typedef struct {
 	double   target_pitch_st;
 	HxAdsr   amp_env;
 	HxSvf    svf;
+	HxLfo    lfo;
+	float    pitch_env_val;
 	uint64_t age;
 } SimplerVoice;
 
@@ -126,6 +152,18 @@ typedef struct {
 	const float*             p_slice_base;
 	const float*             p_gain;
 	const float*             p_mpe_bend_range;
+	const float*             p_transpose;
+	const float*             p_detune;
+	const float*             p_vel_vol;
+	const float*             p_filter_drive;
+	const float*             p_lfo_rate;
+	const float*             p_lfo_depth;
+	const float*             p_lfo_target;
+	const float*             p_pitch_env_amt;
+	const float*             p_pitch_env_decay;
+	const float*             p_oneshot_fade_in;
+	const float*             p_oneshot_fade_out;
+	const float*             p_snap;
 
 	LV2_URID_Map*        map;
 	LV2_Worker_Schedule* schedule;
@@ -174,6 +212,34 @@ static void parse_slices(HxSimpler* self, const char* str)
 		p = endp;
 		while (*p == ',' || *p == ' ' || *p == ';') ++p;
 	}
+}
+
+static double snap_to_zero_crossing(const HxSampleBuf* s, double pos)
+{
+	if (!s || s->frames < 4) return pos;
+	int64_t center = (int64_t)llround(pos);
+	if (center < 1) center = 1;
+	if (center >= (int64_t)s->frames - 1) center = (int64_t)s->frames - 2;
+	int64_t best = center;
+	float best_abs = fabsf(s->l[center]);
+	for (int64_t d = 0; d <= 256; ++d) {
+		for (int dir = -1; dir <= 1; dir += 2) {
+			if (d == 0 && dir == 1) continue;
+			int64_t idx = center + dir * d;
+			if (idx < 1 || idx >= (int64_t)s->frames - 1) continue;
+			float a = s->l[idx - 1];
+			float b = s->l[idx];
+			if ((a <= 0.0f && b >= 0.0f) || (a >= 0.0f && b <= 0.0f)) {
+				return (double)idx;
+			}
+			float ab = fabsf(b);
+			if (ab < best_abs) {
+				best_abs = ab;
+				best = idx;
+			}
+		}
+	}
+	return (double)best;
 }
 
 static void kill_all_voices(HxSimpler* self)
@@ -227,6 +293,14 @@ static void trigger_note(HxSimpler* self, int ch, int note, float vel)
 		target_st = 0.0; /* slices play at original pitch */
 	}
 
+	if (self->p_snap && (*self->p_snap >= 0.5f)) {
+		s_start = snap_to_zero_crossing(self->sample, s_start);
+		s_end   = snap_to_zero_crossing(self->sample, s_end);
+		if (s_end <= s_start + 2.0) {
+			s_end = region_end;
+		}
+	}
+
 	int slot = -1;
 	uint64_t oldest = UINT64_MAX;
 	for (int i = 0; i < max_v; ++i) {
@@ -260,6 +334,8 @@ static void trigger_note(HxSimpler* self, int ch, int note, float vel)
 	float atk = self->p_attack ? hx_clampf(*self->p_attack, 0.0f, 10.0f) : 0.0f;
 	hx_adsr_trigger(&v->amp_env, atk);
 	hx_svf_reset(&v->svf);
+	v->lfo.phase = 0.0;
+	v->pitch_env_val = 1.0f;
 	v->age = ++self->age_counter;
 }
 
@@ -336,8 +412,20 @@ static void connect_port(LV2_Handle instance, uint32_t port, void* data)
 	case PORT_VOICES:         self->p_voices         = (const float*)data; break;
 	case PORT_SLICE_COUNT:    self->p_slice_count    = (const float*)data; break;
 	case PORT_SLICE_BASE:     self->p_slice_base     = (const float*)data; break;
-	case PORT_GAIN:           self->p_gain           = (const float*)data; break;
-	case PORT_MPE_BEND_RANGE: self->p_mpe_bend_range = (const float*)data; break;
+	case PORT_GAIN:           self->p_gain             = (const float*)data; break;
+	case PORT_MPE_BEND_RANGE: self->p_mpe_bend_range   = (const float*)data; break;
+	case PORT_TRANSPOSE:      self->p_transpose        = (const float*)data; break;
+	case PORT_DETUNE:         self->p_detune           = (const float*)data; break;
+	case PORT_VEL_VOL:        self->p_vel_vol          = (const float*)data; break;
+	case PORT_FILTER_DRIVE:   self->p_filter_drive     = (const float*)data; break;
+	case PORT_LFO_RATE:       self->p_lfo_rate         = (const float*)data; break;
+	case PORT_LFO_DEPTH:      self->p_lfo_depth        = (const float*)data; break;
+	case PORT_LFO_TARGET:     self->p_lfo_target       = (const float*)data; break;
+	case PORT_PITCH_ENV_AMT:  self->p_pitch_env_amt    = (const float*)data; break;
+	case PORT_PITCH_ENV_DECAY:self->p_pitch_env_decay  = (const float*)data; break;
+	case PORT_ONESHOT_FADE_IN:self->p_oneshot_fade_in  = (const float*)data; break;
+	case PORT_ONESHOT_FADE_OUT:self->p_oneshot_fade_out= (const float*)data; break;
+	case PORT_SNAP:           self->p_snap             = (const float*)data; break;
 	default: break;
 	}
 }
@@ -408,6 +496,21 @@ static void run(LV2_Handle instance, uint32_t nframes)
 	float gain_lin = self->p_gain ? hx_db_to_lin(*self->p_gain) : 1.0f;
 	float bend_rng = self->p_mpe_bend_range ? hx_clampf(*self->p_mpe_bend_range, 1.0f, 96.0f) : 48.0f;
 
+	double transpose_st = self->p_transpose ? (double)hx_clampf(*self->p_transpose, -48.0f, 48.0f) : 0.0;
+	double detune_st    = self->p_detune ? (double)hx_clampf(*self->p_detune, -50.0f, 50.0f) * 0.01 : 0.0;
+	float vel_vol       = self->p_vel_vol ? hx_clampf(*self->p_vel_vol, 0.0f, 100.0f) * 0.01f : 1.0f;
+	float flt_drive_db  = self->p_filter_drive ? hx_clampf(*self->p_filter_drive, 0.0f, 24.0f) : 0.0f;
+	float flt_drive_g   = (flt_drive_db > 0.01f) ? hx_db_to_lin(flt_drive_db) : 1.0f;
+	float flt_drive_inv = (flt_drive_db > 0.01f) ? (1.0f / tanhf(flt_drive_g)) : 1.0f;
+	float lfo_rate      = self->p_lfo_rate ? hx_clampf(*self->p_lfo_rate, 0.05f, 30.0f) : 2.0f;
+	float lfo_depth     = self->p_lfo_depth ? hx_clampf(*self->p_lfo_depth, 0.0f, 1.0f) : 0.0f;
+	int lfo_target      = self->p_lfo_target ? (int)lrintf(hx_clampf(*self->p_lfo_target, 0.0f, 3.0f)) : SIMP_LFO_PITCH;
+	float penv_amt      = self->p_pitch_env_amt ? hx_clampf(*self->p_pitch_env_amt, -48.0f, 48.0f) : 0.0f;
+	float penv_dec      = self->p_pitch_env_decay ? hx_clampf(*self->p_pitch_env_decay, 0.005f, 5.0f) : 0.15f;
+	float penv_coeff    = expf(-1.0f / (penv_dec * (float)self->sr));
+	double os_fade_in   = self->p_oneshot_fade_in ? (double)hx_clampf(*self->p_oneshot_fade_in, 0.0f, 5.0f) * self->sr : 0.0;
+	double os_fade_out  = self->p_oneshot_fade_out ? (double)hx_clampf(*self->p_oneshot_fade_out, 0.0f, 5.0f) * self->sr : 0.0;
+
 	double glide_coeff = (glide > 0.001f) ? (1.0 - exp(-1.0 / (glide * self->sr))) : 1.0;
 
 	const LV2_Atom_Event* ev = self->control ? lv2_atom_sequence_begin(&self->control->body) : NULL;
@@ -459,8 +562,19 @@ static void run(LV2_Handle instance, uint32_t nframes)
 				if (!v->active) continue;
 
 				v->pitch_st += (v->target_pitch_st - v->pitch_st) * glide_coeff;
+				float lfo_val = (lfo_depth > 1e-5f) ? hx_lfo_tick(&v->lfo, lfo_rate, HX_LFO_SINE, self->sr) : 0.0f;
+				double penv_st = 0.0;
+				if (fabsf(penv_amt) > 1e-4f && v->pitch_env_val > 1e-5f) {
+					penv_st = (double)(penv_amt * v->pitch_env_val);
+					v->pitch_env_val *= penv_coeff;
+					if (v->pitch_env_val < 1e-6f) v->pitch_env_val = 0.0f;
+				}
 				float ch_rng = self->mpe.rpn_bend_range[v->ch] > 0.0f ? self->mpe.rpn_bend_range[v->ch] : bend_rng;
-				double total_st = v->pitch_st + (double)(self->mpe.bend_norm[v->ch] * ch_rng);
+				double total_st = v->pitch_st + transpose_st + detune_st + penv_st
+				                  + (double)(self->mpe.bend_norm[v->ch] * ch_rng);
+				if (lfo_depth > 1e-5f && lfo_target == SIMP_LFO_PITCH) {
+					total_st += (double)(lfo_val * lfo_depth * 2.0f);
+				}
 				if (v->ch != 0) total_st += (double)(self->mpe.bend_norm[0] * 2.0f);
 				double step = (s->sr / self->sr) * pow(2.0, total_st / 12.0);
 
@@ -502,11 +616,49 @@ static void run(LV2_Handle instance, uint32_t nframes)
 					continue;
 				}
 
-				hx_svf_process(&v->svf, flt_type, flt_cut, flt_res, self->sr, &sl, &sr_val);
+				if (mode == SIMP_MODE_ONE_SHOT) {
+					if (os_fade_in > 1.0) {
+						double rel_in = v->pos - s_start;
+						if (rel_in < os_fade_in) {
+							float fi = (float)(rel_in / os_fade_in);
+							if (fi < 0.0f) fi = 0.0f;
+							env *= fi;
+						}
+					}
+					if (os_fade_out > 1.0) {
+						double rem_out = s_end - v->pos;
+						if (rem_out < os_fade_out) {
+							float fo = (float)(rem_out / os_fade_out);
+							if (fo < 0.0f) fo = 0.0f;
+							env *= fo;
+						}
+					}
+				}
 
-				float g = env * v->vel * gain_lin;
-				sum_l += sl * g;
-				sum_r += sr_val * g;
+				if (flt_drive_db > 0.01f) {
+					sl     = tanhf(sl * flt_drive_g) * flt_drive_inv;
+					sr_val = tanhf(sr_val * flt_drive_g) * flt_drive_inv;
+				}
+
+				float eff_cut = flt_cut;
+				if (lfo_depth > 1e-5f && lfo_target == SIMP_LFO_FILTER) {
+					eff_cut = hx_clampf(flt_cut * powf(2.0f, lfo_val * lfo_depth * 3.0f), 20.0f, 20000.0f);
+				}
+				hx_svf_process(&v->svf, flt_type, eff_cut, flt_res, self->sr, &sl, &sr_val);
+
+				float vel_g = (vel_vol >= 0.9999f) ? v->vel : ((1.0f - vel_vol) + vel_vol * v->vel);
+				float g = env * vel_g * gain_lin;
+				if (lfo_depth > 1e-5f && lfo_target == SIMP_LFO_VOL) {
+					g *= hx_clampf(1.0f - 0.5f * lfo_depth * (1.0f - lfo_val), 0.0f, 1.5f);
+				}
+				float pan_l = 1.0f, pan_r = 1.0f;
+				if (lfo_depth > 1e-5f && lfo_target == SIMP_LFO_PAN) {
+					float p = 0.5f * (lfo_val * lfo_depth + 1.0f);
+					pan_l = cosf(p * (float)(M_PI * 0.5)) * 1.41421356f;
+					pan_r = sinf(p * (float)(M_PI * 0.5)) * 1.41421356f;
+				}
+				sum_l += sl * g * pan_l;
+				sum_r += sr_val * g * pan_r;
 				v->pos += step;
 			}
 

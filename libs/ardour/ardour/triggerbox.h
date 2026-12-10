@@ -169,6 +169,12 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 	PBD::Property<std::string>          _name;
 	PBD::Property<color_t>              _color;
 
+	/* HypnoMix 0.6.0: cue clip pitch & loop bounds (RT-readable atomics) */
+	std::atomic<int>    _semitones;
+	std::atomic<double> _cents;
+	std::atomic<double> _loop_start;
+	std::atomic<double> _loop_end;
+
   public:
 	/* this is positioned here so that we can easily keep it in sync
 	   with the properties list above.
@@ -259,6 +265,15 @@ class LIBARDOUR_API Trigger : public PBD::Stateful {
 	TRIGGERBOX_PROPERTY_DECL (stretch_mode, StretchMode);
 	TRIGGERBOX_PROPERTY_DECL (color, color_t);
 	TRIGGERBOX_PROPERTY_DECL_CONST_REF (name, std::string);
+
+	int    semitones () const { return _semitones.load (std::memory_order_relaxed); }
+	void   set_semitones (int st);
+	double cents () const { return _cents.load (std::memory_order_relaxed); }
+	void   set_cents (double c);
+	double loop_start () const { return _loop_start.load (std::memory_order_relaxed); }
+	void   set_loop_start (double beats);
+	double loop_end () const { return _loop_end.load (std::memory_order_relaxed); }
+	void   set_loop_end (double beats);
 
 #undef TRIGGERBOX_PROPERTY_DECL
 #undef TRIGGERBOX_PROPERTY_DECL_CONST_REF
@@ -903,7 +918,7 @@ class LIBARDOUR_API TriggerBox : public Processor, public std::enable_shared_fro
 #ifdef MIXBUS
 	static const int32_t default_triggers_per_box = 8;
 #else
-	static const int32_t default_triggers_per_box = 16;
+	static const int32_t default_triggers_per_box = 64;
 #endif
 
 	TriggerBox (Session&, DataType dt);

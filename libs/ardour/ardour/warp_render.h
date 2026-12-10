@@ -64,9 +64,9 @@ namespace ARDOUR {
 class AudioSource;
 
 /** bump when the renderer's output changes for the same inputs (part of every cache key) */
-#define HX_WARP_RENDERER_VERSION 1
+#define HX_WARP_RENDERER_VERSION 2
 
-LIBARDOUR_API int warp_rubberband_options (WarpMode);
+LIBARDOUR_API int warp_rubberband_options (WarpMode, double formants = 100.0);
 
 struct LIBARDOUR_API WarpPiece {
 	enum Kind { Copy, Unit, Xfade };
@@ -96,12 +96,33 @@ public:
 	samplecnt_t              rate;
 	uint32_t                 nch;
 	WarpMode                 mode;
+	double                   semitones;
+	double                   cents;
+	double                   formants;
+	std::string              preserve;
+	double                   transient_envelope;
+	std::string              transient_loop;
 	bool                     out_of_range; /* a following region needed a speed outside 0.25 .. 4 (clamped) */
 
-	WarpPlan () : src_len (0), rate (48000), nch (1), mode (WarpSmooth), out_of_range (false) {}
+	WarpPlan ()
+		: src_len (0)
+		, rate (48000)
+		, nch (1)
+		, mode (WarpSmooth)
+		, semitones (0.0)
+		, cents (0.0)
+		, formants (100.0)
+		, preserve ("transients")
+		, transient_envelope (100.0)
+		, transient_loop ("off")
+		, out_of_range (false)
+	{}
 
+	bool        has_pitch () const;
 	/** the original frame that plays at natural frame x (piecewise linear through the anchors) */
 	double      map (double x) const;
+	/** inverse of map: natural frame where original source frame s plays */
+	double      inverse_map (double s) const;
 	samplecnt_t stretched_samples () const;
 	/** the speed range (source frames per natural frame) over the stretched segments */
 	void        speed_range (double& lo, double& hi) const;
@@ -112,7 +133,10 @@ public:
 	 * @p energy: RMS (linear) of the original around a source frame (only for long clusters). */
 	static std::shared_ptr<WarpPlan> build (std::vector<WarpAnchor> const& anchors, std::vector<std::string> const& source_ids,
 	                                        samplecnt_t src_len, samplecnt_t rate, uint32_t nch, WarpMode mode,
-	                                        samplecnt_t unit_max, std::function<double (samplepos_t)> const& energy);
+	                                        samplecnt_t unit_max, std::function<double (samplepos_t)> const& energy,
+	                                        double semitones = 0.0, double cents = 0.0, double formants = 100.0,
+	                                        std::string const& preserve = "transients", double transient_envelope = 100.0,
+	                                        std::string const& transient_loop = "off");
 };
 
 typedef std::vector<std::vector<float> >     WarpUnitAudio; /* per channel, w1 - w0 samples */

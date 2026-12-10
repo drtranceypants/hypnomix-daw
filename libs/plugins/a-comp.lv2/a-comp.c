@@ -84,8 +84,81 @@ typedef enum {
 	ACOMP_X_RANGE = 0,
 	ACOMP_X_AUTOREL,
 	ACOMP_X_MIX,
+	ACOMP_X_SOFTCLIP,
+	ACOMP_X_SC_HPF,
+	ACOMP_X_SC_LPF,
 	ACOMP_X_COUNT
 } ExtraPort;
+
+typedef struct {
+	double b0, b1, b2, a1, a2;
+	double z1, z2;
+} ACompBiquad;
+
+static inline void
+acomp_biquad_reset (ACompBiquad* b)
+{
+	b->z1 = 0.0;
+	b->z2 = 0.0;
+}
+
+static inline void
+acomp_biquad_hpf (ACompBiquad* b, double fc, double sr)
+{
+	double f = fc < 10.0 ? 10.0 : (fc > 0.45 * sr ? 0.45 * sr : fc);
+	double w0 = 2.0 * M_PI * f / sr;
+	double cw = cos (w0);
+	double alpha = sin (w0) / 1.4142135623730951;
+	double a0 = 1.0 + alpha;
+	b->b0 = (1.0 + cw) * 0.5 / a0;
+	b->b1 = -(1.0 + cw) / a0;
+	b->b2 = (1.0 + cw) * 0.5 / a0;
+	b->a1 = (-2.0 * cw) / a0;
+	b->a2 = (1.0 - alpha) / a0;
+}
+
+static inline void
+acomp_biquad_lpf (ACompBiquad* b, double fc, double sr)
+{
+	double f = fc < 10.0 ? 10.0 : (fc > 0.45 * sr ? 0.45 * sr : fc);
+	double w0 = 2.0 * M_PI * f / sr;
+	double cw = cos (w0);
+	double alpha = sin (w0) / 1.4142135623730951;
+	double a0 = 1.0 + alpha;
+	b->b0 = (1.0 - cw) * 0.5 / a0;
+	b->b1 = (1.0 - cw) / a0;
+	b->b2 = (1.0 - cw) * 0.5 / a0;
+	b->a1 = (-2.0 * cw) / a0;
+	b->a2 = (1.0 - alpha) / a0;
+}
+
+static inline float
+acomp_biquad_tick (ACompBiquad* b, float x)
+{
+	double y = b->b0 * (double)x + b->z1;
+	double z1 = b->b1 * (double)x - b->a1 * y + b->z2;
+	double z2 = b->b2 * (double)x - b->a2 * y;
+	if (!(fabs (z1) >= 1e-30)) z1 = 0.0;
+	if (!(fabs (z2) >= 1e-30)) z2 = 0.0;
+	if (!(fabs (y) >= 1e-30) || !isfinite (y)) {
+		y = 0.0;
+		z1 = 0.0;
+		z2 = 0.0;
+	}
+	b->z1 = z1;
+	b->z2 = z2;
+	return (float)y;
+}
+
+static inline float
+acomp_softclip (float x)
+{
+	if (!isfinite_local (x)) return 0.f;
+	float ax = fabsf (x);
+	if (ax <= 0.7f) return x;
+	float y = 0.7f + 0.3f * tanhf ((ax - 0.7f) / 0.3f);
+	return x < 0.f ? -y : y;
+}
 
 #define ACOMP_MONO_EXTRA   14
 #define ACOMP_STEREO_EXTRA 16
@@ -133,6 +206,12 @@ typedef struct {
 	float srate;
 
 	float makeup_gain;
+
+	/* Sidechain HPF / LPF detector filters */
+	ACompBiquad sc_hpf_flt[2];
+	ACompBiquad sc_lpf_flt[2];
+	float last_sc_hpf;
+	float last_sc_lpf;
 
 #ifdef LV2_EXTENDED
 	LV2_Inline_Display_Image_Surface surf;
@@ -336,6 +415,12 @@ activate(LV2_Handle instance)
 	acomp->auto_was_on = false;
 	acomp->gr_fast = 0.f;
 	acomp->gr_slow = 0.f;
+	for (int c = 0; c < 2; ++c) {
+		acomp_biquad_reset (&acomp->sc_hpf_flt[c]);
+		acomp_biquad_reset (&acomp->sc_lpf_flt[c]);
+	}
+	acomp->last_sc_hpf = 0.f;
+	acomp->last_sc_lpf = 0.f;
 }
 
 static void
@@ -383,6 +468,24 @@ run(LV2_Handle instance, uint32_t n_samples)
 	mix_target = mix_target < 0.f ? 0.f : (mix_target > 1.f ? 1.f : mix_target);
 	float v_mix = acomp->mix_initialized ? acomp->v_mix : mix_target;
 	acomp->mix_initialized = true;
+
+	const bool  softclip = (*acomp->enable > 0) && acomp->extra[ACOMP_X_SOFTCLIP] && (*acomp->extra[ACOMP_X_SOFTCLIP] > 0.5f);
+	float sc_hpf_hz = acomp->extra[ACOMP_X_SC_HPF] ? *acomp->extra[ACOMP_X_SC_HPF] : 20.f;
+	if (sc_hpf_hz < 20.f) sc_hpf_hz = 20.f;
+	if (sc_hpf_hz > 2000.f) sc_hpf_hz = 2000.f;
+	float sc_lpf_hz = acomp->extra[ACOMP_X_SC_LPF] ? *acomp->extra[ACOMP_X_SC_LPF] : 20000.f;
+	if (sc_lpf_hz < 500.f) sc_lpf_hz = 500.f;
+	if (sc_lpf_hz > 20000.f) sc_lpf_hz = 20000.f;
+	const bool use_sc_hpf = sc_hpf_hz > 20.01f;
+	const bool use_sc_lpf = sc_lpf_hz < 19999.f;
+	if (use_sc_hpf && sc_hpf_hz != acomp->last_sc_hpf) {
+		for (int c = 0; c < 2; ++c) acomp_biquad_hpf (&acomp->sc_hpf_flt[c], (double)sc_hpf_hz, (double)srate);
+		acomp->last_sc_hpf = sc_hpf_hz;
+	}
+	if (use_sc_lpf && sc_lpf_hz != acomp->last_sc_lpf) {
+		for (int c = 0; c < 2; ++c) acomp_biquad_lpf (&acomp->sc_lpf_flt[c], (double)sc_lpf_hz, (double)srate);
+		acomp->last_sc_lpf = sc_lpf_hz;
+	}
 
 	const float fast_rel_coeff = expf (-1000.f / (AUTO_FAST_RELEASE_MS * srate));
 	const float slow_att_coeff = expf (-1000.f / (AUTO_SLOW_ATTACK_MS * srate));
@@ -443,12 +546,21 @@ run(LV2_Handle instance, uint32_t n_samples)
 	float max_gainr = 0.f;
 
 	for (i = 0; i < n_samples; i++) {
-		maxabs = 0.f;
-		for (uint32_t c=0; c<n_channels; ++c) {
-			maxabs = fmaxf(fabsf(outs[c][i]), maxabs);
+		if (usesidechain) {
+			sc0 = sc ? sc[i] : 0.f;
+			if (use_sc_hpf) sc0 = acomp_biquad_tick (&acomp->sc_hpf_flt[0], sc0);
+			if (use_sc_lpf) sc0 = acomp_biquad_tick (&acomp->sc_lpf_flt[0], sc0);
+			ingain = fabsf (sc0);
+		} else {
+			maxabs = 0.f;
+			for (uint32_t c=0; c<n_channels; ++c) {
+				float det = outs[c][i];
+				if (use_sc_hpf) det = acomp_biquad_tick (&acomp->sc_hpf_flt[c], det);
+				if (use_sc_lpf) det = acomp_biquad_tick (&acomp->sc_lpf_flt[c], det);
+				maxabs = fmaxf(fabsf(det), maxabs);
+			}
+			ingain = maxabs;
 		}
-		sc0 = sc[i];
-		ingain = usesidechain ? fabs(sc0) : maxabs;
 		Lyg = 0.f;
 		Lxg = (ingain==0.f) ? -160.f : to_dB(ingain);
 		Lxg = sanitize_denormal(Lxg);
@@ -520,6 +632,9 @@ run(LV2_Handle instance, uint32_t n_samples)
 				/* dry/wet: the compressed signal (with makeup) mixed with the input, in phase (no latency) */
 				const float dry = outs[c][i];
 				out = dry + v_mix * (dry * Lgain * makeup_gain - dry);
+			}
+			if (softclip) {
+				out = acomp_softclip (out);
 			}
 			outs[c][i] = out;
 			out = fabsf (out);

@@ -23,6 +23,8 @@
 #include "ardour/audioplaylist.h"
 #include "ardour/audioregion.h"
 #include "ardour/automation_list.h"
+#include "ardour/midi_playlist.h"
+#include "ardour/midi_region.h"
 #include "ardour/playlist.h"
 #include "ardour/playlist_factory.h"
 #include "ardour/region.h"
@@ -280,12 +282,22 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
                       std::shared_ptr<Playlist> const& comp, samplepos_t s, samplepos_t e, samplecnt_t xfade,
                       FadeShape shape, CompResult& res, std::string& err)
 {
-	if (!track || track->data_type () != DataType::AUDIO) {
-		err = "comp_range needs an audio track";
+	const bool is_audio = track && (track->data_type () == DataType::AUDIO);
+	const bool is_midi  = track && (track->data_type () == DataType::MIDI);
+	if (!is_audio && !is_midi) {
+		err = "comp_range needs an audio or MIDI track";
 		return false;
 	}
-	if (!take || !comp || !std::dynamic_pointer_cast<AudioPlaylist> (take) || !std::dynamic_pointer_cast<AudioPlaylist> (comp)) {
+	if (!take || !comp) {
+		err = "Missing take or comp playlist";
+		return false;
+	}
+	if (is_audio && (!std::dynamic_pointer_cast<AudioPlaylist> (take) || !std::dynamic_pointer_cast<AudioPlaylist> (comp))) {
 		err = "Missing take or comp playlist (both must be audio playlists)";
+		return false;
+	}
+	if (is_midi && (!std::dynamic_pointer_cast<MidiPlaylist> (take) || !std::dynamic_pointer_cast<MidiPlaylist> (comp))) {
+		err = "Missing take or comp playlist (both must be MIDI playlists)";
 		return false;
 	}
 	if (take == comp) {
@@ -309,8 +321,9 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		err = "Need 0 <= start < end and xfade >= 0";
 		return false;
 	}
-	const samplecnt_t h = xfade / 2;
-	const samplecnt_t x = 2 * h;
+	const samplecnt_t eff_short = is_midi ? 0 : short_fade;
+	const samplecnt_t h         = is_midi ? 0 : (xfade / 2);
+	const samplecnt_t x         = 2 * h;
 	if (e - s < x) {
 		err = "The range must be at least as long as the crossfade";
 		return false;
@@ -341,10 +354,10 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		if (q <= s || p >= e) {
 			continue;
 		}
-		/* a region that starts (ends) within short_fade of the join is not kept on that side: it is what an
+		/* a region that starts (ends) within eff_short of the join is not kept on that side: it is what an
 		 * earlier comp left under its own join, and keeping it would leave a sliver under the take */
-		const bool keep_l = p + short_fade < zl;
-		const bool keep_r = q - short_fade > zr;
+		const bool keep_l = p + eff_short < zl;
+		const bool keep_r = q - eff_short > zr;
 		std::shared_ptr<AudioRegion> ar = std::dynamic_pointer_cast<AudioRegion> (r);
 		if (!keep_l && !keep_r) {
 			res.removed.push_back (r->id ().to_s ());
@@ -354,7 +367,7 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		res.trimmed.push_back (r->id ().to_s ());
 		if (keep_l && keep_r) {
 			/* split: the right part is a new region at the same layer */
-			const samplepos_t rp = std::max<samplepos_t> (p + 1, e - h - short_fade);
+			const samplepos_t rp = std::max<samplepos_t> (p + 1, e - h - eff_short);
 			PBD::PropertyList plist;
 			std::string       nm;
 			RegionFactory::region_name (nm, r->name (), false);
@@ -373,7 +386,7 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		 * region (a region that ends inside the join, e.g. a piece of an earlier comp, is lengthened when its
 		 * file allows, and a long fade of its own there is made short, or the join would dip) */
 		if (keep_l) {
-			const samplepos_t want = s + h + short_fade;
+			const samplepos_t want = s + h + eff_short;
 			if (q != want) {
 				r->trim_to (timepos_t (p), timecnt_t (want - p, timepos_t (p))); /* no change if the file is too short */
 			}
@@ -382,7 +395,7 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 				set_fade_undoable (session, ar, false, short_fade);
 			}
 		} else {
-			const samplepos_t want = std::max<samplepos_t> (0, e - h - short_fade);
+			const samplepos_t want = std::max<samplepos_t> (0, e - h - eff_short);
 			if (p != want) {
 				r->trim_to (timepos_t (want), timecnt_t (q - want, timepos_t (want)));
 			}
@@ -393,7 +406,7 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		}
 	}
 
-	/* 2. the take's audio over [s - h, e + h), on top, in the take's own layer order */
+	/* 2. the take's audio/MIDI over [s - h, e + h), on top, in the take's own layer order */
 	for (auto const& t : take_regions) {
 		const samplepos_t tp = t->position_sample ();
 		const samplepos_t tq = tp + t->length_samples ();
@@ -407,22 +420,23 @@ TakeComp::comp_range (Session& session, std::shared_ptr<Track> const& track, std
 		RegionFactory::region_name (nm, t->name (), false);
 		plist.add (Properties::length, timecnt_t (b - a, timepos_t (a)));
 		plist.add (Properties::name, nm);
-		std::shared_ptr<Region>      piece = RegionFactory::create (t, timecnt_t (a - tp, timepos_t (tp)), plist);
-		std::shared_ptr<AudioRegion> par   = std::dynamic_pointer_cast<AudioRegion> (piece);
-		if (!par) {
+		std::shared_ptr<Region> piece = RegionFactory::create (t, timecnt_t (a - tp, timepos_t (tp)), plist);
+		if (!piece) {
 			continue;
 		}
-		const samplecnt_t len = b - a;
-		/* a piece that reaches a join gets that join's crossfade (a take region that starts or ends inside
-		 * the range keeps its own fade there) */
-		const samplecnt_t jf = std::max<samplecnt_t> (1, std::min<samplecnt_t> (std::max<samplecnt_t> (x, 1), len));
-		if (a == zl) {
-			par->set_fade_in (shape, jf);
-			par->set_fade_in_active (true);
-		}
-		if (b == zr) {
-			par->set_fade_out (shape, jf);
-			par->set_fade_out_active (true);
+		if (std::shared_ptr<AudioRegion> par = std::dynamic_pointer_cast<AudioRegion> (piece)) {
+			const samplecnt_t len = b - a;
+			/* a piece that reaches a join gets that join's crossfade (a take region that starts or ends inside
+			 * the range keeps its own fade there) */
+			const samplecnt_t jf = std::max<samplecnt_t> (1, std::min<samplecnt_t> (std::max<samplecnt_t> (x, 1), len));
+			if (a == zl) {
+				par->set_fade_in (shape, jf);
+				par->set_fade_in_active (true);
+			}
+			if (b == zr) {
+				par->set_fade_out (shape, jf);
+				par->set_fade_out_active (true);
+			}
 		}
 		comp->add_region (piece, timepos_t (a), 1, false);
 		res.added.push_back (piece);

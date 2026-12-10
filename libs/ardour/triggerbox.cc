@@ -182,6 +182,10 @@ ARDOUR::cue_marker_name (int32_t index)
 	case 25: return string (_("Z"));
 	}
 
+	if (index >= 26) {
+		return string_compose ("S%1", index + 1);
+	}
+
 	return string();
 }
 
@@ -195,10 +199,9 @@ FollowAction::FollowAction (std::string const & str)
 
 	type = FollowAction::Type (string_2_enum (str.substr (0, colon), type));
 
-	/* We use the ulong representation of the bitset because the string
-	   version is absurd.
+	/* We use the ullong representation of the bitset (64-bit safe on Windows LLP64).
 	*/
-	unsigned long ul;
+	unsigned long long ul = 0;
 	std::stringstream ss (str.substr (colon+1));
 	ss >> ul;
 	if (!ss) {
@@ -210,10 +213,9 @@ FollowAction::FollowAction (std::string const & str)
 std::string
 FollowAction::to_string () const
 {
-	/* We use the ulong representation of the bitset because the string
-	   version is absurd.
+	/* We use the ullong representation of the bitset (64-bit safe on Windows LLP64).
 	*/
-	return string_compose ("%1:%2", enum_2_string (type), targets.to_ulong());
+	return string_compose ("%1:%2", enum_2_string (type), targets.to_ullong());
 }
 
 
@@ -240,6 +242,10 @@ Trigger::Trigger (uint32_t n, TriggerBox& b)
 	, _stretch_mode (Properties::stretch_mode, Trigger::Crisp)
 	, _name (Properties::name, "")
 	, _color (Properties::color, 0xBEBEBEFF)
+	, _semitones (0)
+	, _cents (0.0)
+	, _loop_start (-1.0)
+	, _loop_end (-1.0)
 	, process_index (0)
 	, final_process_index (0)
 	, _box (b)
@@ -639,6 +645,47 @@ TRIGGER_UI_SET (legato, bool)
 TRIGGER_UI_SET (follow_action_probability, int)
 TRIGGER_UI_SET_CONST_REF (quantization, Temporal::BBT_Offset)
 
+void
+Trigger::set_semitones (int st)
+{
+	st = std::max (-48, std::min (48, st));
+	if (_semitones.exchange (st, std::memory_order_relaxed) != st) {
+		_box.session ().set_dirty ();
+	}
+}
+
+void
+Trigger::set_cents (double c)
+{
+	if (!std::isfinite (c)) c = 0.0;
+	c = std::max (-50.0, std::min (50.0, c));
+	if (_cents.exchange (c, std::memory_order_relaxed) != c) {
+		_box.session ().set_dirty ();
+	}
+}
+
+void
+Trigger::set_loop_start (double beats)
+{
+	if (!std::isfinite (beats) || beats < 0.0) {
+		beats = -1.0;
+	}
+	if (_loop_start.exchange (beats, std::memory_order_relaxed) != beats) {
+		_box.session ().set_dirty ();
+	}
+}
+
+void
+Trigger::set_loop_end (double beats)
+{
+	if (!std::isfinite (beats) || beats <= 0.0) {
+		beats = -1.0;
+	}
+	if (_loop_end.exchange (beats, std::memory_order_relaxed) != beats) {
+		_box.session ().set_dirty ();
+	}
+}
+
 #define TRIGGER_DIRECT_SET(name,type) \
 void \
 Trigger::set_ ## name (type val) \
@@ -754,6 +801,19 @@ Trigger::get_state () const
 
 	node->set_property (X_("segment-tempo"), _segment_tempo);
 
+	if (_semitones.load (std::memory_order_relaxed) != 0) {
+		node->set_property (X_("semitones"), _semitones.load (std::memory_order_relaxed));
+	}
+	if (std::fabs (_cents.load (std::memory_order_relaxed)) > 1e-6) {
+		node->set_property (X_("cents"), _cents.load (std::memory_order_relaxed));
+	}
+	if (_loop_start.load (std::memory_order_relaxed) >= 0.0) {
+		node->set_property (X_("loop-start"), _loop_start.load (std::memory_order_relaxed));
+	}
+	if (_loop_end.load (std::memory_order_relaxed) > 0.0) {
+		node->set_property (X_("loop-end"), _loop_end.load (std::memory_order_relaxed));
+	}
+
 	if (_region) {
 		node->set_property (X_("region"), _region->id());
 	}
@@ -786,6 +846,25 @@ Trigger::set_state (const XMLNode& node, int version)
 
 	node.get_property (X_("index"), _index);
 	set_values (node);
+
+	{
+		int st = 0;
+		if (node.get_property (X_("semitones"), st)) {
+			_semitones.store (std::max (-48, std::min (48, st)), std::memory_order_relaxed);
+		}
+		double c = 0.0;
+		if (node.get_property (X_("cents"), c) && std::isfinite (c)) {
+			_cents.store (std::max (-50.0, std::min (50.0, c)), std::memory_order_relaxed);
+		}
+		double ls = -1.0;
+		if (node.get_property (X_("loop-start"), ls) && std::isfinite (ls) && ls >= 0.0) {
+			_loop_start.store (ls, std::memory_order_relaxed);
+		}
+		double le = -1.0;
+		if (node.get_property (X_("loop-end"), le) && std::isfinite (le) && le > 0.0) {
+			_loop_end.store (le, std::memory_order_relaxed);
+		}
+	}
 
 	return 0;
 }
@@ -2175,7 +2254,10 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 	BufferSet* scratch;
 	std::unique_ptr<BufferSet> scratchp;
 	std::vector<Sample*> bufp(nchans);
-	const bool do_stretch = stretching() && _segment_tempo > 1;
+	const int    pitch_st  = _semitones.load (std::memory_order_relaxed);
+	const double pitch_ct  = _cents.load (std::memory_order_relaxed);
+	const bool   has_pitch = (pitch_st != 0 || std::fabs (pitch_ct) > 1e-4);
+	const bool   do_stretch = (stretching() && _segment_tempo > 1) || (has_pitch && _stretcher != nullptr);
 
 	const Trigger::State state_before_transition = _state;
 	quantize_offset = 0;
@@ -2252,8 +2334,10 @@ AudioTrigger::audio_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t 
 
 	if (do_stretch && !_playout) {
 
-		const double stretch = _segment_tempo / bpm;
+		const double stretch = (stretching () && _segment_tempo > 1) ? (_segment_tempo / bpm) : 1.0;
 		_stretcher->setTimeRatio (stretch);
+		const double pitch_scale = has_pitch ? std::pow (2.0, ((double)pitch_st + pitch_ct / 100.0) / 12.0) : 1.0;
+		_stretcher->setPitchScale (pitch_scale);
 
 		DEBUG_TRACE (DEBUG::Triggers, string_compose ("clip tempo %1 bpm %2 ratio %3%4\n", _segment_tempo, bpm, std::setprecision (6), stretch));
 
@@ -3698,6 +3782,13 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 			Evoral::Event<MidiBuffer::TimeType> ev (Evoral::MIDI_EVENT, buffer_samples, evsize, const_cast<uint8_t*>(buf), false);
 			uint8_t old_gain = 0xff;
+			uint8_t old_note = 0xff;
+			const int pitch_st = _semitones.load (std::memory_order_relaxed);
+			if (pitch_st != 0 && ev.is_note ()) {
+				old_note = ev.note ();
+				int transposed = std::max (0, std::min (127, static_cast<int> (old_note) + pitch_st));
+				ev.set_note (static_cast<uint8_t> (transposed));
+			}
 
 			if (_gain != 1.0f && ev.is_note()) {
 				/* We must save and restore the event gain
@@ -3738,13 +3829,17 @@ MIDITrigger::midi_run (BufferSet& bufs, samplepos_t start_sample, samplepos_t en
 
 			DEBUG_TRACE (DEBUG::Triggers, string_compose ("given et %1 TS %7 rs %8 ts %2 bs %3 ss %4 do %5, inserting %6\n", maybe_last_event_timeline_beats, timeline_samples, buffer_samples, start_sample, dest_offset, ev, transition_beats, region_start));
 			mb->insert_event (ev);
+			_box.tracker->track (ev.buffer ());
 
 			if (old_gain != 0xff) {
 				ev.set_velocity (old_gain);
 			}
+			if (old_note != 0xff) {
+				ev.set_note (old_note);
+			}
+		} else {
+			_box.tracker->track (buf);
 		}
-
-		_box.tracker->track (buf);
 
 		last_event_beats = item.timestamp;
 		last_event_timeline_beats = maybe_last_event_timeline_beats;
@@ -4072,7 +4167,7 @@ TriggerBox::TriggerBox (Session& s, DataType dt)
 	, tracker (dt == DataType::MIDI ? new MidiStateTracker : nullptr)
 	, _data_type (dt)
 	, _order (-1)
-	, explicit_queue (64)
+	, explicit_queue (128)
 	, _currently_playing (0)
 	, _stop_all (false)
 	, _active_scene (-1)
@@ -6561,6 +6656,20 @@ TriggerBox::set_state (const XMLNode& node, int version)
 			if (trig->playable ()) {
 				_active_slots++;
 			}
+		}
+
+		/* HypnoMix 0.6.0: pad older 16-slot sessions up to default_triggers_per_box (64) */
+		while (all_triggers.size () < static_cast<size_t> (TriggerBox::default_triggers_per_box)) {
+			TriggerPtr trig;
+			if (_data_type == DataType::AUDIO) {
+				trig.reset (new AudioTrigger (all_triggers.size (), *this), Trigger::request_trigger_delete);
+			} else {
+				trig.reset (new MIDITrigger (all_triggers.size (), *this), Trigger::request_trigger_delete);
+			}
+			all_triggers.push_back (trig);
+		}
+		while (pending.size () < all_triggers.size ()) {
+			pending.push_back (std::atomic<Trigger*> (0));
 		}
 	}
 

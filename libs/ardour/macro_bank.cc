@@ -25,6 +25,8 @@
 
 using namespace ARDOUR;
 
+const uint32_t MacroBankProcessor::NUM_MACROS;
+
 namespace {
 
 static ParameterDescriptor
@@ -370,6 +372,30 @@ MacroControl::actually_set_value (double val, PBD::Controllable::GroupControlDis
 }
 
 void
+MacroControl::set_value_rt (double val, samplepos_t when)
+{
+	val = std::min (1.0, std::max (0.0, val));
+	Control::set_double (val, timepos_t (when), false);
+
+	std::shared_ptr<TargetList const> r = _targets.reader ();
+	if (!r) {
+		return;
+	}
+	for (auto const& t : *r) {
+		std::shared_ptr<AutomationControl> ctrl = t.control.lock ();
+		if (!ctrl) {
+			continue;
+		}
+		const double mapped = map_value (val, t);
+		if (std::shared_ptr<PlugInsertBase::PluginControl> pc = std::dynamic_pointer_cast<PlugInsertBase::PluginControl> (ctrl)) {
+			pc->set_parameter_rt (mapped);
+		} else {
+			ctrl->set_value_rt (mapped, when);
+		}
+	}
+}
+
+void
 MacroControl::automation_run (samplepos_t start, pframes_t /*nframes*/)
 {
 	if (!automation_playback ()) {
@@ -383,31 +409,14 @@ MacroControl::automation_run (samplepos_t start, pframes_t /*nframes*/)
 	if (!valid) {
 		return;
 	}
-	val = std::min (1.0, std::max (0.0, val));
-
-	/* Update our stored scalar without emitting signals or dirtying the session on the audio thread. */
-	Control::set_double (val, timepos_t (start), false);
-
-	std::shared_ptr<TargetList const> r = _targets.reader ();
-	if (!r) {
-		return;
-	}
-	for (auto const& t : *r) {
-		std::shared_ptr<AutomationControl> ctrl = t.control.lock ();
-		if (!ctrl) {
-			continue;
-		}
-		if (std::shared_ptr<PlugInsertBase::PluginControl> pc = std::dynamic_pointer_cast<PlugInsertBase::PluginControl> (ctrl)) {
-			const double mapped = map_value (val, t);
-			pc->set_parameter_rt (mapped);
-		}
-	}
+	set_value_rt (val, start);
 }
 
 /* ---- MacroBankProcessor ---- */
 
 MacroBankProcessor::MacroBankProcessor (Session& s)
 	: Processor (s, X_("Macro Bank"), Temporal::TimeDomainProvider (Temporal::AudioTime))
+	, _next_variation_seq (1)
 {
 	_macros.reserve (NUM_MACROS);
 	for (uint32_t i = 0; i < NUM_MACROS; ++i) {
@@ -462,6 +471,94 @@ MacroBankProcessor::resolve_targets ()
 	}
 }
 
+std::vector<MacroBankProcessor::Variation>
+MacroBankProcessor::variations () const
+{
+	std::lock_guard<std::mutex> lk (_variations_mutex);
+	return _variations;
+}
+
+MacroBankProcessor::Variation
+MacroBankProcessor::save_variation (const std::string& name, const std::string& existing_id)
+{
+	std::vector<double> vals (NUM_MACROS, 0.0);
+	for (uint32_t i = 0; i < _macros.size () && i < NUM_MACROS; ++i) {
+		vals[i] = _macros[i] ? _macros[i]->get_value () : 0.0;
+	}
+
+	std::lock_guard<std::mutex> lk (_variations_mutex);
+	if (!existing_id.empty ()) {
+		for (auto& v : _variations) {
+			if (v.id == existing_id) {
+				if (!name.empty ()) {
+					v.name = name;
+				}
+				v.values = vals;
+				_session.set_dirty ();
+				return v;
+			}
+		}
+	}
+	Variation v;
+	v.id     = string_compose ("var_%1", _next_variation_seq++);
+	v.name   = name.empty () ? string_compose ("Variation %1", _variations.size () + 1) : name;
+	v.values = vals;
+	_variations.push_back (v);
+	_session.set_dirty ();
+	return v;
+}
+
+bool
+MacroBankProcessor::recall_variation (const std::string& id_or_name, Variation* recalled_out)
+{
+	Variation found;
+	bool      ok = false;
+	{
+		std::lock_guard<std::mutex> lk (_variations_mutex);
+		for (auto const& v : _variations) {
+			if (v.id == id_or_name || v.name == id_or_name) {
+				found = v;
+				ok    = true;
+				break;
+			}
+		}
+	}
+	if (!ok) {
+		return false;
+	}
+	for (uint32_t i = 0; i < _macros.size () && i < found.values.size (); ++i) {
+		if (_macros[i]) {
+			_macros[i]->set_value (std::min (1.0, std::max (0.0, found.values[i])), PBD::Controllable::NoGroup);
+		}
+	}
+	if (recalled_out) {
+		*recalled_out = found;
+	}
+	_session.set_dirty ();
+	return true;
+}
+
+bool
+MacroBankProcessor::delete_variation (const std::string& id_or_name)
+{
+	std::lock_guard<std::mutex> lk (_variations_mutex);
+	for (auto it = _variations.begin (); it != _variations.end (); ++it) {
+		if (it->id == id_or_name || it->name == id_or_name) {
+			_variations.erase (it);
+			_session.set_dirty ();
+			return true;
+		}
+	}
+	return false;
+}
+
+void
+MacroBankProcessor::set_variations (const std::vector<Variation>& list)
+{
+	std::lock_guard<std::mutex> lk (_variations_mutex);
+	_variations = list;
+}
+
 XMLNode*
 MacroBankProcessor::snapshot_state () const
 {
@@ -488,7 +585,75 @@ MacroBankProcessor::snapshot_state () const
 		}
 		root->add_child_nocopy (*mnode);
 	}
+	{
+		std::lock_guard<std::mutex> lk (_variations_mutex);
+		if (!_variations.empty ()) {
+			XMLNode* vroot = new XMLNode (X_("Variations"));
+			for (auto const& v : _variations) {
+				XMLNode* vn = new XMLNode (X_("Variation"));
+				vn->set_property (X_("id"), v.id);
+				vn->set_property (X_("name"), v.name);
+				std::ostringstream vs;
+				vs.imbue (std::locale::classic ());
+				vs.precision (12);
+				for (size_t k = 0; k < v.values.size (); ++k) {
+					if (k > 0) {
+						vs << ",";
+					}
+					vs << v.values[k];
+				}
+				vn->set_property (X_("values"), vs.str ());
+				vroot->add_child_nocopy (*vn);
+			}
+			root->add_child_nocopy (*vroot);
+		}
+	}
 	return root;
+}
+
+static std::vector<MacroBankProcessor::Variation>
+parse_variations_xml (const XMLNode& node, uint32_t& seq_out)
+{
+	std::vector<MacroBankProcessor::Variation> out;
+	for (auto const* child : node.children ()) {
+		if (child->name () != X_("Variations")) {
+			continue;
+		}
+		for (auto const* vn : child->children ()) {
+			if (vn->name () != X_("Variation")) {
+				continue;
+			}
+			MacroBankProcessor::Variation v;
+			vn->get_property (X_("id"), v.id);
+			vn->get_property (X_("name"), v.name);
+			v.values.assign (MacroBankProcessor::NUM_MACROS, 0.0);
+			std::string vals_str;
+			if (vn->get_property (X_("values"), vals_str)) {
+				std::istringstream is (vals_str);
+				is.imbue (std::locale::classic ());
+				std::string tok;
+				size_t      idx = 0;
+				while (std::getline (is, tok, ',') && idx < MacroBankProcessor::NUM_MACROS) {
+					char*  end = nullptr;
+					double d   = std::strtod (tok.c_str (), &end);
+					if (end && *end == '\0' && std::isfinite (d)) {
+						v.values[idx] = std::min (1.0, std::max (0.0, d));
+					}
+					++idx;
+				}
+			}
+			if (v.id.empty ()) {
+				v.id = string_compose ("var_%1", seq_out++);
+			} else if (v.id.rfind ("var_", 0) == 0) {
+				uint32_t n = (uint32_t)std::strtoul (v.id.c_str () + 4, nullptr, 10);
+				if (n >= seq_out) {
+					seq_out = n + 1;
+				}
+			}
+			out.push_back (v);
+		}
+	}
+	return out;
 }
 
 void
@@ -541,6 +706,10 @@ MacroBankProcessor::restore_snapshot (const XMLNode& node)
 		} else {
 			mc->apply_to_targets ();
 		}
+	}
+	{
+		std::lock_guard<std::mutex> lk (_variations_mutex);
+		_variations = parse_variations_xml (node, _next_variation_seq);
 	}
 	_session.set_dirty ();
 }
@@ -608,6 +777,10 @@ MacroBankProcessor::set_state (const XMLNode& node, int version)
 		if (child->get_property (X_("value"), val)) {
 			mc->set_value (val, PBD::Controllable::NoGroup);
 		}
+	}
+	{
+		std::lock_guard<std::mutex> lk (_variations_mutex);
+		_variations = parse_variations_xml (node, _next_variation_seq);
 	}
 	return 0;
 }

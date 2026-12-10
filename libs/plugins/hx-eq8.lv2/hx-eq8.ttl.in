@@ -1,0 +1,206 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<urn:hypnomix:maintainer>
+    a foaf:Person ;
+    foaf:name "HypnoMix" .
+
+<urn:hypnomix:eq8>
+    a lv2:Plugin, doap:Project, lv2:ParaEQPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Channel Mode" ;
+        lv2:symbol "chan_mode" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 2 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Stereo" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "L/R" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "M/S" ; rdf:value 2 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Gain Scale" ;
+        lv2:symbol "scale" ;
+        lv2:default 100.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 200.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Adaptive Q" ;
+        lv2:symbol "adaptive_q" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Band Solo" ;
+        lv2:symbol "solo_band" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 8 ;
+        lv2:portProperty lv2:integer ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "2x Oversampling" ;
+        lv2:symbol "oversample" ;
+        lv2:default 0 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Output Gain" ;
+        lv2:symbol "out_gain" ;
+        lv2:default 0.0 ;
+        lv2:minimum -24.0 ;
+        lv2:maximum 24.0 ;
+        unit:unit unit:db ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    # Band 1 (ports 7..12)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 7 ; lv2:name "Band 1 On" ; lv2:symbol "b1_on" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 8 ; lv2:name "Band 1 Type" ; lv2:symbol "b1_type" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 9 ; lv2:name "Band 1 Freq" ; lv2:symbol "b1_freq" ; lv2:default 30.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 10 ; lv2:name "Band 1 Gain" ; lv2:symbol "b1_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 11 ; lv2:name "Band 1 Q" ; lv2:symbol "b1_q" ; lv2:default 0.7071 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 12 ; lv2:name "Band 1 Channel" ; lv2:symbol "b1_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 2 (ports 13..18)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 13 ; lv2:name "Band 2 On" ; lv2:symbol "b2_on" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 14 ; lv2:name "Band 2 Type" ; lv2:symbol "b2_type" ; lv2:default 2 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 15 ; lv2:name "Band 2 Freq" ; lv2:symbol "b2_freq" ; lv2:default 100.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 16 ; lv2:name "Band 2 Gain" ; lv2:symbol "b2_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 17 ; lv2:name "Band 2 Q" ; lv2:symbol "b2_q" ; lv2:default 0.7071 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 18 ; lv2:name "Band 2 Channel" ; lv2:symbol "b2_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 3 (ports 19..24)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 19 ; lv2:name "Band 3 On" ; lv2:symbol "b3_on" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 20 ; lv2:name "Band 3 Type" ; lv2:symbol "b3_type" ; lv2:default 3 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 21 ; lv2:name "Band 3 Freq" ; lv2:symbol "b3_freq" ; lv2:default 350.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 22 ; lv2:name "Band 3 Gain" ; lv2:symbol "b3_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 23 ; lv2:name "Band 3 Q" ; lv2:symbol "b3_q" ; lv2:default 1.0 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 24 ; lv2:name "Band 3 Channel" ; lv2:symbol "b3_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 4 (ports 25..30)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 25 ; lv2:name "Band 4 On" ; lv2:symbol "b4_on" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 26 ; lv2:name "Band 4 Type" ; lv2:symbol "b4_type" ; lv2:default 3 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 27 ; lv2:name "Band 4 Freq" ; lv2:symbol "b4_freq" ; lv2:default 1000.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 28 ; lv2:name "Band 4 Gain" ; lv2:symbol "b4_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 29 ; lv2:name "Band 4 Q" ; lv2:symbol "b4_q" ; lv2:default 1.0 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 30 ; lv2:name "Band 4 Channel" ; lv2:symbol "b4_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 5 (ports 31..36)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 31 ; lv2:name "Band 5 On" ; lv2:symbol "b5_on" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 32 ; lv2:name "Band 5 Type" ; lv2:symbol "b5_type" ; lv2:default 3 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 33 ; lv2:name "Band 5 Freq" ; lv2:symbol "b5_freq" ; lv2:default 3000.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 34 ; lv2:name "Band 5 Gain" ; lv2:symbol "b5_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 35 ; lv2:name "Band 5 Q" ; lv2:symbol "b5_q" ; lv2:default 1.0 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 36 ; lv2:name "Band 5 Channel" ; lv2:symbol "b5_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 6 (ports 37..42)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 37 ; lv2:name "Band 6 On" ; lv2:symbol "b6_on" ; lv2:default 1 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 38 ; lv2:name "Band 6 Type" ; lv2:symbol "b6_type" ; lv2:default 5 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 39 ; lv2:name "Band 6 Freq" ; lv2:symbol "b6_freq" ; lv2:default 8000.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 40 ; lv2:name "Band 6 Gain" ; lv2:symbol "b6_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 41 ; lv2:name "Band 6 Q" ; lv2:symbol "b6_q" ; lv2:default 0.7071 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 42 ; lv2:name "Band 6 Channel" ; lv2:symbol "b6_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 7 (ports 43..48)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 43 ; lv2:name "Band 7 On" ; lv2:symbol "b7_on" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 44 ; lv2:name "Band 7 Type" ; lv2:symbol "b7_type" ; lv2:default 3 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 45 ; lv2:name "Band 7 Freq" ; lv2:symbol "b7_freq" ; lv2:default 12000.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 46 ; lv2:name "Band 7 Gain" ; lv2:symbol "b7_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 47 ; lv2:name "Band 7 Q" ; lv2:symbol "b7_q" ; lv2:default 1.0 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 48 ; lv2:name "Band 7 Channel" ; lv2:symbol "b7_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    # Band 8 (ports 49..54)
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 49 ; lv2:name "Band 8 On" ; lv2:symbol "b8_on" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:integer, lv2:toggled ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 50 ; lv2:name "Band 8 Type" ; lv2:symbol "b8_type" ; lv2:default 6 ; lv2:minimum 0 ; lv2:maximum 7 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "HP12" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "HP48" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "LoShelf" ; rdf:value 2 ] ; lv2:scalePoint [ rdfs:label "Bell" ; rdf:value 3 ] ;
+      lv2:scalePoint [ rdfs:label "Notch" ; rdf:value 4 ] ; lv2:scalePoint [ rdfs:label "HiShelf" ; rdf:value 5 ] ; lv2:scalePoint [ rdfs:label "LP12" ; rdf:value 6 ] ; lv2:scalePoint [ rdfs:label "LP48" ; rdf:value 7 ] ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 51 ; lv2:name "Band 8 Freq" ; lv2:symbol "b8_freq" ; lv2:default 18000.0 ; lv2:minimum 10.0 ; lv2:maximum 22000.0 ; unit:unit unit:hz ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 52 ; lv2:name "Band 8 Gain" ; lv2:symbol "b8_gain" ; lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; unit:unit unit:db ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 53 ; lv2:name "Band 8 Q" ; lv2:symbol "b8_q" ; lv2:default 0.7071 ; lv2:minimum 0.1 ; lv2:maximum 18.0 ; lv2:portProperty pprop:logarithmic ; ] ,
+    [ a lv2:InputPort, lv2:ControlPort ; lv2:index 54 ; lv2:name "Band 8 Channel" ; lv2:symbol "b8_ch" ; lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 2 ; lv2:portProperty lv2:integer, lv2:enumeration ;
+      lv2:scalePoint [ rdfs:label "Both" ; rdf:value 0 ] ; lv2:scalePoint [ rdfs:label "L / Mid" ; rdf:value 1 ] ; lv2:scalePoint [ rdfs:label "R / Side" ; rdf:value 2 ] ; ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 55 ;
+        lv2:symbol "in_l" ;
+        lv2:name "In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 56 ;
+        lv2:symbol "in_r" ;
+        lv2:name "In R" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 57 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 58 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+True Stereo 8-band Parametric EQ with Stereo, L/R, and M/S processing modes, HP12/HP48/LoShelf/Bell/Notch/HiShelf/LP12/LP48
+filter types, per-band channel assignment, global Gain Scale (0-200%), Adaptive Q, Band Solo audition, and 2x Oversampling.
+""" ;
+
+    doap:name "HypnoMix EQ8" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:maintainer> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

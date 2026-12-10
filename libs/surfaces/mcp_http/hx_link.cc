@@ -120,6 +120,26 @@ LinkBridge::set_is_playing (bool playing)
 }
 
 void
+LinkBridge::request_beat_at_time (double beat, double quantum)
+{
+	const double q   = (quantum > 0.0) ? quantum : 4.0;
+	auto         st  = _impl->link.captureAppSessionState ();
+	const auto   now = _impl->link.clock ().micros ();
+	st.requestBeatAtTime (beat, now, q);
+	_impl->link.commitAppSessionState (st);
+}
+
+void
+LinkBridge::force_beat_at_time (double beat, double quantum)
+{
+	const double q   = (quantum > 0.0) ? quantum : 4.0;
+	auto         st  = _impl->link.captureAppSessionState ();
+	const auto   now = _impl->link.clock ().micros ();
+	st.forceBeatAtTime (beat, now, q);
+	_impl->link.commitAppSessionState (st);
+}
+
+void
 LinkBridge::set_tempo_callback (std::function<void (double)> cb)
 {
 	std::lock_guard<std::mutex> lk (_impl->cb_mutex);
@@ -138,6 +158,25 @@ LinkBridge::snapshot (double quantum) const
 {
 	const double q     = (quantum > 0.0) ? quantum : 4.0;
 	const auto   state = _impl->link.captureAppSessionState ();
+	const auto   now   = _impl->link.clock ().micros ();
+
+	LinkSnapshot snap;
+	snap.enabled         = _impl->link.isEnabled ();
+	snap.start_stop_sync = _impl->link.isStartStopSyncEnabled ();
+	snap.num_peers       = _impl->link.numPeers ();
+	snap.tempo           = state.tempo ();
+	snap.beat            = state.beatAtTime (now, q);
+	snap.phase           = state.phaseAtTime (now, q);
+	snap.quantum         = q;
+	snap.is_playing      = state.isPlaying ();
+	return snap;
+}
+
+LinkSnapshot
+LinkBridge::audio_snapshot (double quantum) const
+{
+	const double q     = (quantum > 0.0) ? quantum : 4.0;
+	const auto   state = _impl->link.captureAudioSessionState ();
 	const auto   now   = _impl->link.clock ().micros ();
 
 	LinkSnapshot snap;

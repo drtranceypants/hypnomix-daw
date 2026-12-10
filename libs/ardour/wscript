@@ -145,6 +145,7 @@ libardour_sources = [
         'midi_stretch.cc',
         'midi_track.cc',
         'macro_bank.cc',
+        'modulator_bank.cc',
         'mpe.cc',
         'midi_ui.cc',
         'mididm.cc',

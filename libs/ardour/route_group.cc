@@ -660,10 +660,17 @@ RouteGroup::check_subgroup (bool aux, Placement placement, DataType& dt, uint32_
 				cc = proc->input_streams ();
 			}
 		}
-		if (have_one && !aux && nin != cc.get (dt)) {
-			return false;
+		const uint32_t cnt = cc.get (dt);
+		/* HypnoMix 0.6.0: tolerate mixed audio + pure-MIDI routes in a direct subgroup
+		 * (routes with 0 channels of `dt` stay in the group without failing check_subgroup)
+		 * and allow mono+stereo audio tracks in the same subgroup (using max channel count). */
+		if (cnt == 0) {
+			if (aux) {
+				return false;
+			}
+			continue;
 		}
-		nin = max (nin, cc.get(dt));
+		nin = max (nin, cnt);
 		have_one = true;
 	}
 
@@ -721,6 +728,9 @@ RouteGroup::make_subgroup (bool aux, Placement placement)
 		std::shared_ptr<Bundle> bundle = _subgroup_bus->input()->bundle ();
 
 		for (RouteList::iterator i = routes->begin(); i != routes->end(); ++i) {
+			if ((*i)->output ()->n_ports ().get (dt) == 0) {
+				continue;
+			}
 			(*i)->output()->disconnect ();
 			(*i)->output()->connect_ports_to_bundle (bundle, false, true);
 		}

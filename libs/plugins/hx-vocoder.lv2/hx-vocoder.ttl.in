@@ -1,0 +1,163 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix pprop: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix unit:  <http://lv2plug.in/ns/extensions/units#> .
+
+<urn:hypnomix:maintainer>
+    a foaf:Person ;
+    foaf:name "HypnoMix" .
+
+<urn:hypnomix:vocoder>
+    a lv2:Plugin, doap:Project, lv2:SpectralPlugin ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+    lv2:port
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 0 ;
+        lv2:name "Carrier Mode" ;
+        lv2:symbol "carrier_mode" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 2 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Noise"              ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Saw"                ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "External Sidechain" ; rdf:value 2 ] ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 1 ;
+        lv2:name "Carrier Pitch" ;
+        lv2:symbol "carrier_pitch" ;
+        lv2:default 110.0 ;
+        lv2:minimum 30.0 ;
+        lv2:maximum 1000.0 ;
+        unit:unit unit:hz ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 2 ;
+        lv2:name "Bands" ;
+        lv2:symbol "bands" ;
+        lv2:default 16 ;
+        lv2:minimum 4 ;
+        lv2:maximum 20 ;
+        lv2:portProperty lv2:integer ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 3 ;
+        lv2:name "Formant Shift" ;
+        lv2:symbol "formant" ;
+        lv2:default 0.0 ;
+        lv2:minimum -12.0 ;
+        lv2:maximum 12.0 ;
+        unit:unit unit:semitone12TET ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:name "Depth" ;
+        lv2:symbol "depth" ;
+        lv2:default 100.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 200.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:name "Release" ;
+        lv2:symbol "release" ;
+        lv2:default 40.0 ;
+        lv2:minimum 5.0 ;
+        lv2:maximum 500.0 ;
+        unit:unit unit:ms ;
+        lv2:portProperty pprop:logarithmic ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:name "Unvoiced" ;
+        lv2:symbol "unvoiced" ;
+        lv2:default 25.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:name "Dry/Wet" ;
+        lv2:symbol "mix" ;
+        lv2:default 100.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 100.0 ;
+        unit:unit unit:pc ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:name "Enable" ;
+        lv2:symbol "enable" ;
+        lv2:default 1 ;
+        lv2:minimum 0 ;
+        lv2:maximum 1 ;
+        lv2:portProperty lv2:integer, lv2:toggled ;
+        lv2:designation lv2:enabled ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 9 ;
+        lv2:symbol "in_l" ;
+        lv2:name "Modulator In L" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 10 ;
+        lv2:symbol "in_r" ;
+        lv2:name "Modulator In R" ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 11 ;
+        lv2:symbol "sc_l" ;
+        lv2:name "Carrier Sidechain L" ;
+        lv2:portProperty lv2:isSideChain ;
+    ] ,
+    [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 12 ;
+        lv2:symbol "sc_r" ;
+        lv2:name "Carrier Sidechain R" ;
+        lv2:portProperty lv2:isSideChain ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 13 ;
+        lv2:symbol "out_l" ;
+        lv2:name "Out L" ;
+    ] ,
+    [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 14 ;
+        lv2:symbol "out_r" ;
+        lv2:name "Out R" ;
+    ] ;
+
+    rdfs:comment """
+20-band Stereo Channel Vocoder with Noise, Sawtooth, and External Sidechain carrier modes,
+selectable 4-20 analysis/synthesis bands, Formant Shift (-12..+12 st), Depth, Envelope Release,
+unvoiced sibilance detector, and Dry/Wet blend. Zero latency.
+""" ;
+
+    doap:name "HypnoMix Vocoder" ;
+    doap:license "GPL v2+" ;
+    doap:maintainer <urn:hypnomix:maintainer> ;
+
+    lv2:microVersion 0 ;
+    lv2:minorVersion 1 .

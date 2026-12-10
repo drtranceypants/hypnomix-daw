@@ -100,6 +100,7 @@
 #include "ardour/auditioner.h"
 #include "ardour/automation_control.h"
 #include "ardour/macro_bank.h"
+#include "ardour/modulator_bank.h"
 #include "ardour/boost_debug.h"
 #include "ardour/butler.h"
 #include "ardour/control_protocol_manager.h"
@@ -2301,6 +2302,29 @@ Session::state (SessionSaveDisposition ssd, snapshot_t snapshot_type) const
 		node->add_child_nocopy (*iop_node);
 	}
 
+	{
+		XMLNode* xf_node = new XMLNode (X_("Crossfader"));
+		xf_node->set_property (X_("position"), _xfade_position.load (std::memory_order_relaxed));
+		xf_node->set_property (X_("curve"), _xfade_curve.load (std::memory_order_relaxed));
+		node->add_child_nocopy (*xf_node);
+	}
+	if (_reduced_latency_monitoring.load (std::memory_order_relaxed)) {
+		node->set_property (X_("reduced-latency-monitoring"), true);
+	}
+	{
+		XMLNode* rq_node = new XMLNode (X_("RecordQuantize"));
+		rq_node->set_property (X_("enabled"), _record_quantize_enabled);
+		rq_node->set_property (X_("grid-beats"), _record_quantize_grid_beats);
+		rq_node->set_property (X_("strength"), _record_quantize_strength);
+		node->add_child_nocopy (*rq_node);
+	}
+	if (_click_sound_preset != "classic" || _click_subdivision.load (std::memory_order_relaxed) != 1) {
+		XMLNode* ck_node = new XMLNode (X_("ClickOptions"));
+		ck_node->set_property (X_("sound"), _click_sound_preset);
+		ck_node->set_property (X_("subdivision"), _click_subdivision.load (std::memory_order_relaxed));
+		node->add_child_nocopy (*ck_node);
+	}
+
 	return *node;
 }
 
@@ -2722,6 +2746,7 @@ Session::set_state (const XMLNode& node, int version)
 
 	Slavable::Assign (_vca_manager); /* EMIT SIGNAL */
 	MacroBankProcessor::resolve_all (*this);
+	ModulatorBankProcessor::resolve_all (*this);
 
 	if (version >= 3000) {
 
@@ -2818,6 +2843,39 @@ Session::set_state (const XMLNode& node, int version)
 
 	if ((child = find_named_node (node, X_("Selection")))) {
 		_selection->set_state (*child, version);
+	}
+
+	if ((child = find_named_node (node, X_("Crossfader")))) {
+		float pos = 0.0f;
+		int   crv = CrossfadeConstantPower;
+		child->get_property (X_("position"), pos);
+		child->get_property (X_("curve"), crv);
+		if (pos < -1.0f) pos = -1.0f;
+		if (pos >  1.0f) pos =  1.0f;
+		if (crv < CrossfadeConstantPower || crv > CrossfadeCut) crv = CrossfadeConstantPower;
+		_xfade_position.store (pos, std::memory_order_relaxed);
+		_xfade_curve.store (crv, std::memory_order_relaxed);
+	}
+	{
+		bool rlm = false;
+		if (node.get_property (X_("reduced-latency-monitoring"), rlm)) {
+			_reduced_latency_monitoring.store (rlm, std::memory_order_relaxed);
+		}
+	}
+	if ((child = find_named_node (node, X_("RecordQuantize")))) {
+		child->get_property (X_("enabled"), _record_quantize_enabled);
+		child->get_property (X_("grid-beats"), _record_quantize_grid_beats);
+		child->get_property (X_("strength"), _record_quantize_strength);
+	}
+	if ((child = find_named_node (node, X_("ClickOptions")))) {
+		std::string snd = "classic";
+		uint32_t    div = 1;
+		if (child->get_property (X_("sound"), snd)) {
+			set_click_sound_preset (snd);
+		}
+		if (child->get_property (X_("subdivision"), div)) {
+			set_click_subdivision (div);
+		}
 	}
 
 	/* recover recordings */

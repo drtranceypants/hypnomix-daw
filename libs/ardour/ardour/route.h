@@ -395,6 +395,14 @@ public:
 	sampleoffset_t track_delay_samples () const;
 	void           set_track_delay_ms (double ms);
 
+	enum CrossfadeAssign {
+		CrossfadeNone = 0,
+		CrossfadeA    = 1,
+		CrossfadeB    = 2
+	};
+	CrossfadeAssign crossfade_assign () const { return static_cast<CrossfadeAssign> (_xfade_assign.load (std::memory_order_relaxed)); }
+	void            set_crossfade_assign (CrossfadeAssign a);
+
 	PBD::Signal<void()> active_changed;
 	PBD::Signal<void()> denormal_protection_changed;
 	PBD::Signal<void()> comment_changed;
@@ -732,6 +740,8 @@ protected:
 
 	std::shared_ptr<DelayLine> _delayline;
 	double                     _track_delay_ms;
+	std::atomic<int>           _xfade_assign;
+	float                      _xfade_gain_cur;
 
 	bool is_internal_processor (std::shared_ptr<Processor>) const;
 

@@ -3187,7 +3187,8 @@ AudioRegion::warp_plan () const
 	} else {
 		an = sp->anchors;
 	}
-	std::shared_ptr<WarpPlan> p = WarpPlan::build (an, RegionWarp::source_id_strings (srcs), len, rate, srcs.size (), sp->mode, RegionWarp::unit_max (rate), RegionWarp::energy_fn (srcs, len));
+	std::shared_ptr<WarpPlan> p = WarpPlan::build (an, RegionWarp::source_id_strings (srcs), len, rate, srcs.size (), sp->mode, RegionWarp::unit_max (rate), RegionWarp::energy_fn (srcs, len),
+	                                               sp->semitones, sp->cents, sp->formants, sp->preserve, sp->transient_envelope, sp->transient_loop);
 	p->out_of_range             = oor;
 	if (!_warp_reader) {
 		_warp_reader.reset (new WarpReader (srcs));

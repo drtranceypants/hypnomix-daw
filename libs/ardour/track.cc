@@ -35,6 +35,7 @@
 #include "ardour/event_type_map.h"
 #include "ardour/io_processor.h"
 #include "ardour/meter.h"
+#include "ardour/midi_model.h"
 #include "ardour/midi_playlist.h"
 #include "ardour/midi_region.h"
 #include "ardour/monitor_control.h"
@@ -1246,6 +1247,33 @@ Track::use_captured_midi_sources (SourceList& srcs, CaptureInfos const & capture
 			pl->add_region (midi_region, p, 1, rmode == RecNonLayered);
 		}
 		captured.push_back (midi_region);
+
+		/* HypnoMix 0.6.0: Record Quantize on newly captured MIDI regions */
+		if (_session.record_quantize_enabled () && midi_region) {
+			const double grid = _session.record_quantize_grid_beats ();
+			const double str  = _session.record_quantize_strength ();
+			std::shared_ptr<MidiModel> mm = midi_region->model ();
+			if (mm && grid > 0.0 && str > 0.0) {
+				MidiModel::NoteDiffCommand* qcmd = mm->new_note_diff_command ("Record Quantize");
+				bool any_moved = false;
+				{
+					MidiModel::ReadLock rl (mm->read_lock ());
+					for (auto const& n : mm->notes ()) {
+						const double t = Temporal::DoubleableBeats (n->time ()).to_double ();
+						const double snapped = std::round (t / grid) * grid;
+						const double next_t = std::max (0.0, t + (snapped - t) * str);
+						if (std::fabs (next_t - t) > 1e-6) {
+							qcmd->change (n, MidiModel::NoteDiffCommand::StartTime, Temporal::Beats::from_double (next_t));
+							any_moved = true;
+						}
+					}
+				}
+				if (any_moved) {
+					mm->apply_diff_command_only (qcmd);
+				}
+				delete qcmd;
+			}
+		}
 	}
 
 	Location* loop_loc = _session.locations ()->auto_loop_location ();

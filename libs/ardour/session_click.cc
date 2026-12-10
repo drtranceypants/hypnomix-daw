@@ -21,6 +21,7 @@
 
 #include <list>
 #include <cerrno>
+#include <cmath>
 
 #include "ardour/amp.h"
 #include "ardour/audio_buffer.h"
@@ -127,7 +128,11 @@ Session::click (samplepos_t cycle_start, samplecnt_t nframes)
 
 		_click_points.clear ();
 		assert (_click_points.capacity() > 0);
-		TempoMap::use()->get_grid (_click_iterator, _click_points, samples_to_superclock (start, sample_rate()), samples_to_superclock (end, sample_rate()));
+		uint32_t subdiv = _click_subdivision.load (std::memory_order_relaxed);
+		if (subdiv != 1 && subdiv != 2 && subdiv != 4) {
+			subdiv = 1;
+		}
+		TempoMap::use()->get_grid (_click_iterator, _click_points, samples_to_superclock (start, sample_rate()), samples_to_superclock (end, sample_rate()), 0, subdiv);
 
 		if (_click_points.empty()) {
 			start += move;
@@ -339,7 +344,82 @@ Session::setup_click_sounds (Sample** data, Sample const * default_data, samplec
 	 * per cycle. So this is really overkill. If it is too low, it just
 	 * causes RT memory allocation inside TempoMap::get_grid().
 	 */
-	_click_points.reserve (16);
+	_click_points.reserve (64);
+}
+
+bool
+Session::set_click_sound_preset (std::string const & preset)
+{
+	if (preset != "classic" && preset != "wood" && preset != "digital") {
+		return false;
+	}
+	_click_sound_preset = preset;
+
+	if (preset == "classic") {
+		setup_click_sounds (0);
+		set_dirty ();
+		return true;
+	}
+
+	const double sr = std::max<double> (8000.0, nominal_sample_rate ());
+	auto synth = [sr, &preset] (bool emphasis, Sample** dst, Sample const* def_ptr, samplecnt_t* len_out) {
+		if (*dst != def_ptr) {
+			delete[] *dst;
+			*dst = 0;
+		}
+		const double dur_sec = (preset == "wood") ? 0.032 : 0.020;
+		const samplecnt_t n  = std::max<samplecnt_t> (32, (samplecnt_t)std::llround (sr * dur_sec));
+		Sample* buf          = new Sample[n];
+		const double two_pi  = 6.28318530717958647692;
+		for (samplecnt_t i = 0; i < n; ++i) {
+			const double t = (double)i / sr;
+			const double attack = std::min (1.0, t / 0.0008);
+			double s = 0.0;
+			if (preset == "wood") {
+				const double f1 = emphasis ? 1480.0 : 1040.0;
+				const double f2 = f1 * 1.51;
+				const double f3 = f1 * 2.74;
+				const double env1 = std::exp (-t * 125.0);
+				const double env2 = std::exp (-t * 210.0);
+				const double env3 = std::exp (-t * 380.0);
+				s = 0.58 * env1 * std::sin (two_pi * f1 * t)
+				  + 0.28 * env2 * std::sin (two_pi * f2 * t)
+				  + 0.14 * env3 * std::sin (two_pi * f3 * t);
+			} else {
+				/* digital: crisp sine beep */
+				const double f1 = emphasis ? 1760.0 : 880.0;
+				const double env = std::exp (-t * 170.0);
+				s = 0.72 * env * std::sin (two_pi * f1 * t);
+			}
+			buf[i] = static_cast<Sample> (s * attack * (emphasis ? 0.85 : 0.65));
+		}
+		*dst = buf;
+		*len_out = n;
+	};
+
+	{
+		PBD::RWLock::WriterLock lm (_click_lock);
+		for (Clicks::iterator i = clicks.begin(); i != clicks.end(); ++i) {
+			delete *i;
+		}
+		clicks.clear ();
+		synth (false, &click_data, default_click, &click_length);
+		synth (true, &click_emphasis_data, default_click_emphasis, &click_emphasis_length);
+		_click_points.reserve (64);
+	}
+	set_dirty ();
+	return true;
+}
+
+void
+Session::set_click_subdivision (uint32_t div)
+{
+	if (div != 1 && div != 2 && div != 4) {
+		div = 1;
+	}
+	if (_click_subdivision.exchange (div, std::memory_order_relaxed) != div) {
+		set_dirty ();
+	}
 }
 
 void

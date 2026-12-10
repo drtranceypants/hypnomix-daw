@@ -102,6 +102,9 @@ public:
 	/** RT-safe automation playback: evaluates AutomationList and pushes directly to plug-ins. */
 	void automation_run (samplepos_t start, pframes_t nframes) override;
 
+	/** RT-safe scalar update from modulators (pushes directly to mapped targets without signals/allocs). */
+	void set_value_rt (double val, samplepos_t when) override;
+
 protected:
 	void actually_set_value (double val, PBD::Controllable::GroupControlDisposition gcd) override;
 
@@ -119,7 +122,13 @@ private:
 class LIBARDOUR_API MacroBankProcessor : public Processor
 {
 public:
-	static const uint32_t NUM_MACROS = 8;
+	static const uint32_t NUM_MACROS = 16;
+
+	struct Variation {
+		std::string         id;
+		std::string         name;
+		std::vector<double> values; /* length NUM_MACROS */
+	};
 
 	MacroBankProcessor (Session& s);
 	~MacroBankProcessor ();
@@ -131,10 +140,17 @@ public:
 
 	std::shared_ptr<MacroControl> macro (uint32_t index) const;
 
-	/** Resolve all unresolved macro targets across all 8 macros. */
+	/** Resolve all unresolved macro targets across all 16 macros. */
 	void resolve_targets ();
 
-	/** Snapshot and restore macro names, values, and mappings for undo/redo. */
+	/** Macro Variations (Live 12 style snapshots of macro values, persisted in XML). */
+	std::vector<Variation> variations () const;
+	Variation              save_variation (const std::string& name, const std::string& existing_id = "");
+	bool                   recall_variation (const std::string& id_or_name, Variation* recalled_out = nullptr);
+	bool                   delete_variation (const std::string& id_or_name);
+	void                   set_variations (const std::vector<Variation>& list);
+
+	/** Snapshot and restore macro names, values, mappings, and variations for undo/redo. */
 	XMLNode* snapshot_state () const;
 	void     restore_snapshot (const XMLNode& node);
 
@@ -154,6 +170,9 @@ protected:
 
 private:
 	std::vector<std::shared_ptr<MacroControl>> _macros;
+	mutable std::mutex                         _variations_mutex;
+	std::vector<Variation>                     _variations;
+	uint32_t                                   _next_variation_seq;
 };
 
 class LIBARDOUR_API MacroBankCommand : public PBD::Command

@@ -41,6 +41,31 @@ class SMFSource;
 class Session;
 class VelocityControl;
 
+class LIBARDOUR_API FrozenAudioProcessor : public Processor
+{
+public:
+	FrozenAudioProcessor (Session& s);
+	FrozenAudioProcessor (Session& s, std::vector<std::shared_ptr<Source>> const& srcs, samplepos_t start_sample);
+	~FrozenAudioProcessor () override = default;
+
+	bool display_to_user () const override { return false; }
+	bool can_support_io_configuration (const ChanCount& in, ChanCount& out) override;
+	bool configure_io (ChanCount in, ChanCount out) override;
+	void run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sample, double speed, pframes_t nframes, bool result_required) override;
+
+	XMLNode& state () const override;
+	int      set_state (const XMLNode&, int version) override;
+
+	void load_sources ();
+
+private:
+	std::vector<PBD::ID>             _source_ids;
+	samplepos_t                      _start_sample;
+	uint32_t                         _n_channels;
+	std::vector<std::vector<Sample>> _pcm;
+	samplecnt_t                      _pcm_len;
+};
+
 class LIBARDOUR_API MidiTrack : public Track
 {
 public:

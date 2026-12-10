@@ -40,6 +40,9 @@
 #include "evoral/midi_util.h"
 
 #include "ardour/amp.h"
+#include "ardour/audio_buffer.h"
+#include "ardour/audiofilesource.h"
+#include "ardour/audiosource.h"
 #ifdef HAVE_BEATBOX
 #include "ardour/beatbox.h"
 #endif
@@ -58,11 +61,13 @@
 #include "ardour/midi_track.h"
 #include "ardour/monitor_control.h"
 #include "ardour/parameter_types.h"
+#include "ardour/plugin_insert.h"
 #include "ardour/port.h"
 #include "ardour/processor.h"
 #include "ardour/profile.h"
 #include "ardour/route_group_specialized.h"
 #include "ardour/session.h"
+#include "ardour/session_playlists.h"
 #include "ardour/session_playlists.h"
 #include "ardour/types_convert.h"
 #include "ardour/utils.h"
@@ -362,7 +367,7 @@ MidiTrack::state(bool save_template) const
 
 		for (vector<FreezeRecordProcessorInfo*>::const_iterator i = _freeze_record.processor_info.begin(); i != _freeze_record.processor_info.end(); ++i) {
 			inode = new XMLNode (X_("processor"));
-			inode->set_property (X_("id"), id());
+			inode->set_property (X_("id"), (*i)->id.to_s());
 			inode->add_child_copy ((*i)->state);
 
 			freeze_node->add_child_nocopy (*inode);
@@ -803,28 +808,265 @@ MidiTrack::export_stuff (BufferSet&                   buffers,
 	return 0;
 }
 
+FrozenAudioProcessor::FrozenAudioProcessor (Session& s)
+	: Processor (s, X_("FrozenAudio"), Temporal::TimeDomainProvider (Temporal::AudioTime))
+	, _start_sample (0)
+	, _n_channels (2)
+	, _pcm_len (0)
+{
+	activate ();
+}
+
+FrozenAudioProcessor::FrozenAudioProcessor (Session& s, std::vector<std::shared_ptr<Source>> const& srcs, samplepos_t start_sample)
+	: Processor (s, X_("FrozenAudio"), Temporal::TimeDomainProvider (Temporal::AudioTime))
+	, _start_sample (start_sample)
+	, _n_channels (std::max<uint32_t> (1, static_cast<uint32_t> (srcs.size ())))
+	, _pcm_len (0)
+{
+	for (auto const& src : srcs) {
+		if (src) {
+			_source_ids.push_back (src->id ());
+		}
+	}
+	load_sources ();
+	activate ();
+}
+
+void
+FrozenAudioProcessor::load_sources ()
+{
+	_pcm.clear ();
+	_pcm_len = 0;
+	if (_source_ids.empty ()) {
+		return;
+	}
+	const samplecnt_t max_frames = 20000000; /* ~6.9 min @ 48kHz safety cap */
+	samplecnt_t min_len = std::numeric_limits<samplecnt_t>::max ();
+	std::vector<std::shared_ptr<AudioSource>> asrcs;
+	for (auto const& sid : _source_ids) {
+		std::shared_ptr<Source> s = _session.source_by_id (sid);
+		std::shared_ptr<AudioSource> as = std::dynamic_pointer_cast<AudioSource> (s);
+		if (as) {
+			asrcs.push_back (as);
+			samplecnt_t len = std::min<samplecnt_t> (max_frames, as->length ().samples ());
+			if (len < min_len) {
+				min_len = len;
+			}
+		}
+	}
+	if (asrcs.empty () || min_len <= 0 || min_len == std::numeric_limits<samplecnt_t>::max ()) {
+		return;
+	}
+	_n_channels = static_cast<uint32_t> (asrcs.size ());
+	_pcm.resize (_n_channels);
+	for (uint32_t c = 0; c < _n_channels; ++c) {
+		_pcm[c].assign (static_cast<size_t> (min_len), 0.0f);
+		asrcs[c]->read (_pcm[c].data (), 0, min_len);
+	}
+	_pcm_len = min_len;
+}
+
+bool
+FrozenAudioProcessor::can_support_io_configuration (const ChanCount& /*in*/, ChanCount& out)
+{
+	out = ChanCount (DataType::AUDIO, std::max<uint32_t> (1, _n_channels));
+	return true;
+}
+
+bool
+FrozenAudioProcessor::configure_io (ChanCount in, ChanCount out)
+{
+	return Processor::configure_io (in, out);
+}
+
+void
+FrozenAudioProcessor::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t /*end_sample*/, double speed, pframes_t nframes, bool /*result_required*/)
+{
+	if (!check_active ()) {
+		return;
+	}
+	const uint32_t out_ch = bufs.count ().n_audio ();
+	if (out_ch == 0 || nframes == 0) {
+		return;
+	}
+	for (uint32_t c = 0; c < out_ch; ++c) {
+		std::memset (bufs.get_audio (c).data (), 0, sizeof (Sample) * nframes);
+	}
+	if (speed == 0.0 || _pcm.empty () || _pcm_len <= 0) {
+		return;
+	}
+	const samplepos_t rel = start_sample - _start_sample;
+	if (rel >= _pcm_len || rel + static_cast<samplepos_t> (nframes) <= 0) {
+		return;
+	}
+	const samplepos_t dst_off = (rel < 0) ? -rel : 0;
+	const samplepos_t src_off = (rel < 0) ? 0 : rel;
+	const samplecnt_t avail   = _pcm_len - src_off;
+	const samplecnt_t to_copy = std::min<samplecnt_t> (static_cast<samplecnt_t> (nframes) - dst_off, avail);
+	if (to_copy <= 0) {
+		return;
+	}
+	for (uint32_t c = 0; c < out_ch; ++c) {
+		const uint32_t sc = (c < _pcm.size ()) ? c : static_cast<uint32_t> (_pcm.size () - 1);
+		std::memcpy (bufs.get_audio (c).data () + dst_off, _pcm[sc].data () + src_off, sizeof (Sample) * static_cast<size_t> (to_copy));
+	}
+}
+
+XMLNode&
+FrozenAudioProcessor::state () const
+{
+	XMLNode& node (Processor::state ());
+	node.set_property (X_("type"), X_("frozenaudio"));
+	node.set_property (X_("start-sample"), _start_sample);
+	node.set_property (X_("channels"), _n_channels);
+	for (auto const& sid : _source_ids) {
+		XMLNode* sn = node.add_child (X_("Source"));
+		sn->set_property (X_("id"), sid.to_s ());
+	}
+	return node;
+}
+
+int
+FrozenAudioProcessor::set_state (const XMLNode& node, int version)
+{
+	Processor::set_state (node, version);
+	node.get_property (X_("start-sample"), _start_sample);
+	node.get_property (X_("channels"), _n_channels);
+	if (_n_channels < 1) {
+		_n_channels = 2;
+	}
+	_source_ids.clear ();
+	for (auto const* child : node.children ()) {
+		if (child->name () == X_("Source")) {
+			std::string sid;
+			if (child->get_property (X_("id"), sid) && !sid.empty ()) {
+				_source_ids.push_back (PBD::ID (sid));
+			}
+		}
+	}
+	load_sources ();
+	return 0;
+}
+
 bool
 MidiTrack::bounceable (std::shared_ptr<Processor> endpoint, bool include_endpoint) const
 {
 	if (!endpoint && !include_endpoint) {
-		/* no processing - just read from the playlist and create new
-		 * files: always possible.
-		 */
 		return true;
 	}
-	return false; // a lie, Session::write_one_track can handle this.
+	/* HypnoMix 0.6.0: MidiTrack can be bounced/frozen whenever it has a playlist */
+	return true;
 }
 
 void
-MidiTrack::freeze_me (InterThreadInfo& /*itt*/)
+MidiTrack::freeze_me (InterThreadInfo& itt)
 {
-	std::cerr << "MIDI freeze currently unsupported" << std::endl;
+	std::shared_ptr<MidiPlaylist> mpl = std::dynamic_pointer_cast<MidiPlaylist> (playlist ());
+	if (!mpl || mpl->empty ()) {
+		return;
+	}
+
+	std::pair<timepos_t, timepos_t> ext = mpl->get_extent ();
+	samplepos_t bstart = ext.first.samples ();
+	samplepos_t bend   = ext.second.samples ();
+	if (_session.current_end_sample () > _session.current_start_sample ()) {
+		bstart = std::min (bstart, _session.current_start_sample ());
+		bend   = std::max (bend, _session.current_end_sample ());
+	}
+	if (bend <= bstart) {
+		return;
+	}
+
+	std::vector<std::shared_ptr<Source>> srcs;
+	ChanCount out_cc (n_channels ());
+	out_cc = bounce_get_output_streams (out_cc, _amp, false, false, false);
+	if (out_cc.n_audio () > 0) {
+		_session.write_one_track (*this, bstart, bend, true, srcs, itt, _amp, false, false, false, "");
+	}
+
+	for (auto* old_i : _freeze_record.processor_info) {
+		delete old_i;
+	}
+	_freeze_record.processor_info.clear ();
+
+	{
+		PBD::RWLock::ReaderLock lm (_processor_lock);
+		for (ProcessorList::iterator r = _processors.begin (); r != _processors.end (); ++r) {
+			if (*r == _amp || *r == _main_outs) {
+				break;
+			}
+			if (std::dynamic_pointer_cast<PeakMeter> (*r) || std::dynamic_pointer_cast<FrozenAudioProcessor> (*r)) {
+				continue;
+			}
+			if (!can_freeze_processor (*r)) {
+				break;
+			}
+			if (std::dynamic_pointer_cast<PluginInsert> (*r)) {
+				FreezeRecordProcessorInfo* frii = new FreezeRecordProcessorInfo ((*r)->get_state (), (*r));
+				frii->id = (*r)->id ();
+				_freeze_record.processor_info.push_back (frii);
+				(*r)->deactivate ();
+			}
+		}
+	}
+
+	if (!srcs.empty ()) {
+		std::shared_ptr<FrozenAudioProcessor> fap (new FrozenAudioProcessor (_session, srcs, bstart));
+		ProcessorStreams err;
+		if (add_processor (fap, _amp, &err, true) != 0) {
+			warning << string_compose (_("%1: could not insert frozen audio player"), name ()) << endmsg;
+		}
+	}
+
+	_disk_writer->set_record_enabled (false);
+	_freeze_record.playlist = mpl;
+	_freeze_record.playlist->use ();
+	_freeze_record.state = Frozen;
+	_session.set_dirty ();
+	FreezeChange (); /* EMIT SIGNAL */
 }
 
 void
 MidiTrack::unfreeze ()
 {
+	/* Remove any FrozenAudioProcessor inserted during freeze */
+	std::shared_ptr<Processor> fap;
+	{
+		PBD::RWLock::ReaderLock lm (_processor_lock);
+		for (auto const& p : _processors) {
+			if (std::dynamic_pointer_cast<FrozenAudioProcessor> (p)) {
+				fap = p;
+				break;
+			}
+		}
+	}
+	if (fap) {
+		remove_processor (fap, nullptr, false);
+	}
+
+	{
+		PBD::RWLock::ReaderLock lm (_processor_lock);
+		for (ProcessorList::iterator i = _processors.begin (); i != _processors.end (); ++i) {
+			for (auto* frii : _freeze_record.processor_info) {
+				if (frii && frii->id == (*i)->id ()) {
+					(*i)->set_state (frii->state, Stateful::current_state_version);
+					break;
+				}
+			}
+		}
+	}
+
+	if (_freeze_record.playlist) {
+		_freeze_record.playlist->release ();
+		_freeze_record.playlist.reset ();
+	}
+	for (auto* frii : _freeze_record.processor_info) {
+		delete frii;
+	}
+	_freeze_record.processor_info.clear ();
+
 	_freeze_record.state = UnFrozen;
+	_session.set_dirty ();
 	FreezeChange (); /* EMIT SIGNAL */
 }
 

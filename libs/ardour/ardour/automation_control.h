@@ -102,6 +102,12 @@ public:
 		actually_set_value (val, PBD::Controllable::NoGroup);
 	}
 
+	/** HypnoMix 0.6.0: lock-free, allocation-free audio-thread scalar update (used by ModulatorBankProcessor). */
+	virtual void set_value_rt (double val, samplepos_t when) {
+		val = std::min (upper (), std::max (lower (), val));
+		Evoral::Control::set_double (val, timepos_t (when), false);
+	}
+
 	virtual void automation_run (samplepos_t start, pframes_t nframes);
 
 	double lower()   const { return _desc.lower; }
