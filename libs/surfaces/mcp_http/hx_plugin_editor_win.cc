@@ -296,7 +296,7 @@ ensure_window_class ()
 	wc.style         = CS_HREDRAW | CS_VREDRAW;
 	wc.lpfnWndProc   = hx_plugin_wnd_proc;
 	wc.hInstance     = GetModuleHandleW (nullptr);
-	wc.hCursor       = LoadCursorW (nullptr, IDC_ARROW);
+	wc.hCursor       = LoadCursorW (nullptr, MAKEINTRESOURCEW (32512)); /* IDC_ARROW as LPCWSTR */
 	wc.hbrBackground = reinterpret_cast<HBRUSH> (COLOR_WINDOW + 1);
 	wc.lpszClassName = kHxPluginWndClass;
 	if (!RegisterClassExW (&wc)) {
