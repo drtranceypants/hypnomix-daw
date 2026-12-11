@@ -102,7 +102,9 @@
 #include "ardour/filename_extensions.h"
 #include "ardour/location.h"
 #include "ardour/revision.h"
+#include "ardour/route.h"
 #include "ardour/session.h"
+#include "ardour/solo_control.h"
 #include "ardour/template_utils.h"
 #include "ardour/types.h"
 #include "ardour/utils.h"
@@ -1321,6 +1323,37 @@ main (int argc, char* argv[])
 	}
 	if (!s) {
 		fail ("no session");
+	}
+
+	/* Auto-heal orphaned upstream/downstream solo counters saved in stale snapshots
+	 * (e.g. a return bus with soloed-by-upstream="1" while zero tracks are self-soloed).
+	 * Runs synchronously before attaching the session to the audio engine. */
+	if (std::shared_ptr<RouteList const> routes = s->get_routes ()) {
+		bool any_explicit_solo = false;
+		bool any_implicit_solo = false;
+		for (auto const& r : *routes) {
+			if (!r || r->is_master () || r->is_monitor () || r->is_auditioner ()) {
+				continue;
+			}
+			std::shared_ptr<SoloControl> sc = r->solo_control ();
+			if (!sc) {
+				continue;
+			}
+			if (sc->soloed_by_self_or_masters ()) {
+				any_explicit_solo = true;
+			}
+			if (sc->soloed_by_others_upstream () > 0 || sc->soloed_by_others_downstream () > 0) {
+				any_implicit_solo = true;
+			}
+		}
+		if (!any_explicit_solo && any_implicit_solo) {
+			std::cerr << "[WARNING]: reconciled orphaned upstream/downstream solo state on session load" << std::endl;
+			for (auto const& r : *routes) {
+				if (r && !r->is_auditioner ()) {
+					r->clear_all_solo_state ();
+				}
+			}
+		}
 	}
 
 	AudioEngine::instance ()->set_session (s);

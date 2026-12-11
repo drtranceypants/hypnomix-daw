@@ -3320,7 +3320,7 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 	std::shared_ptr<ARDOUR::AutomationControl> gain       = route->gain_control ();
 	std::shared_ptr<ARDOUR::AutomationControl> pan        = route->pan_azimuth_control ();
 	std::shared_ptr<ARDOUR::AutomationControl> mute       = route->mute_control ();
-	std::shared_ptr<ARDOUR::AutomationControl> solo       = route->solo_control ();
+	std::shared_ptr<ARDOUR::SoloControl>       solo       = route->solo_control ();
 	std::shared_ptr<ARDOUR::Track>             track      = std::dynamic_pointer_cast<ARDOUR::Track> (route);
 	std::shared_ptr<ARDOUR::AutomationControl> rec_enable = track ? track->rec_enable_control () : std::shared_ptr<ARDOUR::AutomationControl> ();
 	std::shared_ptr<ARDOUR::AutomationControl> rec_safe   = track ? track->rec_safe_control () : std::shared_ptr<ARDOUR::AutomationControl> ();
@@ -3368,7 +3368,14 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 
 	ss << ",\"solo\":";
 	if (solo) {
-		ss << (solo->get_value () > 0.5 ? "true" : "false");
+		ss << (solo->soloed_by_self_or_masters () ? "true" : "false");
+	} else {
+		ss << "null";
+	}
+
+	ss << ",\"soloedByOthers\":";
+	if (solo) {
+		ss << ((solo->soloed_by_others_upstream () > 0 || solo->soloed_by_others_downstream () > 0) ? "true" : "false");
 	} else {
 		ss << "null";
 	}
@@ -21727,7 +21734,7 @@ hx_track_flatten (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 			const double      orig_gain = mt->gain_control () ? mt->gain_control ()->get_value () : 1.0;
 			const double      orig_pan  = mt->pan_azimuth_control () ? mt->pan_azimuth_control ()->get_value () : 0.5;
 			const bool        orig_mute = mt->mute_control () && mt->mute_control ()->get_value () > 0.5;
-			const bool        orig_solo = mt->solo_control () && mt->solo_control ()->get_value () > 0.5;
+			const bool        orig_solo = mt->solo_control () && mt->solo_control ()->soloed_by_self_or_masters ();
 			const uint32_t    orig_col  = mt->presentation_info ().color ();
 			const uint32_t    orig_ord  = mt->presentation_info ().order ();
 			const uint32_t    nch       = std::max<uint32_t> (1, (uint32_t)srcs.size ());
@@ -25277,6 +25284,27 @@ handle_track_set_solo_tool (ARDOUR::Session& session, const pt::ptree& root, con
 
 	/* Match OSC solo logic: use Session::set_control for solo-state propagation. */
 	session.set_control (route->solo_control (), *value ? 1.0 : 0.0, PBD::Controllable::NoGroup);
+
+	/* If unsoloing a route that still carries an orphaned upstream/downstream solo latch
+	 * (e.g. from a stale snapshot where no route is actually self-soloed), cancel all solo
+	 * state so the route can never stay stuck in solo mode. */
+	if (!*value
+	    && (route->solo_control ()->soloed_by_others_upstream () > 0
+	        || route->solo_control ()->soloed_by_others_downstream () > 0)) {
+		bool any_explicit_solo = false;
+		if (std::shared_ptr<ARDOUR::RouteList const> routes = session.get_routes ()) {
+			for (auto const& r : *routes) {
+				if (r && r != route && !r->is_master () && !r->is_monitor () && !r->is_auditioner ()
+				    && r->solo_control () && r->solo_control ()->soloed_by_self_or_masters ()) {
+					any_explicit_solo = true;
+					break;
+				}
+			}
+		}
+		if (!any_explicit_solo) {
+			session.cancel_all_solo ();
+		}
+	}
 
 	/* Solo state can lag briefly across threads; echo the requested value on success. */
 	std::ostringstream structured;

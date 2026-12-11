@@ -218,6 +218,7 @@ SoloControl::clear_all_solo_state ()
 	_transition_into_solo = 0; /* Session does not need to propagate */
 
 	if (change) {
+		set_mute_master_solo ();
 		Changed (false, Controllable::NoGroup); /* EMIT SIGNAL */
 	}
 }
