@@ -2441,6 +2441,10 @@ private:
 	 * and solo/mute computations.
 	 */
 	GraphEdges _current_route_graph;
+	/** Hypnomix: subset of _current_route_graph excluding sidechain-only edges so soloing
+	 * a sidechained track never unmutes its sidechain source into Master (and vice versa).
+	 */
+	GraphEdges _current_solo_graph;
 
 	friend class IOPlug;
 	std::shared_ptr<Graph>      _process_graph;

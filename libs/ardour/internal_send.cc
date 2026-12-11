@@ -111,7 +111,7 @@ InternalSend::propagate_solo ()
 			if (i == _send_to || i->is_singleton () || i->is_auditioner()) {
 				continue;
 			}
-			bool does_feed = _send_to->feeds (i);
+			bool does_feed = _send_to->feeds_for_solo (i);
 			if (does_feed && to_soloed_upstream) {
 				i->solo_control()->mod_solo_by_others_upstream (-1);
 			}
@@ -129,7 +129,7 @@ InternalSend::propagate_solo ()
 			if (i == _send_from || !i->can_solo()) {
 				continue;
 			}
-			if (i->feeds (_send_from)) {
+			if (i->feeds_for_solo (_send_from)) {
 				i->solo_control()->mod_solo_by_others_downstream (-1);
 			}
 		}

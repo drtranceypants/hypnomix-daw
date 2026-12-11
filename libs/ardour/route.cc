@@ -925,7 +925,7 @@ void
 Route::push_solo_upstream (int delta)
 {
 	DEBUG_TRACE (DEBUG::Solo, string_compose("\t ... INVERT push from %1\n", _name));
-	for (auto const& i : _session._current_route_graph.to (std::dynamic_pointer_cast<Route> (shared_from_this ()))) {
+	for (auto const& i : _session._current_solo_graph.to (std::dynamic_pointer_cast<Route> (shared_from_this ()))) {
 		std::shared_ptr<Route> r = std::dynamic_pointer_cast<Route> (i);
 		if (r) {
 			r->solo_control()->mod_solo_by_others_downstream (-delta);
@@ -4118,6 +4118,22 @@ Route::all_inputs () const
 }
 
 IOVector
+Route::non_sidechain_inputs () const
+{
+	IOVector ios;
+	ios.push_back (_input);
+
+	PBD::RWLock::ReaderLock lm (_processor_lock);
+	for (auto & proc : _processors) {
+		std::shared_ptr<IOProcessor> iop = std::dynamic_pointer_cast<IOProcessor> (proc);
+		if (iop != 0 && iop->input()) {
+			ios.push_back (iop->input());
+		}
+	}
+	return ios;
+}
+
+IOVector
 Route::all_outputs () const
 {
 	IOVector ios;
@@ -4192,6 +4208,50 @@ Route::direct_feeds_according_to_reality (std::shared_ptr<GraphNode> node, bool*
 }
 
 bool
+Route::direct_feeds_for_solo (std::shared_ptr<Route> other, bool* via_send_only)
+{
+	if (!other) {
+		return false;
+	}
+
+	IOVector const& other_inputs (other->non_sidechain_inputs ());
+
+	if (other_inputs.fed_by (_output)) {
+		if (via_send_only) {
+			*via_send_only = false;
+		}
+		return true;
+	}
+
+	PBD::RWLock::ReaderLock lm (_processor_lock);
+
+	if (other->is_surround_master () && _surround_send) {
+		if (via_send_only) {
+			*via_send_only = true;
+		}
+		return true;
+	}
+
+	for (auto & proc : _processors) {
+		std::shared_ptr<IOProcessor> iop = std::dynamic_pointer_cast<IOProcessor> (proc);
+		if (iop != 0) {
+			std::shared_ptr<const IO> iop_out = iop->output ();
+			if (other.get () == this && iop_out && iop->input () && iop_out->connected_to (iop->input ())) {
+				continue;
+			}
+			if (iop->feeds (other) || (iop_out && other_inputs.fed_by (iop_out))) {
+				if (via_send_only) {
+					*via_send_only = true;
+				}
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+bool
 Route::direct_feeds_according_to_graph (std::shared_ptr<Route> other, bool* via_send_only)
 {
 	return _session._current_route_graph.has (std::dynamic_pointer_cast<Route> (shared_from_this ()), other, via_send_only);
@@ -4201,6 +4261,12 @@ bool
 Route::feeds (std::shared_ptr<Route> other)
 {
 	return _session._current_route_graph.feeds (std::dynamic_pointer_cast<Route> (shared_from_this ()), other);
+}
+
+bool
+Route::feeds_for_solo (std::shared_ptr<Route> other)
+{
+	return _session._current_solo_graph.feeds (std::dynamic_pointer_cast<Route> (shared_from_this ()), other);
 }
 
 std::set<std::shared_ptr<Route>>
@@ -4328,7 +4394,7 @@ Route::input_change_handler (IOChange change)
 				if (i.get() == this || i->is_master() || i->is_monitor() || i->is_auditioner()) {
 					continue;
 				}
-				if (i->direct_feeds_according_to_reality (std::dynamic_pointer_cast<Route> (shared_from_this()))) {
+				if (i->direct_feeds_for_solo (std::dynamic_pointer_cast<Route> (shared_from_this()))) {
 					if (i->soloed()) {
 						++sbou;
 					}
@@ -4371,7 +4437,7 @@ Route::input_change_handler (IOChange change)
 			if (i.get() == this || i->is_master() || i->is_monitor() || i->is_auditioner()) {
 				continue;
 			}
-			bool does_feed = feeds (i);
+			bool does_feed = feeds_for_solo (i);
 			if (delta <= 0 && does_feed) {
 				i->solo_control()->mod_solo_by_others_upstream (delta);
 			}
@@ -4427,7 +4493,7 @@ Route::output_change_handler (IOChange change)
 					if (i.get() == this || i->is_master() || i->is_monitor() || i->is_auditioner()) {
 						continue;
 					}
-					if (direct_feeds_according_to_reality (i)) {
+					if (direct_feeds_for_solo (i)) {
 						if (i->soloed()) {
 							++sbod;
 							break;
@@ -4447,7 +4513,7 @@ Route::output_change_handler (IOChange change)
 					if (i.get() == this || !can_solo()) {
 						continue;
 					}
-					if (delta != 0 && i->feeds (shared_this)) {
+					if (delta != 0 && i->feeds_for_solo (shared_this)) {
 						i->solo_control()->mod_solo_by_others_downstream (delta);
 					}
 				}

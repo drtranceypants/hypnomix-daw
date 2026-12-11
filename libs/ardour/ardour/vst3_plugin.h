@@ -490,6 +490,7 @@ private:
 	};
 
 	PBD::RingBufferNPT<PV> _parameter_queue;
+	std::atomic<uint64_t>  _applied_mpe_burst_hash;
 };
 
 /* ****************************************************************************/

@@ -64,6 +64,7 @@ VST3Plugin::VST3Plugin (AudioEngine& engine, Session& session, VST3PI* plug)
 	: Plugin (engine, session)
 	, _plug (plug)
 	, _parameter_queue (128 + plug->parameter_count ())
+	, _applied_mpe_burst_hash (0)
 {
 	init ();
 }
@@ -71,6 +72,7 @@ VST3Plugin::VST3Plugin (AudioEngine& engine, Session& session, VST3PI* plug)
 VST3Plugin::VST3Plugin (const VST3Plugin& other)
 	: Plugin (other)
 	, _parameter_queue (128 + other.parameter_count ())
+	, _applied_mpe_burst_hash (0)
 {
 	std::shared_ptr<VST3PluginInfo> nfo = std::dynamic_pointer_cast<VST3PluginInfo> (other.get_info ());
 	_plug = new VST3PI (nfo->m, nfo->unique_id);
@@ -585,6 +587,7 @@ VST3Plugin::add_state (XMLNode* root) const
 int
 VST3Plugin::set_state (const XMLNode& node, int version)
 {
+	_applied_mpe_burst_hash.store (0);
 	XMLNodeConstIterator iter;
 
 	if (node.name () != state_node_name ()) {
@@ -823,6 +826,46 @@ VST3Plugin::connect_and_run (BufferSet&  bufs,
 		_plug->set_parameter (pv.port, pv.val, 0, true, true);
 	}
 
+	/* Hypnomix: VST3 maps MIDI CCs to per-ParamID value queues (Vst3ParamValueQueue),
+	 * which overwrite earlier points at the same sampleOffset and may be read by wrappers
+	 * (including JUCE VST3) in ParamID order or last-point-only. Multi-message MPE/RPN
+	 * setup bursts (CC 121 + RPN 6 MCM + RPN 0 bend range all at sampleOffset 0) therefore
+	 * clobber RPN 6 with RPN 0 (or reorder CC 6 ahead of CC 100/101), and when arriving
+	 * in the same process() block as a Cycle-0 NoteOn, cause JUCE VST3 synths (e.g.
+	 * Equator2) to silence/kill the voice.
+	 * Fast path when no setup CCs exist (99.99% of blocks): zero overhead.
+	 * Slow path when setup CCs exist: deliver setup CCs in strict wire-order 1-sample
+	 * waves (one wave per distinct step per channel so CC 101 -> CC 100 -> CC 6 -> CC 38
+	 * and multiple RPNs never collide or reorder), then process remaining samples and
+	 * all note/expression events in a clean following block. */
+	auto is_vst3_setup_cc = [] (Evoral::Event<samplepos_t> const& ev) -> bool {
+		if (ev.size () != 3) {
+			return false;
+		}
+		const uint8_t* d = ev.buffer ();
+		if ((d[0] & 0xf0) != MIDI_CMD_CONTROL) {
+			return false;
+		}
+		const uint8_t cc = d[1] & 0x7f;
+		return cc == 6 || cc == 38 || (cc >= 98 && cc <= 101) || cc == 121;
+	};
+
+	struct SetupMsg {
+		int32_t bus;
+		uint8_t bytes[3];
+		uint8_t wave;
+	};
+	constexpr uint32_t MAX_SETUP_MSGS = 128;
+	SetupMsg           setup_msgs[MAX_SETUP_MSGS];
+	uint32_t           n_setup        = 0;
+	uint8_t            ch_wave[16]    = { 0 };
+	uint8_t            max_wave       = 0;
+	bool               has_other_midi = false;
+	bool               seen_cc101     = false;
+	bool               seen_cc100     = false;
+	bool               seen_cc6       = false;
+	uint64_t           burst_hash     = 14695981039346656037ULL;
+
 	in_index = 0;
 	for (int32_t i = 0; i < (int32_t)_plug->n_midi_inputs (); ++i) {
 		bool     valid = false;
@@ -830,12 +873,122 @@ VST3Plugin::connect_and_run (BufferSet&  bufs,
 		if (valid && bufs.count ().n_midi () > index) {
 			for (MidiBuffer::iterator m = bufs.get_midi (index).begin (); m != bufs.get_midi (index).end (); ++m) {
 				const Evoral::Event<samplepos_t> ev (*m, false);
-				_plug->add_event (ev, i);
+				if (is_vst3_setup_cc (ev) && n_setup < MAX_SETUP_MSGS) {
+					const uint8_t* d = ev.buffer ();
+					const uint8_t  ch = d[0] & 0x0f;
+					const uint8_t  cc = d[1] & 0x7f;
+					if (cc == 101) seen_cc101 = true;
+					else if (cc == 100) seen_cc100 = true;
+					else if (cc == 6) seen_cc6 = true;
+					const uint8_t  w  = ch_wave[ch]++;
+					if (w > max_wave) {
+						max_wave = w;
+					}
+					setup_msgs[n_setup].bus      = i;
+					setup_msgs[n_setup].bytes[0] = d[0];
+					setup_msgs[n_setup].bytes[1] = d[1];
+					setup_msgs[n_setup].bytes[2] = d[2];
+					setup_msgs[n_setup].wave     = w;
+					burst_hash = (burst_hash ^ d[0]) * 1099511628211ULL;
+					burst_hash = (burst_hash ^ d[1]) * 1099511628211ULL;
+					burst_hash = (burst_hash ^ d[2]) * 1099511628211ULL;
+					++n_setup;
+				} else {
+					has_other_midi = true;
+				}
 			}
 		}
 	}
 
-	_plug->process (ins, outs, n_samples);
+	const bool is_rpn_burst = (n_setup >= 3 && seen_cc101 && seen_cc100 && seen_cc6);
+	if (burst_hash == 0) {
+		burst_hash = 1;
+	}
+	const bool skip_redundant_setup = is_rpn_burst && (burst_hash == _applied_mpe_burst_hash.load ());
+
+	if (n_setup == 0 || skip_redundant_setup) {
+		in_index = 0;
+		for (int32_t i = 0; i < (int32_t)_plug->n_midi_inputs (); ++i) {
+			bool     valid = false;
+			uint32_t index = in_map.get (DataType::MIDI, in_index++, &valid);
+			if (valid && bufs.count ().n_midi () > index) {
+				for (MidiBuffer::iterator m = bufs.get_midi (index).begin (); m != bufs.get_midi (index).end (); ++m) {
+					const Evoral::Event<samplepos_t> ev (*m, false);
+					if (skip_redundant_setup && is_vst3_setup_cc (ev)) {
+						continue;
+					}
+					_plug->add_event (ev, i);
+				}
+			}
+		}
+		_plug->process (ins, outs, n_samples);
+	} else {
+		if (is_rpn_burst) {
+			_applied_mpe_burst_hash.store (burst_hash);
+		}
+		/* Deliver each setup wave in its own 1-sample process() call so every CC arrives
+		 * in strict wire order (e.g. CC 121, then CC 101 -> CC 100 -> CC 6 for RPN 6,
+		 * then CC 101 -> CC 100 -> CC 6 -> CC 38 for RPN 0) regardless of ParamID order. */
+		const uint32_t n_waves = static_cast<uint32_t> (max_wave) + 1;
+		uint32_t       done    = 0;
+		float**        ins_sub  = (float**)alloca (n_bin  * sizeof (float*));
+		float**        outs_sub = (float**)alloca (n_bout * sizeof (float*));
+
+		auto advance_ptrs = [&] (uint32_t off) {
+			for (uint32_t k = 0; k < n_bin; ++k) {
+				ins_sub[k] = (k < _connected_inputs.size () && _connected_inputs[k]) ? (ins[k] + off) : ins[k];
+			}
+			for (uint32_t k = 0; k < n_bout; ++k) {
+				outs_sub[k] = (k < _connected_outputs.size () && _connected_outputs[k]) ? (outs[k] + off) : outs[k];
+			}
+		};
+
+		/* Reserve at least 1 sample for the tail block (notes/expression/audio) when possible */
+		const uint32_t max_setup_samples = (n_samples > 1) ? (n_samples - 1) : 0;
+		for (uint32_t w = 0; w < n_waves && done < max_setup_samples; ++w) {
+			if (done > 0) {
+				_plug->cycle_start ();
+				context.projectTimeSamples   += 1;
+				context.continousTimeSamples += 1;
+			}
+			for (uint32_t s = 0; s < n_setup; ++s) {
+				if (setup_msgs[s].wave == w) {
+					Evoral::Event<samplepos_t> ev (Evoral::MIDI_EVENT, 0, 3, setup_msgs[s].bytes, false);
+					_plug->add_event (ev, setup_msgs[s].bus);
+				}
+			}
+			advance_ptrs (done);
+			_plug->process (ins_sub, outs_sub, 1);
+			++done;
+		}
+
+		/* Final block: process all remaining samples + any non-setup MIDI events (notes/expression) */
+		if (done > 0) {
+			_plug->cycle_start ();
+			context.projectTimeSamples   += 1;
+			context.continousTimeSamples += 1;
+		}
+		if (has_other_midi) {
+			in_index = 0;
+			for (int32_t i = 0; i < (int32_t)_plug->n_midi_inputs (); ++i) {
+				bool     valid = false;
+				uint32_t index = in_map.get (DataType::MIDI, in_index++, &valid);
+				if (valid && bufs.count ().n_midi () > index) {
+					for (MidiBuffer::iterator m = bufs.get_midi (index).begin (); m != bufs.get_midi (index).end (); ++m) {
+						Evoral::Event<samplepos_t> ev (*m, false);
+						if (is_vst3_setup_cc (ev)) {
+							continue;
+						}
+						const samplepos_t orig = ev.time ();
+						ev.set_time (orig >= (samplepos_t)done ? (orig - done) : 0);
+						_plug->add_event (ev, i);
+					}
+				}
+			}
+		}
+		advance_ptrs (done);
+		_plug->process (ins_sub, outs_sub, n_samples - done);
+	}
 
 	/* handle outgoing MIDI events */
 	if (_plug->n_midi_outputs () > 0 && bufs.count ().n_midi () > 0) {
@@ -860,6 +1013,7 @@ VST3Plugin::connect_and_run (BufferSet&  bufs,
 bool
 VST3Plugin::load_preset (PresetRecord r)
 {
+	_applied_mpe_burst_hash.store (0);
 	bool ok = false;
 
 	/* Extract the UUID of this preset from the URI */

@@ -774,6 +774,7 @@ Session::destroy ()
 	/* drop GraphNode references */
 	_graph_chain.reset ();
 	_current_route_graph = GraphEdges ();
+	_current_solo_graph = GraphEdges ();
 
 	_io_graph_chain[0].reset ();
 	_io_graph_chain[1].reset ();
@@ -2568,6 +2569,7 @@ Session::resort_routes ()
 		/* drop any references during delete */
 		GraphEdges edges;
 		_current_route_graph = edges;
+		_current_solo_graph = edges;
 		return;
 	}
 
@@ -2715,6 +2717,25 @@ Session::rechain_process_graph (GraphNodeList& g)
 		}
 
 		_current_route_graph = edges;
+
+		GraphEdges solo_edges;
+		for (auto const& dst_node : g) {
+			std::shared_ptr<Route> dst = std::dynamic_pointer_cast<Route> (dst_node);
+			if (!dst) {
+				continue;
+			}
+			for (auto const& src_node : g) {
+				std::shared_ptr<Route> src = std::dynamic_pointer_cast<Route> (src_node);
+				if (!src) {
+					continue;
+				}
+				bool via_sends_only = false;
+				if (src->direct_feeds_for_solo (dst, &via_sends_only)) {
+					solo_edges.add (src_node, dst_node, via_sends_only);
+				}
+			}
+		}
+		_current_solo_graph = solo_edges;
 
 		return true;
 	}
@@ -4349,7 +4370,7 @@ Session::route_solo_changed (bool self_solo_changed, Controllable::GroupControlD
 
 		DEBUG_TRACE (DEBUG::Solo, string_compose ("check feed from %1\n", i->name()));
 
-		if (i->feeds (route)) {
+		if (i->feeds_for_solo (route)) {
 			DEBUG_TRACE (DEBUG::Solo, string_compose ("\tthere is a feed from %1\n", i->name()));
 			if (!route->soloed_by_others_upstream()) {
 				i->solo_control()->mod_solo_by_others_downstream (delta);
@@ -4363,7 +4384,7 @@ Session::route_solo_changed (bool self_solo_changed, Controllable::GroupControlD
 
 		DEBUG_TRACE (DEBUG::Solo, string_compose ("check feed to %1\n", i->name()));
 
-		if (route->feeds (i)) {
+		if (route->feeds_for_solo (i)) {
 			DEBUG_TRACE (DEBUG::Solo, string_compose ("%1 feeds %2 sboD %3 sboU %4\n",
 			                                          route->name(),
 			                                          i->name(),

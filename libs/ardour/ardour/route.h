@@ -131,6 +131,8 @@ public:
 	std::shared_ptr<IO> input() const { return _input; }
 	std::shared_ptr<IO> output() const { return _output; }
 	IOVector all_inputs () const;
+	/** Hypnomix: all audio/MIDI inputs excluding PluginInsert sidechain detector inputs. */
+	IOVector non_sidechain_inputs () const;
 	IOVector all_outputs () const;
 
 	ChanCount n_inputs() const { return _input->n_ports(); }
@@ -476,6 +478,8 @@ public:
 	 * connections, rather than by what the graph is currently doing.
 	 */
 	bool direct_feeds_according_to_reality (std::shared_ptr<GraphNode>, bool* via_send_only = 0);
+	/** Hypnomix: like direct_feeds_according_to_reality, but ignores plugin sidechain-only feeds. */
+	bool direct_feeds_for_solo (std::shared_ptr<Route>, bool* via_send_only = 0);
 
 	std::string graph_node_name () const {
 		return name ();
@@ -493,6 +497,8 @@ public:
 	 * (arbitrarily long) signal pathway.
 	 */
 	bool feeds (std::shared_ptr<Route>);
+	/** Hypnomix: feeds() ignoring plugin sidechain-only edges, for solo propagation. */
+	bool feeds_for_solo (std::shared_ptr<Route>);
 
 	/**
 	 * @return a list of all routes that eventually may feed a signal
