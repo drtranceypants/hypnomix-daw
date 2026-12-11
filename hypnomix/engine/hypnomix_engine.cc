@@ -76,6 +76,9 @@
 #include <pthread.h>
 #include <signal.h>
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <glib/gstdio.h>
 #include <glibmm.h>
 
@@ -764,6 +767,19 @@ activate_surface (string const& name, int port)
  * there, see handle_plugin_tool_call); joining its thread from here without
  * draining the loop would deadlock. The protocol object and its module stay
  * loaded (see the note at the end of main). */
+/* Pump macOS's main-thread CFRunLoop so JUCE/AU/VST3 plug-ins that dispatch
+ * async preset/state restoration or timers via MessageManager/CFRunLoopGetMain()
+ * actually execute in this headless engine. */
+static inline void
+pump_native_runloop (double seconds = 0.0)
+{
+#ifdef __APPLE__
+	CFRunLoopRunInMode (kCFRunLoopDefaultMode, seconds, false);
+#else
+	(void)seconds;
+#endif
+}
+
 static void
 stop_mcp_draining_main_loop ()
 {
@@ -780,10 +796,12 @@ stop_mcp_draining_main_loop ()
 	Glib::RefPtr<Glib::MainContext> ctx = Glib::MainContext::get_default ();
 	while (!done.load ()) {
 		while (ctx->iteration (false)) { }
+		pump_native_runloop (0.0);
 		Glib::usleep (5000);
 	}
 	t.join ();
 	while (ctx->iteration (false)) { }
+	pump_native_runloop (0.0);
 }
 
 static void
@@ -1346,8 +1364,9 @@ main (int argc, char* argv[])
 	/* wait until MCP accepts connections (it binds in its own thread) */
 	bool listening = false;
 	for (int i = 0; i < 100 && !listening; ++i) {
-		/* let queued main-loop work run while waiting */
+		/* let queued main-loop work and macOS CFRunLoop plug-in callbacks run while waiting */
 		while (Glib::MainContext::get_default ()->iteration (false)) { }
+		pump_native_runloop (0.0);
 		listening = port_accepts ((uint16_t)o.port);
 		if (!listening) {
 			Glib::usleep (50000);
@@ -1372,9 +1391,11 @@ main (int argc, char* argv[])
 				break;
 			}
 			while (Glib::MainContext::get_default ()->iteration (false)) { }
+			pump_native_runloop (0.0);
 			Glib::usleep (10000);
 		}
 	}
+	pump_native_runloop (0.01);
 
 #ifdef _WIN32
 	const long self_pid = static_cast<long> (_getpid ());
@@ -1418,6 +1439,15 @@ main (int argc, char* argv[])
 		}
 		return true;
 	}, 100);
+#endif
+
+#ifdef __APPLE__
+	/* Pump macOS CFRunLoop on the main thread (~60 Hz) so JUCE/AU/VST3 plug-ins
+	 * (e.g. ROLI Equator2, ROLI Studio Player) complete async state loads & timers. */
+	Glib::signal_timeout ().connect ([] () {
+		pump_native_runloop (0.0);
+		return true;
+	}, 16);
 #endif
 
 	try {
