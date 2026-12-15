@@ -100,12 +100,34 @@ stop_win_pump_locked ()
 static gboolean
 hx_win_pump_cb (gpointer)
 {
+	const DWORD deadline = GetTickCount () + 4;
 	MSG msg;
-	while (PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE)) {
+	for (int i = 0; i < 64 && PeekMessageW (&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
 		TranslateMessage (&msg);
 		DispatchMessageW (&msg);
+		if (GetTickCount () >= deadline) {
+			break;
+		}
 	}
 	return G_SOURCE_CONTINUE;
+}
+
+static const UINT_PTR kHxModalGlibTimerId = 0x48580001;
+static bool           g_in_win_modal_glib  = false;
+
+static void
+hx_win_pump_glib_once ()
+{
+	if (g_in_win_modal_glib) {
+		return;
+	}
+	g_in_win_modal_glib = true;
+	GMainContext* ctx = g_main_context_default ();
+	if (ctx && g_main_context_acquire (ctx)) {
+		for (int i = 0; i < 16 && g_main_context_iteration (ctx, FALSE); ++i) { }
+		g_main_context_release (ctx);
+	}
+	g_in_win_modal_glib = false;
 }
 
 static void
@@ -278,6 +300,20 @@ hx_plugin_wnd_proc (HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 #endif
 		break;
 	}
+	case WM_ENTERSIZEMOVE:
+	case WM_ENTERMENULOOP:
+		SetTimer (hwnd, kHxModalGlibTimerId, 10, nullptr);
+		break;
+	case WM_EXITSIZEMOVE:
+	case WM_EXITMENULOOP:
+		KillTimer (hwnd, kHxModalGlibTimerId);
+		break;
+	case WM_TIMER:
+		if (wParam == kHxModalGlibTimerId) {
+			hx_win_pump_glib_once ();
+			return 0;
+		}
+		break;
 	default:
 		break;
 	}
@@ -314,6 +350,8 @@ void
 hx_plugin_editor_set_event_loop (PBD::EventLoop* loop)
 {
 	g_win_event_loop.store (loop, std::memory_order_release);
+	DWORD expected = 0;
+	g_win_main_tid.compare_exchange_strong (expected, GetCurrentThreadId (), std::memory_order_acq_rel);
 }
 
 bool
@@ -327,7 +365,12 @@ hx_plugin_editor_open (
 		error_out = "Invalid plug-in insert";
 		return false;
 	}
-	g_win_main_tid.store (GetCurrentThreadId (), std::memory_order_release);
+	DWORD expected = 0;
+	g_win_main_tid.compare_exchange_strong (expected, GetCurrentThreadId (), std::memory_order_acq_rel);
+	if (g_win_main_tid.load (std::memory_order_acquire) != GetCurrentThreadId ()) {
+		error_out = "the plug-in window could not be handled on the main thread";
+		return false;
+	}
 
 	ARDOUR::PluginInsert*            key = insert.get ();
 	std::unique_ptr<WinEditorRecord> stale_closing;
@@ -534,6 +577,10 @@ hx_plugin_editor_close (std::shared_ptr<ARDOUR::PluginInsert> insert)
 	if (!insert) {
 		return false;
 	}
+	const DWORD main_tid = g_win_main_tid.load (std::memory_order_acquire);
+	if (main_tid != 0 && main_tid != GetCurrentThreadId ()) {
+		return false;
+	}
 	bool had = false;
 	{
 		std::lock_guard<std::mutex> lk (g_win_mu);
@@ -564,19 +611,41 @@ hx_plugin_editor_state (std::shared_ptr<ARDOUR::PluginInsert> insert)
 void
 hx_plugin_editor_close_all ()
 {
-	std::vector<std::unique_ptr<WinEditorRecord>> doomed;
-	{
-		std::lock_guard<std::mutex> lk (g_win_mu);
-		for (auto& kv : g_win_editors) {
-			doomed.push_back (std::move (kv.second));
+	auto do_close_all = [] () {
+		std::vector<std::unique_ptr<WinEditorRecord>> doomed;
+		{
+			std::lock_guard<std::mutex> lk (g_win_mu);
+			for (auto& kv : g_win_editors) {
+				doomed.push_back (std::move (kv.second));
+			}
+			g_win_editors.clear ();
+			stop_win_pump_locked ();
 		}
-		g_win_editors.clear ();
-		stop_win_pump_locked ();
-	}
-	for (auto& rec : doomed) {
-		if (rec) {
-			teardown_win_record (*rec);
+		for (auto& rec : doomed) {
+			if (rec) {
+				teardown_win_record (*rec);
+			}
 		}
+	};
+
+	const DWORD main_tid = g_win_main_tid.load (std::memory_order_acquire);
+	if (main_tid == 0 || main_tid == GetCurrentThreadId ()) {
+		do_close_all ();
+	} else if (PBD::EventLoop* loop = g_win_event_loop.load (std::memory_order_acquire)) {
+		struct Done {
+			std::mutex              mu;
+			std::condition_variable cv;
+			bool                    done = false;
+		};
+		auto d = std::make_shared<Done> ();
+		loop->call_slot (MISSING_INVALIDATOR, [d, do_close_all] () {
+			do_close_all ();
+			std::lock_guard<std::mutex> lk (d->mu);
+			d->done = true;
+			d->cv.notify_one ();
+		});
+		std::unique_lock<std::mutex> lk (d->mu);
+		d->cv.wait_for (lk, std::chrono::seconds (5), [&d] () { return d->done; });
 	}
 }
 

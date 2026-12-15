@@ -3762,8 +3762,9 @@ typedef ARDOUR::samplecnt_t samplecnt_t;
 struct HxUiCall {
 	std::mutex              m;
 	std::condition_variable cv;
+	bool                    started   = false; /* once started, waiter must not abandon/return early */
 	bool                    done      = false;
-	bool                    abandoned = false; /* the waiter gave up: do not run (the session may be gone) */
+	bool                    abandoned = false; /* the waiter gave up before start: do not run */
 	std::string             result;
 };
 
@@ -3798,6 +3799,7 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 			if (call->abandoned) {
 				return;
 			}
+			call->started = true;
 		}
 		std::string r = hx_guarded (id, fn);
 		{
@@ -3809,15 +3811,15 @@ hx_run_on_ui (PBD::EventLoop* loop, const std::string& id, int timeout_ms, std::
 	});
 
 	if (!queued) {
-		return hx_guarded (id, fn);
+		return jsonrpc_error (id, -32001, "Could not schedule work on the session's UI thread (queue full or closing); please retry");
 	}
 
 	std::unique_lock<std::mutex> lk (call->m);
 	const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms);
 	while (!call->done) {
-		if (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline) {
+		if (!call->started && (hx_stopping.load () || std::chrono::steady_clock::now () >= deadline)) {
 			call->abandoned = true;
-			return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog, or the session is closing); the change was not applied unless it had already started");
+			return jsonrpc_error (id, -32001, "Timed out waiting for the session's UI thread (it may be busy, e.g. a modal dialog, or the session is closing); the change was not applied");
 		}
 		call->cv.wait_for (lk, std::chrono::milliseconds (100));
 	}
@@ -8053,28 +8055,16 @@ hx_region_fx_add (ARDOUR::Session& session, PBD::EventLoop* loop, const pt::ptre
 		add_ok = true;
 	};
 
-#ifdef __APPLE__
-	if (loop) {
-		std::mutex              m;
-		std::condition_variable cv;
-		bool                    done = false;
-		const bool queued = loop->call_slot (MISSING_INVALIDATOR, [&] () {
-			perform_add ();
-			std::lock_guard<std::mutex> lk (m);
-			done = true;
-			cv.notify_one (); });
-		if (queued) {
-			std::unique_lock<std::mutex> lk (m);
-			cv.wait (lk, [&] { return done; });
-		} else {
-			perform_add ();
-		}
-	} else {
+	/* Run on the UI thread on ALL OSes (macOS, Windows, Linux) so VST3/AU/JUCE plug-in
+	 * construction and undo history mutations never run on the HTTP service thread, and
+	 * never deadlock during shutdown. */
+	const std::string ui_err = hx_run_on_ui (loop, id, 30000, [&] () -> std::string {
 		perform_add ();
+		return std::string ();
+	});
+	if (!ui_err.empty ()) {
+		return ui_err;
 	}
-#else
-	perform_add ();
-#endif
 
 	if (!add_ok || !rfx) {
 		return jsonrpc_error (id, -32000, add_error.empty () ? "Failed to add plugin to region" : add_error);
@@ -26051,14 +26041,14 @@ handle_session_recall_mixer_scene_tool (ARDOUR::Session& session, const pt::ptre
 }
 
 static bool
-dispatch_session_tool_call (ARDOUR::Session& session, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
+dispatch_session_tool_call (ARDOUR::Session& session, PBD::EventLoop* loop, const std::string& tool_name, const pt::ptree& root, const std::string& id, std::string& response)
 {
 	if (tool_name == "session/get_info") {
 		response = handle_session_get_info_tool (session, id);
 		return true;
 	}
 	if (tool_name == "session/save") {
-		response = handle_session_save_tool (session, root, id);
+		response = hx_run_on_ui (loop, id, 60000, [&] () { return handle_session_save_tool (session, root, id); });
 		return true;
 	}
 	if (tool_name == "session/undo") {
@@ -26070,11 +26060,11 @@ dispatch_session_tool_call (ARDOUR::Session& session, const std::string& tool_na
 		return true;
 	}
 	if (tool_name == "session/rename") {
-		response = handle_session_rename_tool (session, root, id);
+		response = hx_run_on_ui (loop, id, 60000, [&] () { return handle_session_rename_tool (session, root, id); });
 		return true;
 	}
 	if (tool_name == "session/quick_snapshot") {
-		response = handle_session_quick_snapshot_tool (session, root, id);
+		response = hx_run_on_ui (loop, id, 60000, [&] () { return handle_session_quick_snapshot_tool (session, root, id); });
 		return true;
 	}
 	if (tool_name == "session/store_mixer_scene") {
@@ -27530,36 +27520,15 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
 			add_ok = true;
 		};
 
-#ifdef __APPLE__
-		/* Some macOS plugins (Qt/Cocoa) require construction on the main/UI event loop.
-		 * Keep behavior unchanged on other platforms for now.
-		 */
-		if (_event_loop) {
-			std::mutex              add_mutex;
-			std::condition_variable add_cv;
-			bool                    add_done = false;
-
-			/* Notify while holding the lock: once add_done is seen the waiter returns and add_cv (on its stack)
-			 * is gone, so a notify after the unlock could touch a destroyed condition variable (seen as a
-			 * SIGBUS in pthread_cond_signal on the event loop: 2 of the first 5 runs of devices3_engine_test, 0 of 8 after). */
-			const bool queued = _event_loop->call_slot (MISSING_INVALIDATOR, [&] () {
-				perform_add ();
-				std::lock_guard<std::mutex> lk (add_mutex);
-				add_done = true;
-				add_cv.notify_one (); });
-
-			if (queued) {
-				std::unique_lock<std::mutex> lk (add_mutex);
-				add_cv.wait (lk, [&] { return add_done; });
-			} else {
-				perform_add ();
-			}
-		} else {
+		/* Run plug-in construction on the UI thread on ALL OSes (macOS Cocoa/Qt, Windows VST3/JUCE)
+		 * via hx_run_on_ui so shutdown never deadlocks and Windows VST3s never bind to the HTTP thread. */
+		const std::string add_ui_err = hx_run_on_ui (_event_loop, id, 30000, [&] () -> std::string {
 			perform_add ();
+			return std::string ();
+		});
+		if (!add_ui_err.empty ()) {
+			return add_ui_err;
 		}
-#else
-		perform_add ();
-#endif
 
 		if (!add_ok || !processor) {
 			return jsonrpc_error (id, -32000, add_error.empty () ? "Failed to add plugin to route" : add_error);
@@ -31489,9 +31458,9 @@ MCPHttpServer::dispatch_jsonrpc (const std::string& payload) const
 				"track/get_info", "track/get_fader", "track/get_regions", "session/get_info", "markers/list",
 				"tracks/list", "midi_note/list", "midi_note/get_json", "region/get_info",
 			};
-			auto upstream = [] (ARDOUR::Session& s, const std::string& name, pt::ptree& r, const std::string& rid, std::string& out) {
+			auto upstream = [this] (ARDOUR::Session& s, const std::string& name, pt::ptree& r, const std::string& rid, std::string& out) {
 				try {
-					return dispatch_track_tool_call (s, name, r, rid, out) || dispatch_session_tool_call (s, name, r, rid, out)
+					return dispatch_track_tool_call (s, name, r, rid, out) || dispatch_session_tool_call (s, _event_loop, name, r, rid, out)
 					       || dispatch_markers_tool_call (s, name, r, rid, out) || dispatch_tracks_tool_call (s, name, r, rid, out)
 					       || dispatch_midi_region_tool_call (s, name, r, rid, out);
 				} catch (pt::ptree_error const& e) { /* the same answer as the barrier below gives on this thread */

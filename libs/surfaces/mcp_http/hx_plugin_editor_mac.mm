@@ -71,6 +71,9 @@ static std::map<ARDOUR::PluginInsert*, std::unique_ptr<EditorRecord>> g_editors;
 static uint64_t                                                       g_next_gen = 1;
 static std::atomic<PBD::EventLoop*>                                   g_event_loop{ nullptr };
 static guint                                                          g_cocoa_pump_id = 0;
+static CFRunLoopTimerRef                                              g_modal_glib_timer = nullptr;
+static bool                                                           g_nsapp_launched = false;
+static bool                                                           g_in_glib_modal_pump = false;
 
 static NSString*
 ns_title (std::string const& s)
@@ -79,12 +82,53 @@ ns_title (std::string const& s)
 	return t ? t : @"";
 }
 
+/* Runs in kCFRunLoopCommonModes (including AppKit event-tracking and modal panel loops)
+ * so dragging/resizing a plug-in window, opening a popup menu, or a plug-in's runModal
+ * never freezes GLib / MCP calls from the DAW web UI. */
+static void
+hx_modal_glib_timer_cb (CFRunLoopTimerRef, void*)
+{
+	if (g_in_glib_modal_pump) {
+		return;
+	}
+	g_in_glib_modal_pump = true;
+	GMainContext* ctx = g_main_context_default ();
+	if (ctx && g_main_context_acquire (ctx)) {
+		for (int i = 0; i < 16 && g_main_context_iteration (ctx, FALSE); ++i) { }
+		g_main_context_release (ctx);
+	}
+	g_in_glib_modal_pump = false;
+}
+
+static void
+ensure_modal_glib_timer ()
+{
+	if (g_modal_glib_timer == nullptr) {
+		g_modal_glib_timer = CFRunLoopTimerCreate (
+		    kCFAllocatorDefault,
+		    CFAbsoluteTimeGetCurrent () + 0.01,
+		    0.010, /* 10 ms */
+		    0,
+		    0,
+		    hx_modal_glib_timer_cb,
+		    nullptr);
+		if (g_modal_glib_timer != nullptr) {
+			CFRunLoopAddTimer (CFRunLoopGetMain (), g_modal_glib_timer, kCFRunLoopCommonModes);
+		}
+	}
+}
+
+static gboolean hx_cocoa_pump_cb (gpointer);
+
 static void
 stop_cocoa_pump_locked ()
 {
-	if (g_cocoa_pump_id != 0 && g_editors.empty ()) {
+	/* Once NSApp has launched and connected to WindowServer, relax the pump to 100 ms
+	 * when no editors are open (so WindowServer never marks hypnomix-engine "Not Responding"
+	 * without burning 125 wakeups/sec on battery). */
+	if (g_editors.empty () && g_cocoa_pump_id != 0) {
 		g_source_remove (g_cocoa_pump_id);
-		g_cocoa_pump_id = 0;
+		g_cocoa_pump_id = g_nsapp_launched ? g_timeout_add (100, hx_cocoa_pump_cb, nullptr) : 0;
 	}
 }
 
@@ -102,18 +146,31 @@ hx_gdk_is_pumping ()
 static gboolean
 hx_cocoa_pump_cb (gpointer)
 {
-	if (NSApp == nullptr || [NSApp isRunning] || hx_gdk_is_pumping ()) {
+	if (NSApp == nullptr || [NSApp isRunning] || hx_gdk_is_pumping () || g_in_glib_modal_pump) {
 		return G_SOURCE_CONTINUE;
 	}
 	@autoreleasepool {
-		while (NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
-		                                        untilDate:nullptr
-		                                           inMode:NSDefaultRunLoopMode
-		                                          dequeue:YES]) {
+		/* Drain pending AppKit events (bounded per tick so mouse-move floods cannot starve GLib/MCP). */
+		for (int i = 0; i < 64; ++i) {
+			NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+			                                 untilDate:nullptr
+			                                    inMode:NSDefaultRunLoopMode
+			                                   dequeue:YES];
+			if (ev == nullptr) {
+				break;
+			}
 			[NSApp sendEvent:ev];
 		}
 		[NSApp updateWindows];
-		CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0, true);
+		/* Drain ready CFRunLoop sources/timers/Mach ports within a 4 ms budget so WKWebView
+		 * plug-ins (HypnoVocal/HypnoRack) stay fluid without starving GLib/MCP. */
+		const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent () + 0.004;
+		for (int i = 0; i < 64; ++i) {
+			CFRunLoopRunResult res = CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.0, true);
+			if (res != kCFRunLoopRunHandledSource || CFAbsoluteTimeGetCurrent () >= deadline) {
+				break;
+			}
+		}
 	}
 	return G_SOURCE_CONTINUE;
 }
@@ -121,22 +178,25 @@ hx_cocoa_pump_cb (gpointer)
 static void
 ensure_cocoa_pump_locked ()
 {
-	if (g_cocoa_pump_id == 0 && !g_editors.empty ()) {
-		g_cocoa_pump_id = g_timeout_add (16, hx_cocoa_pump_cb, nullptr);
+	if (!g_editors.empty ()) {
+		if (g_cocoa_pump_id != 0) {
+			g_source_remove (g_cocoa_pump_id);
+		}
+		g_cocoa_pump_id = g_timeout_add (8, hx_cocoa_pump_cb, nullptr);
 	}
 }
 
 static void
 ensure_nsapp ()
 {
-	static bool s_launched = false;
 	if (NSApp == nullptr) {
 		[NSApplication sharedApplication];
 		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 	}
-	if (!s_launched && ![NSApp isRunning] && !hx_gdk_is_pumping ()) {
-		s_launched = true;
+	if (!g_nsapp_launched && ![NSApp isRunning] && !hx_gdk_is_pumping ()) {
+		g_nsapp_launched = true;
 		[NSApp finishLaunching];
+		ensure_modal_glib_timer ();
 	}
 }
 

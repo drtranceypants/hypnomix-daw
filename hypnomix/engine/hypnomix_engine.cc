@@ -1518,6 +1518,13 @@ main (int argc, char* argv[])
 		::_exit (halt_code);
 	}
 
+	/* Stop MCP BEFORE saving on exit so in-flight MCP mutations cannot race save_state(). */
+	con.drop_connections ();
+
+	/* MCP requests still in flight may be waiting on the main loop, which no
+	 * longer runs: drain it while the MCP server thread is stopped. */
+	stop_mcp_draining_main_loop ();
+
 	int rv = EXIT_SUCCESS;
 	if (o.save_on_exit) {
 		if (s->save_state ("") == 0) {
@@ -1527,12 +1534,6 @@ main (int argc, char* argv[])
 			rv = EXIT_FAILURE;
 		}
 	}
-
-	con.drop_connections ();
-
-	/* MCP requests still in flight may be waiting on the main loop, which no
-	 * longer runs: drain it while the MCP server thread is stopped. */
-	stop_mcp_draining_main_loop ();
 
 	/* Do not deactivate the surfaces here: deactivation unloads a surface's
 	 * module, and objects it created (e.g. a plug-in added over MCP, whose
