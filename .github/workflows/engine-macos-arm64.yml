@@ -57,7 +57,7 @@ env:
 jobs:
   build-and-test-macos-arm64:
     name: Build & Smoke-Test macOS arm64 Engine Kit (macOS 13+)
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 300
 
     steps:
