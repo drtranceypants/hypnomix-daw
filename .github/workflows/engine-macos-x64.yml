@@ -179,7 +179,7 @@ jobs:
           set -euo pipefail
           export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
           if ! command -v ccache >/dev/null 2>&1; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || echo "::warning::ccache install failed; building without compiler cache"
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle ccache || echo "::warning::ccache bottle unavailable; building without compiler cache"
           fi
           command -v cmake >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install cmake
           echo "clang=$(clang -dumpversion)" >> "$GITHUB_OUTPUT"
