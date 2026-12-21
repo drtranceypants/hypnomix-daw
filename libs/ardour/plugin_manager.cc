@@ -1023,19 +1023,34 @@ PluginManager::load_marker_discard () noexcept
 }
 
 #ifndef PLATFORM_WINDOWS
-static struct sigaction hx_prev_fatal_action[NSIG];
+struct HxPrevFatalAction {
+	int              sig;
+	struct sigaction prev;
+};
+/* one entry per signal we take over; filled once in install_crash_marker_handlers */
+static HxPrevFatalAction hx_prev_fatal_action[] = {
+	{ SIGSEGV, {} }, { SIGBUS, {} }, { SIGABRT, {} }, { SIGILL, {} }, { SIGFPE, {} }
+};
 
 /* async-signal-safe: note the crash in the load marker, put back the handler that was there before
  * (the host's own crash line, a crash reporter, or the default action) and let it take the signal */
 static void
 hx_crash_marker_handler (int sig)
 {
+	const int saved_errno = errno;
 	PluginManager::load_marker_note_crash (sig);
-	if (sig > 0 && sig < NSIG) {
-		::sigaction (sig, &hx_prev_fatal_action[sig], 0);
-	} else {
+	bool restored = false;
+	for (auto& e : hx_prev_fatal_action) {
+		if (e.sig == sig) {
+			::sigaction (sig, &e.prev, 0);
+			restored = true;
+			break;
+		}
+	}
+	if (!restored) {
 		::signal (sig, SIG_DFL);
 	}
+	errno = saved_errno;
 	::raise (sig); /* blocked until this handler returns, then delivered to the previous action */
 }
 #endif
@@ -1049,14 +1064,13 @@ PluginManager::install_crash_marker_handlers () noexcept
 		return;
 	}
 	installed = true;
-	const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
-	for (int s : sigs) {
+	for (auto& e : hx_prev_fatal_action) {
 		struct sigaction sa;
 		memset (&sa, 0, sizeof (sa));
 		sa.sa_handler = hx_crash_marker_handler;
 		sa.sa_flags   = SA_ONSTACK; /* uses the host's alternate stack when it set one up */
 		sigemptyset (&sa.sa_mask);
-		::sigaction (s, &sa, &hx_prev_fatal_action[s]);
+		::sigaction (e.sig, &sa, &e.prev);
 	}
 #endif
 }
@@ -1446,6 +1460,7 @@ PluginManager::watchdog_monitor_loop ()
 		if (_monitor_stop) {
 			break;
 		}
+		int64_t stalled_ms = 0;
 		{
 			/* waking up more than a period late means the whole process was not running: that time is
 			 * not any plug-in's (the slow-call rule in PluginInsert subtracts it) */
@@ -1454,14 +1469,19 @@ PluginManager::watchdog_monitor_loop ()
 			if (late_us > kMonitorPeriodUs) {
 				_stall_total_us.fetch_add (late_us, std::memory_order_acq_rel);
 				if (late_us >= 250 * 1000) {
-					std::fprintf (stderr, "HYPNOMIX WATCHDOG: whole process stalled for %lld ms (machine busy, swapping or stopped); not counted against any plug-in.\n",
-					              static_cast<long long> (late_us / 1000));
+					stalled_ms = late_us / 1000;
 				}
 			}
 			_monitor_alive_us.store (woke_us, std::memory_order_release);
 		}
 		lk.unlock ();
+		if (stalled_ms > 0) {
+			/* printed outside the lock: stderr can block */
+			std::fprintf (stderr, "HYPNOMIX WATCHDOG: whole process stalled for %lld ms (machine busy, swapping or stopped); not counted against any plug-in.\n",
+			              static_cast<long long> (stalled_ms));
+		}
 		drain_watchdog_slots ();
+		_monitor_alive_us.store (g_get_monotonic_time (), std::memory_order_release); /* draining can take a while */
 
 		const int64_t now_us = g_get_monotonic_time ();
 		const int64_t credit = std::min<int64_t> (std::max<int64_t> (now_us - last_tick_us, 0), kMaxCreditUs);
