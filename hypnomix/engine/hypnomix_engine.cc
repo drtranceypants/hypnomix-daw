@@ -316,8 +316,8 @@ on_fatal_signal (int sig)
 	ssize_t w = ::write (STDERR_FILENO, line, n);
 #endif
 	(void)w;
-	/* a crash while a plug-in loads blocklists that plug-in on the next start; tell it from a kill */
-	ARDOUR::PluginManager::load_marker_note_crash (sig);
+	/* the load marker was already marked "crashed" by PluginManager's handler, which runs first
+	 * (install_crash_marker_handlers, shared with the HypnoDAW app) */
 	::signal (sig, SIG_DFL); /* SA_RESETHAND did this already; harmless */
 	::raise (sig);
 }
@@ -1203,6 +1203,9 @@ main (int argc, char* argv[])
 #endif
 	main_thread = pthread_self ();
 	install_fatal_signal_handlers ();
+	/* after ours, so it runs first: a crash while a plug-in loads blocklists that plug-in on the next
+	 * start (told apart from a kill); then it hands the signal to on_fatal_signal */
+	ARDOUR::PluginManager::install_crash_marker_handlers ();
 	::signal (SIGINT, on_early_quit_signal);
 	::signal (SIGTERM, on_early_quit_signal);
 #ifndef _WIN32

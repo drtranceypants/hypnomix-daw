@@ -414,7 +414,8 @@ the same updater and the same virus-scanned release process. The full download c
 - **Plug-in host isolation** (branch `neon/r24-eng-plugin-host-isolation`): in review. `plugin_add` refuses a
   plug-in the last scan marked failed or timed out, or one on the blocklist, with a one-line reason. A `loading <id>`
   marker in the engine config folder is written before a plug-in is created and cleared after (SIGINT/SIGTERM during
-  startup clear it too). The fatal-signal handler appends `crashed <sig>`; a marker with that line at the next start
+  startup clear it too). The fatal-signal handler (`PluginManager::install_crash_marker_handlers`, installed by both
+  hypnomix-engine and the HypnoDAW app, then handing the signal on to the host's own handler) appends `crashed <sig>`; a marker with that line at the next start
   puts the plug-in on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A marker without it (killed from
   outside) is forgiven once and counted in `plugin_load_suspects.txt`; a second one in a row blocklists it, a clean
   load clears the count. Automatic entries carry the engine build (`id<TAB>reason<TAB>build`, `engineBuild` in MCP)

@@ -117,6 +117,11 @@ public:
 	 * signal), or drop the marker because the process is being ended on purpose (SIGTERM, watchdog) */
 	static void load_marker_note_crash (int sig) noexcept;
 	static void load_marker_discard () noexcept;
+	/* Every host that loads plug-ins (the HypnoDAW app, hypnomix-engine) calls this once at start-up: a
+	 * fatal signal (SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE) then marks a plug-in load in progress as a
+	 * confirmed crash, and hands the signal on to the handler that was there before (or the default
+	 * action). Without it a crash looks like a kill from outside and is forgiven once. POSIX only. */
+	static void install_crash_marker_handlers () noexcept;
 
 	/* RT-safe watchdog hooks (lock-free, no allocations) */
 	int64_t            watchdog_limit_us () const { return _watchdog_limit_us; }

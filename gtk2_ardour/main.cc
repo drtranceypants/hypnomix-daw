@@ -53,6 +53,7 @@
 #include "ardour/audioengine.h"
 #include "ardour/session_utils.h"
 #include "ardour/filesystem_paths.h"
+#include "ardour/plugin_manager.h"
 
 #include <ytkmm/main.h>
 #include <ytkmm/stock.h>
@@ -462,6 +463,10 @@ int main (int argc, char *argv[])
 		msg.run ();
 		exit (EXIT_FAILURE);
 	}
+
+	/* HypnoMix: a crash while a plug-in loads is confirmed in the load marker (as hypnomix-engine does), so
+	 * that plug-in is blocklisted on the next start instead of being forgiven once as if the app was killed */
+	ARDOUR::PluginManager::install_crash_marker_handlers ();
 
 #ifndef PLATFORM_WINDOWS
 	if (::signal (SIGPIPE, sigpipe_handler)) {

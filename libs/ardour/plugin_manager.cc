@@ -1016,6 +1016,45 @@ PluginManager::load_marker_discard () noexcept
 	}
 }
 
+#ifndef PLATFORM_WINDOWS
+static struct sigaction hx_prev_fatal_action[NSIG];
+
+/* async-signal-safe: note the crash in the load marker, put back the handler that was there before
+ * (the host's own crash line, a crash reporter, or the default action) and let it take the signal */
+static void
+hx_crash_marker_handler (int sig)
+{
+	PluginManager::load_marker_note_crash (sig);
+	if (sig > 0 && sig < NSIG) {
+		::sigaction (sig, &hx_prev_fatal_action[sig], 0);
+	} else {
+		::signal (sig, SIG_DFL);
+	}
+	::raise (sig); /* blocked until this handler returns, then delivered to the previous action */
+}
+#endif
+
+void
+PluginManager::install_crash_marker_handlers () noexcept
+{
+#ifndef PLATFORM_WINDOWS
+	static bool installed = false;
+	if (installed) {
+		return;
+	}
+	installed = true;
+	const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+	for (int s : sigs) {
+		struct sigaction sa;
+		memset (&sa, 0, sizeof (sa));
+		sa.sa_handler = hx_crash_marker_handler;
+		sa.sa_flags   = SA_ONSTACK; /* uses the host's alternate stack when it set one up */
+		sigemptyset (&sa.sa_mask);
+		::sigaction (s, &sa, &hx_prev_fatal_action[s]);
+	}
+#endif
+}
+
 std::string
 PluginManager::watchdog_bypassed_file_path () const
 {

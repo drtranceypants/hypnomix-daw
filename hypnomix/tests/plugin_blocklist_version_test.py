@@ -5,7 +5,8 @@
 - A load marker left by a dead engine blocklists only when the crash handler confirmed a crash
   ("crashed <sig>"); an unconfirmed marker (killed from outside) is forgiven once, blocklisted the
   second time, and a later clean load of the plug-in clears the count.
-- SIGTERM while a plug-in is loading (before the session is up) leaves no marker behind.
+- SIGTERM while a plug-in is loading (before the session is up) leaves no marker behind; a real crash
+  signal (SIGSEGV) is confirmed by the shared crash handler the HypnoDAW app installs too.
 - A whole-process stall (SIGSTOP) while a plug-in call is in flight is not blamed on the plug-in,
   while a call that really never returns still ends the engine (exit 75) and blocklists it.
 Runs on the Dummy backend with HOME, HYPNOMIX_HOME and HYPNOMIX_APP_HOME inside the scratch folder.
@@ -446,6 +447,43 @@ try:
         check("SIGKILL mid-load is forgiven once (not blocklisted)",
               bool(killed_id) and not any(e["id"] == killed_id for e in bl.get("entries", [])),
               f"killed during {killed_id!r}: {json.dumps(bl)}")
+    stop(proc)
+    proc = None
+
+    # 5b. A real crash signal mid-load (SIGSEGV) is confirmed in the marker by the shared handler
+    #     (PluginManager::install_crash_marker_handlers, which the HypnoDAW app installs too) and
+    #     blocklists that plug-in at once on the next start.
+    proc = launch(extra_env={"HYPNOMIX_PLUGIN_LOAD_TEST_SLEEP_MS": "4000"})
+    t0 = time.time()
+    crashed_id, own = "", None
+    while time.time() - t0 < 60 and proc.poll() is None:
+        ms = [m for m in markers() if "loading urn:" in read(m)]
+        if ms:
+            own = ms[0]
+            crashed_id = read(own).split("\n")[0][len("loading "):]
+            break
+        time.sleep(0.02)
+    proc.send_signal(signal.SIGSEGV)
+    try:
+        rc = proc.wait(30)
+    except subprocess.TimeoutExpired:
+        rc = None
+        proc.kill()
+        proc.wait(10)
+    body = read(own) if own else ""
+    check("SIGSEGV mid-load: the engine dies by that signal and its marker says 'crashed 11'",
+          bool(crashed_id) and rc == -signal.SIGSEGV and "\ncrashed 11\n" in body
+          and "hypnomix-engine crashed: signal 11" in stderr_of(proc),
+          f"id={crashed_id!r} rc={rc} marker={body!r}")
+    proc = None
+    proc, ok, detail = start()
+    if check("engine starts after the SIGSEGV mid-load", ok, detail):
+        bl, _ = blocklist()
+        ent = [e for e in bl.get("entries", []) if e.get("id") == crashed_id]
+        check("the plug-in that was loading during the crash is blocklisted at once, stamped with this build",
+              len(ent) == 1 and ent[0].get("reason") == "Crashed engine during previous load"
+              and ent[0].get("engineBuild") == build, f"{crashed_id!r}: {json.dumps(bl)}")
+        tool("plugin_blocklist", {"action": "remove", "id": crashed_id})
     stop(proc)
     proc = None
 
