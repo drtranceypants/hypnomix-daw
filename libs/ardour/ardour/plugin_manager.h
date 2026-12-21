@@ -103,8 +103,20 @@ public:
 	void blocklist_add (std::string const& id, std::string const& reason);
 	bool blocklist_remove (std::string const& id);
 	std::map<std::string, std::string> blocklist_entries () const;
+	/* id -> the engine build (ARDOUR::revision) that added the entry; empty for manual entries and
+	 * for entries written before entries were stamped */
+	std::map<std::string, std::string> blocklist_versions () const;
+	/* plug-ins the engine died while loading without a crash signal (killed, power loss): id -> count.
+	 * One is forgiven; a second in a row blocklists it. A clean load clears it. */
+	std::map<std::string, int>         load_suspects () const;
+	/* the build that stamps automatic entries; an automatic entry from another build is dropped on start */
+	static std::string                 engine_build ();
 	void begin_plugin_load_marker (std::string const& id);
 	void end_plugin_load_marker ();
+	/* async-signal-safe, for the host's signal handlers: mark the current load as a real crash (fatal
+	 * signal), or drop the marker because the process is being ended on purpose (SIGTERM, watchdog) */
+	static void load_marker_note_crash (int sig) noexcept;
+	static void load_marker_discard () noexcept;
 
 	/* RT-safe watchdog hooks (lock-free, no allocations) */
 	int64_t            watchdog_limit_us () const { return _watchdog_limit_us; }
@@ -404,6 +416,9 @@ private:
 
 	void load_blocklist ();
 	void save_blocklist_locked () const;
+	void save_suspects_locked () const;
+	std::string suspects_file_path () const;
+	void write_load_marker_locked () const;
 	std::string blocklist_file_path () const;
 	void load_watchdog_bypassed_locked ();
 	void save_watchdog_bypassed_locked () const;
@@ -425,12 +440,18 @@ private:
 
 	mutable std::mutex                 _isolation_lock;
 	std::map<std::string, std::string> _blocklist;
+	std::map<std::string, std::string> _blocklist_version;
+	std::map<std::string, std::pair<int, std::string> > _load_suspects; /* id -> (count, engine build) */
+	/* loads in progress, oldest first, with the thread that runs each (loads nest, and the MCP thread can
+	 * load while the main thread does); the marker names the newest */
+	std::vector<std::pair<std::thread::id, std::string> > _loading_ids;
 	std::vector<WatchdogBypassEntry>   _watchdog_bypassed;
 
 	int64_t               _watchdog_limit_us { 500 * 1000 };
 	int64_t               _watchdog_hang_limit_us { 3000 * 1000 };
 	uint32_t              _watchdog_strikes_needed { 2 };
 	int64_t               _watchdog_test_sleep_ms { 0 };
+	int64_t               _load_test_sleep_ms { 0 }; /* tests: hold every plug-in load this long, marker written */
 	std::string           _watchdog_test_plugin;
 	/* One in-flight slot per concurrent process call (the engine runs routes on several
 	 * threads), so a hang is attributed to the right plug-in. */

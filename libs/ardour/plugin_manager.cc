@@ -42,6 +42,8 @@
 #include <unistd.h>
 #endif
 #include "ardour/plugin_insert.h"
+#include "ardour/revision.h"
+#include <fcntl.h>
 
 #include <glib.h>
 #include "pbd/gstdio_compat.h"
@@ -755,12 +757,67 @@ hx_pid_is_alive (long pid)
 #endif
 }
 
+/* The reasons the engine adds on its own. They are stamped with the engine build that added them and
+ * dropped when another build starts, so a bad call (a stall blamed on the wrong plug-in, an engine killed
+ * mid-load) or a plug-in bug that a later build works around does not block the plug-in forever. */
+static const char* const hx_reason_hang  = "Hung audio thread past watchdog limit";
+static const char* const hx_reason_crash = "Crashed engine during previous load";
+static const char* const hx_reason_died  = "Engine died twice while loading it (no crash signal)";
+
+static bool
+hx_is_auto_reason (std::string const& r)
+{
+	return r == hx_reason_hang || r == hx_reason_crash || r == hx_reason_died;
+}
+
+/* the marker path of this process, for the async-signal-safe helpers (no allocation, no locks) */
+static char hx_marker_path_buf[2048];
+
+std::string
+PluginManager::engine_build ()
+{
+	return ARDOUR::revision ? std::string (ARDOUR::revision) : std::string ();
+}
+
+static std::vector<std::string>
+hx_split_tabs (std::string const& line)
+{
+	std::vector<std::string> f;
+	size_t                   pos = 0;
+	for (;;) {
+		const size_t tab = line.find ('\t', pos);
+		if (tab == std::string::npos) {
+			f.push_back (line.substr (pos));
+			return f;
+		}
+		f.push_back (line.substr (pos, tab - pos));
+		pos = tab + 1;
+	}
+}
+
+std::string
+PluginManager::suspects_file_path () const
+{
+	return Glib::build_filename (user_config_directory (), "plugin_load_suspects.txt");
+}
+
 void
 PluginManager::load_blocklist ()
 {
 	std::lock_guard<std::mutex> lk (_isolation_lock);
 	_blocklist.clear ();
+	_blocklist_version.clear ();
+	_load_suspects.clear ();
 
+	const std::string build = engine_build ();
+	{
+		const std::string mp = loading_marker_path ();
+		if (mp.size () < sizeof (hx_marker_path_buf)) {
+			memcpy (hx_marker_path_buf, mp.c_str (), mp.size () + 1);
+		}
+	}
+
+	bool dirty = false;
 	const std::string bl_path = blocklist_file_path ();
 	if (Glib::file_test (bl_path, Glib::FILE_TEST_IS_REGULAR)) {
 		std::ifstream in (bl_path.c_str ());
@@ -772,35 +829,87 @@ PluginManager::load_blocklist ()
 			if (line.empty ()) {
 				continue;
 			}
-			const size_t tab = line.find ('\t');
-			if (tab != std::string::npos) {
-				std::string id     = line.substr (0, tab);
-				std::string reason = line.substr (tab + 1);
-				if (!id.empty ()) {
-					_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
-				}
-			} else {
-				_blocklist[line] = "Blocklisted";
+			/* id <TAB> reason [<TAB> engine build]; a bare id is a manual entry */
+			std::vector<std::string> f = hx_split_tabs (line);
+			const std::string id      = f[0];
+			const std::string reason  = (f.size () > 1 && !f[1].empty ()) ? f[1] : std::string ("Blocklisted");
+			const std::string version = f.size () > 2 ? f[2] : std::string ();
+			if (id.empty ()) {
+				continue;
 			}
+			if (hx_is_auto_reason (reason) && version != build) {
+				std::fprintf (stderr, "[WARNING]: Plug-in blocklist: cleared '%s' (%s), recorded by engine build '%s', this is '%s'.\n",
+				              id.c_str (), reason.c_str (), version.empty () ? "unknown" : version.c_str (), build.c_str ());
+				dirty = true;
+				continue;
+			}
+			_blocklist[id] = reason;
+			if (!version.empty ()) {
+				_blocklist_version[id] = version;
+			}
+		}
+	}
+
+	const std::string sp = suspects_file_path ();
+	if (Glib::file_test (sp, Glib::FILE_TEST_IS_REGULAR)) {
+		std::ifstream in (sp.c_str ());
+		std::string   line;
+		while (std::getline (in, line)) {
+			std::vector<std::string> f = hx_split_tabs (line);
+			if (f.size () < 3 || f[0].empty ()) {
+				continue;
+			}
+			if (f[2] != build) {
+				dirty = true; /* another build: start counting again */
+				continue;
+			}
+			_load_suspects[f[0]] = std::make_pair ((int)g_ascii_strtoll (f[1].c_str (), nullptr, 10), f[2]);
 		}
 	}
 
 	load_watchdog_bypassed_locked ();
 
+	/* A marker left by a dead process names the plug-in it was loading. It is a crash only when the
+	 * host's fatal-signal handler appended "crashed <signal>" (load_marker_note_crash). A marker without
+	 * it means the process was killed from outside (a supervisor's SIGKILL after a load timeout, power
+	 * loss) or a plug-in replaced the crash handler: forgive it once, blocklist on the second in a row. */
 	auto consume_marker = [&] (std::string const& marker_path) {
 		std::ifstream in (marker_path.c_str ());
 		std::string   line;
-		if (std::getline (in, line)) {
+		std::string   loading_id;
+		bool          crashed = false;
+		while (std::getline (in, line)) {
 			while (!line.empty () && (line.back () == '\r' || line.back () == '\n')) {
 				line.pop_back ();
 			}
 			const std::string prefix = "loading ";
-			if (line.rfind (prefix, 0) == 0 && line.size () > prefix.size ()) {
-				const std::string crashed_id = line.substr (prefix.size ());
-				_blocklist[crashed_id]       = "Crashed engine during previous load";
-				save_blocklist_locked ();
-				PBD::warning << "Plug-in '" << crashed_id << "' crashed engine on previous run; added to blocklist." << endmsg;
+			if (loading_id.empty () && line.rfind (prefix, 0) == 0 && line.size () > prefix.size ()) {
+				loading_id = line.substr (prefix.size ());
+			} else if (line.rfind ("crashed", 0) == 0) {
+				crashed = true;
 			}
+		}
+		in.close ();
+		if (!loading_id.empty ()) {
+			if (crashed) {
+				_blocklist[loading_id]         = hx_reason_crash;
+				_blocklist_version[loading_id] = build;
+				_load_suspects.erase (loading_id);
+				std::fprintf (stderr, "[WARNING]: Plug-in '%s' crashed the engine while loading on a previous run; added to blocklist.\n", loading_id.c_str ());
+			} else {
+				auto& sus = _load_suspects[loading_id];
+				sus.first += 1;
+				sus.second = build;
+				if (sus.first >= 2) {
+					_blocklist[loading_id]         = hx_reason_died;
+					_blocklist_version[loading_id] = build;
+					_load_suspects.erase (loading_id);
+					std::fprintf (stderr, "[WARNING]: The engine died twice while loading plug-in '%s' (no crash signal seen); added to blocklist.\n", loading_id.c_str ());
+				} else {
+					std::fprintf (stderr, "[WARNING]: The engine was ended while loading plug-in '%s' on a previous run (no crash signal seen, e.g. killed); not blocklisted.\n", loading_id.c_str ());
+				}
+			}
+			dirty = true;
 		}
 		g_unlink (marker_path.c_str ());
 	};
@@ -823,6 +932,87 @@ PluginManager::load_blocklist ()
 			}
 		} catch (...) {
 		}
+	}
+
+	if (dirty) {
+		save_blocklist_locked ();
+		save_suspects_locked ();
+	}
+}
+
+void
+PluginManager::save_suspects_locked () const
+{
+	const std::string path = suspects_file_path ();
+	if (_load_suspects.empty ()) {
+		g_unlink (path.c_str ());
+		return;
+	}
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	std::ofstream out (path.c_str (), std::ios::trunc);
+	for (auto const& kv : _load_suspects) {
+		out << kv.first << '\t' << kv.second.first << '\t' << kv.second.second << '\n';
+	}
+	out.flush ();
+}
+
+std::map<std::string, std::string>
+PluginManager::blocklist_versions () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	return _blocklist_version;
+}
+
+std::map<std::string, int>
+PluginManager::load_suspects () const
+{
+	std::lock_guard<std::mutex> lk (_isolation_lock);
+	std::map<std::string, int> r;
+	for (auto const& kv : _load_suspects) {
+		r[kv.first] = kv.second.first;
+	}
+	return r;
+}
+
+void
+PluginManager::load_marker_note_crash (int sig) noexcept
+{
+#ifndef PLATFORM_WINDOWS
+	if (!hx_marker_path_buf[0]) {
+		return;
+	}
+	const int fd = ::open (hx_marker_path_buf, O_WRONLY | O_APPEND); /* no O_CREAT: only while a load is in progress */
+	if (fd < 0) {
+		return;
+	}
+	char   line[32] = "crashed ";
+	size_t n        = 8;
+	if (sig >= 100) {
+		line[n++] = (char)('0' + (sig / 100) % 10);
+	}
+	if (sig >= 10) {
+		line[n++] = (char)('0' + (sig / 10) % 10);
+	}
+	line[n++] = (char)('0' + (sig < 0 ? 0 : sig) % 10);
+	line[n++] = '\n';
+	ssize_t w = ::write (fd, line, n);
+	(void)w;
+	::close (fd);
+#else
+	(void)sig;
+#endif
+}
+
+void
+PluginManager::load_marker_discard () noexcept
+{
+	if (hx_marker_path_buf[0]) {
+#ifndef PLATFORM_WINDOWS
+		::unlink (hx_marker_path_buf);
+#else
+		g_unlink (hx_marker_path_buf);
+#endif
 	}
 }
 
@@ -901,7 +1091,12 @@ PluginManager::save_blocklist_locked () const
 	const std::string bl_path = blocklist_file_path ();
 	std::ofstream     out (bl_path.c_str (), std::ios::trunc);
 	for (auto const& kv : _blocklist) {
-		out << kv.first << '\t' << kv.second << '\n';
+		out << kv.first << '\t' << kv.second;
+		auto v = _blocklist_version.find (kv.first);
+		if (v != _blocklist_version.end () && !v->second.empty ()) {
+			out << '\t' << v->second;
+		}
+		out << '\n';
 	}
 	out.flush ();
 }
@@ -931,6 +1126,11 @@ PluginManager::blocklist_add (std::string const& id, std::string const& reason)
 	}
 	std::lock_guard<std::mutex> lk (_isolation_lock);
 	_blocklist[id] = reason.empty () ? "Blocklisted" : reason;
+	if (hx_is_auto_reason (_blocklist[id])) {
+		_blocklist_version[id] = engine_build ();
+	} else {
+		_blocklist_version.erase (id);
+	}
 	save_blocklist_locked ();
 }
 
@@ -943,6 +1143,7 @@ PluginManager::blocklist_remove (std::string const& id)
 		return false;
 	}
 	_blocklist.erase (it);
+	_blocklist_version.erase (id);
 	save_blocklist_locked ();
 	return true;
 }
@@ -954,26 +1155,63 @@ PluginManager::blocklist_entries () const
 	return _blocklist;
 }
 
+/* the marker names the innermost load in progress (loads nest, e.g. deferred state inside a session load);
+ * no load in progress, no marker */
+void
+PluginManager::write_load_marker_locked () const
+{
+	std::string top;
+	for (auto const& i : _loading_ids) {
+		if (!i.second.empty ()) {
+			top = i.second;
+		}
+	}
+	const std::string marker_path = loading_marker_path ();
+	if (top.empty ()) {
+		g_unlink (marker_path.c_str ());
+		return;
+	}
+	const std::string dir = user_config_directory ();
+	g_mkdir_with_parents (dir.c_str (), 0755);
+	std::ofstream out (marker_path.c_str (), std::ios::trunc);
+	out << "loading " << top << '\n';
+	out.flush ();
+}
+
 void
 PluginManager::begin_plugin_load_marker (std::string const& id)
 {
-	if (id.empty ()) {
-		return;
+	{
+		std::lock_guard<std::mutex> lk (_isolation_lock);
+		/* an empty id still takes a level, so the guard's matching end () pops the right one */
+		_loading_ids.push_back (std::make_pair (std::this_thread::get_id (), id));
+		if (!id.empty ()) {
+			write_load_marker_locked ();
+		}
 	}
-	std::lock_guard<std::mutex> lk (_isolation_lock);
-	const std::string           dir = user_config_directory ();
-	g_mkdir_with_parents (dir.c_str (), 0755);
-	const std::string marker_path = loading_marker_path ();
-	std::ofstream     out (marker_path.c_str (), std::ios::trunc);
-	out << "loading " << id << '\n';
-	out.flush ();
+	if (_load_test_sleep_ms > 0 && !id.empty ()) {
+		g_usleep (static_cast<gulong> (_load_test_sleep_ms * 1000));
+	}
 }
 
 void
 PluginManager::end_plugin_load_marker ()
 {
 	std::lock_guard<std::mutex> lk (_isolation_lock);
-	g_unlink (loading_marker_path ().c_str ());
+	std::string           done;
+	const std::thread::id me = std::this_thread::get_id ();
+	for (auto i = _loading_ids.rbegin (); i != _loading_ids.rend (); ++i) {
+		if (i->first == me) {
+			done = i->second;
+			_loading_ids.erase (std::next (i).base ());
+			break;
+		}
+	}
+	/* the process got through this load, so the plug-in was not what ended an earlier run */
+	if (!done.empty () && _load_suspects.erase (done)) {
+		save_suspects_locked ();
+	}
+	write_load_marker_locked ();
 }
 
 void
@@ -1002,6 +1240,12 @@ PluginManager::init_watchdog ()
 		const int64_t ms = g_ascii_strtoll (env, nullptr, 10);
 		if (ms > 0) {
 			_watchdog_test_sleep_ms = ms;
+		}
+	}
+	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_LOAD_TEST_SLEEP_MS")) {
+		const int64_t ms = g_ascii_strtoll (env, nullptr, 10);
+		if (ms > 0) {
+			_load_test_sleep_ms = ms;
 		}
 	}
 	if (const char* env = g_getenv ("HYPNOMIX_PLUGIN_WATCHDOG_TEST_PLUGIN")) {
@@ -1110,9 +1354,27 @@ namespace ARDOUR {
 LIBARDOUR_API void (*hx_plugin_hang_hook) (const char* plugin_id) = 0;
 }
 
+/* The monitor only blames time it saw pass. It wakes every 50 ms; a wake-up gap much longer than that
+ * means this whole process was not running (swapped out under memory pressure, starved, stopped with
+ * SIGSTOP or by a debugger/sampler). Such a gap stalls every thread at once, so whichever plug-in happened
+ * to be inside its process call at that moment is not hung. Before this, the monitor compared the
+ * call's raw age against the limit and blocklisted that innocent plug-in on the next wake-up (an engine
+ * on a loaded machine put the built-in ACE EQ on the blocklist this way). Each wake-up now credits an
+ * in-flight call with at most kMaxCreditUs; a real hang keeps the monitor waking on time, so it is
+ * still caught after the hang limit. */
 void
 PluginManager::watchdog_monitor_loop ()
 {
+	static constexpr int64_t kMaxCreditUs = 250 * 1000; /* five monitor periods */
+
+	int64_t seen_enter_us[kInFlightSlots];
+	int64_t credited_us[kInFlightSlots];
+	for (size_t i = 0; i < kInFlightSlots; ++i) {
+		seen_enter_us[i] = 0;
+		credited_us[i]   = 0;
+	}
+	int64_t last_tick_us = g_get_monotonic_time ();
+
 	std::unique_lock<std::mutex> lk (_monitor_mutex);
 	while (!_monitor_stop) {
 		_monitor_cv.wait_for (lk, std::chrono::milliseconds (50), [this] () { return _monitor_stop; });
@@ -1123,9 +1385,24 @@ PluginManager::watchdog_monitor_loop ()
 		drain_watchdog_slots ();
 
 		const int64_t now_us = g_get_monotonic_time ();
+		const int64_t credit = std::min<int64_t> (std::max<int64_t> (now_us - last_tick_us, 0), kMaxCreditUs);
+		last_tick_us         = now_us;
+
 		for (size_t i = 0; i < kInFlightSlots; ++i) {
 			const int64_t enter_us = _rt_inflight[i].enter_us.load (std::memory_order_acquire);
-			if (enter_us <= 0 || (now_us - enter_us) <= _watchdog_hang_limit_us) {
+			if (enter_us <= 0) {
+				seen_enter_us[i] = 0;
+				credited_us[i]   = 0;
+				continue;
+			}
+			if (enter_us != seen_enter_us[i]) {
+				/* a call this monitor has not seen yet: it can have run at most since the last wake-up */
+				seen_enter_us[i] = enter_us;
+				credited_us[i]   = std::min<int64_t> (std::max<int64_t> (now_us - enter_us, 0), credit);
+			} else {
+				credited_us[i] += credit;
+			}
+			if (credited_us[i] <= _watchdog_hang_limit_us) {
 				continue;
 			}
 			/* the slot is not rewritten while enter_us stays set, so id is stable; re-check
@@ -1138,11 +1415,13 @@ PluginManager::watchdog_monitor_loop ()
 			}
 			std::string hung_id (id_copy);
 			if (!hung_id.empty ()) {
-				blocklist_add (hung_id, "Hung audio thread past watchdog limit");
+				blocklist_add (hung_id, hx_reason_hang);
 			}
-			std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms; blocklisted and terminating engine.\n",
-			              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000));
+			std::fprintf (stderr, "HYPNOMIX WATCHDOG: plug-in '%s' hung audio thread for %lld ms (%lld ms observed); blocklisted and terminating engine.\n",
+			              hung_id.c_str (), static_cast<long long> ((now_us - enter_us) / 1000), static_cast<long long> (credited_us[i] / 1000));
 			std::fflush (stderr);
+			/* ending the engine on purpose: a plug-in being loaded on another thread right now did not crash it */
+			load_marker_discard ();
 			if (hx_plugin_hang_hook) {
 				hx_plugin_hang_hook (hung_id.c_str ()); /* the host writes a recovery copy, then exits 75 itself */
 			}

@@ -413,14 +413,20 @@ the same updater and the same virus-scanned release process. The full download c
   reporting; LV2 plug-ins report their specific `lv2:*Plugin` class as `category`. Test: `hypnomix/tests/plugin_scan_test.py`.
 - **Plug-in host isolation** (branch `neon/r24-eng-plugin-host-isolation`): in review. `plugin_add` refuses a
   plug-in the last scan marked failed or timed out, or one on the blocklist, with a one-line reason. A `loading <id>`
-  marker in the engine config folder is written before a plug-in is created and cleared after; if it is still there at
-  the next start, that plug-in goes on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A session that
+  marker in the engine config folder is written before a plug-in is created and cleared after (SIGINT/SIGTERM during
+  startup clear it too). The fatal-signal handler appends `crashed <sig>`; a marker with that line at the next start
+  puts the plug-in on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A marker without it (killed from
+  outside) is forgiven once and counted in `plugin_load_suspects.txt`; a second one in a row blocklists it, a clean
+  load clears the count. Automatic entries carry the engine build (`id<TAB>reason<TAB>build`, `engineBuild` in MCP)
+  and a different build drops them on start; manual entries stay. A session that
   holds a blocklisted plug-in still opens, with a placeholder that keeps its settings. Two process calls in a row
   that return later than `HYPNOMIX_PLUGIN_WATCHDOG_MS` (500 ms) deactivate the plug-in, which is listed under
   `bypassed` in `plugin_scan_status` (kept in `plugin_watchdog_bypassed.txt` until it is re-enabled or cleared with
   `plugin_blocklist` `clear_bypassed`). A call still running after `HYPNOMIX_PLUGIN_HANG_MS` (3 s) makes a non-RT
-  monitor thread blocklist the plug-in and end the engine with exit code 75; the next start skips it. The audio thread
-  only claims a preallocated slot (no locks, no allocation). Test: `hypnomix/tests/plugin_isolation_test.py`.
+  monitor thread blocklist the plug-in and end the engine with exit code 75; the next start skips it. The monitor counts
+  at most 250 ms per 50 ms tick, so a whole-process stall (sleep, swap, SIGSTOP) is not blamed on the plug-in in flight.
+  The audio thread only claims a preallocated slot (no locks, no allocation). Tests:
+  `hypnomix/tests/plugin_isolation_test.py`, `hypnomix/tests/plugin_blocklist_version_test.py`.
 - Track freeze over MCP (`LIVE_GAPS` #23): `track_freeze_state`, `track_freeze`, `track_unfreeze` (`hypnomix/tests/freeze_test.py`).
 - Plug-in presets (branch `neon/r10-plugin-presets`): added `plugin_list_presets`, `plugin_load_preset`, and
   `plugin_save_preset` in a new `Hypnomix presets` block (`libs/surfaces/mcp_http/mcp_http_server.cc`,

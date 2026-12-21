@@ -229,14 +229,15 @@ try:
 
         # 3. Simulate crash-on-load with per-process markers:
         #    - alive PID marker must be ignored (not blocklisted)
-        #    - dead PID marker must be blocklisted and cleaned up
+        #    - dead PID marker the crash handler confirmed ("crashed <sig>") must be blocklisted and cleaned up
+        #      (an unconfirmed one is forgiven once: see plugin_blocklist_version_test.py)
         cfg_dir = os.path.join(home_dir, "Library", "Preferences", "Hypnomix9")
         os.makedirs(cfg_dir, exist_ok=True)
         alive_marker = os.path.join(cfg_dir, f"plugin_loading.{os.getpid()}.marker")
         with open(alive_marker, "w") as f:
             f.write("loading urn:ardour:alive-other-process\n")
         with open(os.path.join(cfg_dir, "plugin_loading.999999.marker"), "w") as f:
-            f.write("loading urn:ardour:a-delay\n")
+            f.write("loading urn:ardour:a-delay\ncrashed 11\n")
 
         # 4. Reopen session: engine must survive, blocklist urn:ardour:a-delay, and load session with it bypassed
         proc, ready2, detail2 = start_engine(new_session=False, tag="run2")

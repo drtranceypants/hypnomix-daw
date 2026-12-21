@@ -757,11 +757,8 @@ PluginInsert::apply_deferred_plugin_state ()
 	PBD::ID new_id = this->id ();
 	std::string uid = _plugins.empty () ? std::string () : _plugins[0]->unique_id ();
 	struct LoadMarkerGuard {
-		explicit LoadMarkerGuard (std::string const& id) {
-			if (!id.empty ()) {
-				PluginManager::instance ().begin_plugin_load_marker (id);
-			}
-		}
+		/* always begin: an empty id takes a level without a marker, so end () stays paired */
+		explicit LoadMarkerGuard (std::string const& id) { PluginManager::instance ().begin_plugin_load_marker (id); }
 		~LoadMarkerGuard () { PluginManager::instance ().end_plugin_load_marker (); }
 	} load_guard (uid);
 

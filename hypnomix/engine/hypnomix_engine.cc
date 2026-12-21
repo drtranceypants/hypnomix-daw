@@ -102,6 +102,7 @@
 #include "ardour/filename_extensions.h"
 #include "ardour/location.h"
 #include "ardour/revision.h"
+#include "ardour/plugin_manager.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
 #include "ardour/solo_control.h"
@@ -279,6 +280,18 @@ on_signal (int sig)
 	quit_requested = 1;
 }
 
+/* SIGTERM/SIGINT/SIGHUP before the session is up (on_signal takes over after the load): end the process
+ * as the default action would, but first drop the plug-in load marker. A supervisor that gives up on a
+ * slow session load and ends the engine is not a plug-in crash; with the marker left behind, the next
+ * start blocklisted whatever plug-in was loading at that moment (Ozone 12 and Nectar 5 this way). */
+static void
+on_early_quit_signal (int sig)
+{
+	ARDOUR::PluginManager::load_marker_discard ();
+	::signal (sig, SIG_DFL);
+	::raise (sig);
+}
+
 /* SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE: one line on stderr so a supervisor can tell a crash from a clean
  * exit, then the default action (core/crash report, death by the signal). Async-signal-safe: write () and
  * raise () only; nothing is saved here. */
@@ -303,6 +316,8 @@ on_fatal_signal (int sig)
 	ssize_t w = ::write (STDERR_FILENO, line, n);
 #endif
 	(void)w;
+	/* a crash while a plug-in loads blocklists that plug-in on the next start; tell it from a kill */
+	ARDOUR::PluginManager::load_marker_note_crash (sig);
 	::signal (sig, SIG_DFL); /* SA_RESETHAND did this already; harmless */
 	::raise (sig);
 }
@@ -1188,6 +1203,11 @@ main (int argc, char* argv[])
 #endif
 	main_thread = pthread_self ();
 	install_fatal_signal_handlers ();
+	::signal (SIGINT, on_early_quit_signal);
+	::signal (SIGTERM, on_early_quit_signal);
+#ifndef _WIN32
+	::signal (SIGHUP, on_early_quit_signal);
+#endif
 	std::set_terminate (&on_terminate);
 	Glib::add_exception_handler (sigc::ptr_fun (&on_main_loop_exception));
 

@@ -20964,7 +20964,8 @@ hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
 		return jsonrpc_error (id, -32602, "Invalid action (expected list, remove, or clear_bypassed)");
 	}
 
-	auto               entries = mgr.blocklist_entries ();
+	auto               entries  = mgr.blocklist_entries ();
+	auto               versions = mgr.blocklist_versions ();
 	std::ostringstream arr;
 	arr << "[";
 	bool first = true;
@@ -20973,15 +20974,32 @@ hx_plugin_blocklist (const pt::ptree& root, const std::string& id)
 			arr << ",";
 		}
 		first = false;
-		arr << "{\"id\":\"" << json_escape (kv.first) << "\",\"reason\":\"" << json_escape (kv.second) << "\"}";
+		auto v = versions.find (kv.first);
+		/* engineBuild: the build that added an automatic entry; another build drops it on start */
+		arr << "{\"id\":\"" << json_escape (kv.first) << "\",\"reason\":\"" << json_escape (kv.second) << "\""
+		    << ",\"engineBuild\":\"" << json_escape (v == versions.end () ? std::string () : v->second) << "\"}";
 	}
 	arr << "]";
+
+	std::ostringstream sus;
+	sus << "[";
+	first = true;
+	for (auto const& kv : mgr.load_suspects ()) {
+		if (!first) {
+			sus << ",";
+		}
+		first = false;
+		sus << "{\"id\":\"" << json_escape (kv.first) << "\",\"count\":" << kv.second << "}";
+	}
+	sus << "]";
 
 	std::ostringstream res;
 	res << "{\"ok\":true"
 	    << ",\"action\":\"" << json_escape (action) << "\""
+	    << ",\"engineBuild\":\"" << json_escape (ARDOUR::PluginManager::engine_build ()) << "\""
 	    << ",\"count\":" << entries.size ()
-	    << ",\"entries\":" << arr.str ();
+	    << ",\"entries\":" << arr.str ()
+	    << ",\"loadSuspects\":" << sus.str ();
 	if (action == "remove") {
 		res << ",\"id\":\"" << json_escape (target_id) << "\""
 		    << ",\"removed\":" << (removed ? "true" : "false");
