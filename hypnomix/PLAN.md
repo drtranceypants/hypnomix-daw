@@ -418,7 +418,9 @@ the same updater and the same virus-scanned release process. The full download c
   puts the plug-in on `plugin_blocklist.txt` (MCP `plugin_blocklist`, list/remove). A marker without it (killed from
   outside) is forgiven once and counted in `plugin_load_suspects.txt`; a second one in a row blocklists it, a clean
   load clears the count. Automatic entries carry the engine build (`id<TAB>reason<TAB>build`, `engineBuild` in MCP)
-  and a different build drops them on start; manual entries stay. A session that
+  and a different build drops them on start; manual entries stay. A blocklisted (or missing) plug-in in a session being opened
+  becomes an UnknownProcessor placeholder that does nothing and is not in `track_get_info`'s `plugins`; it is listed
+  under `missingPlugins` (`position`, `name`, `type`, `uniqueId`, `blocklisted`, `reason`) so a render can name it. A session that
   holds a blocklisted plug-in still opens, with a placeholder that keeps its settings. Two process calls in a row
   that return later than `HYPNOMIX_PLUGIN_WATCHDOG_MS` (500 ms) deactivate the plug-in, which is listed under
   `bypassed` in `plugin_scan_status` (kept in `plugin_watchdog_bypassed.txt` until it is re-enabled or cleared with

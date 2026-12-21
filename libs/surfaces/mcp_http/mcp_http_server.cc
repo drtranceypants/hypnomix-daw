@@ -147,6 +147,7 @@
 #include "ardour/vca.h"         /* Hypnomix: VCA tools */
 #include "ardour/vca_manager.h" /* Hypnomix: VCA tools */
 #include "ardour/plugin_manager.h"
+#include "ardour/unknown_processor.h"
 #include "ardour/presentation_info.h"
 #include "ardour/processor.h"
 #include "ardour/rc_configuration.h"
@@ -2653,6 +2654,50 @@ recreate_aux_send_with_position (
 	return true;
 }
 
+/* Plug-ins the session names on this route that did not load: the engine keeps each as a placeholder
+ * (UnknownProcessor) that preserves its saved state but does nothing to the sound, and nth_plugin () skips it,
+ * so the "plugins" list never shows it. A blocklisted plug-in in a reopened session ends up here, as does one
+ * that is not installed. "reason" is the blocklist entry when there is one, else "". */
+static std::string
+missing_plugin_list_json (const std::shared_ptr<ARDOUR::Route>& route)
+{
+	std::ostringstream ss;
+	ss << "[";
+	bool     first = true;
+	uint32_t pos   = 0;
+	route->foreach_processor ([&] (std::weak_ptr<ARDOUR::Processor> wp) {
+		std::shared_ptr<ARDOUR::Processor> p = wp.lock ();
+		const uint32_t                     here = pos++;
+		if (!std::dynamic_pointer_cast<ARDOUR::UnknownProcessor> (p)) {
+			return;
+		}
+		XMLNode*    node = &p->get_state ();
+		std::string type, uid, name;
+		node->get_property ("type", type);
+		node->get_property ("unique-id", uid);
+		if (!node->get_property ("name", name)) {
+			name = p->name ();
+		}
+		delete node;
+		std::string reason;
+		if (!uid.empty ()) {
+			ARDOUR::PluginManager::instance ().is_blocklisted (uid, &reason);
+		}
+		if (!first) {
+			ss << ",";
+		}
+		first = false;
+		ss << "{\"position\":" << here
+		   << ",\"name\":\"" << json_escape (name) << "\""
+		   << ",\"type\":\"" << json_escape (type) << "\""
+		   << ",\"uniqueId\":\"" << json_escape (uid) << "\""
+		   << ",\"blocklisted\":" << (reason.empty () ? "false" : "true")
+		   << ",\"reason\":\"" << json_escape (reason) << "\"}";
+	});
+	ss << "]";
+	return ss.str ();
+}
+
 static std::string
 plugin_list_json (const std::shared_ptr<ARDOUR::Route>& route)
 {
@@ -3451,6 +3496,7 @@ track_info_json (const std::shared_ptr<ARDOUR::Route>& route)
 
 	ss << ",\"sends\":" << send_list_json (route);
 	ss << ",\"plugins\":" << plugin_list_json (route);
+	ss << ",\"missingPlugins\":" << missing_plugin_list_json (route);
 
 	/* Hypnomix control truth: per-control automation state map (gain, trim, pan, mute, sends, plug-in lanes). */
 	ss << ",\"automation\":{";

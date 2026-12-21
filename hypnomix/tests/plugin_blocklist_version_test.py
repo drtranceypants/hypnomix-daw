@@ -378,6 +378,27 @@ try:
     stop(proc)
     proc = None
 
+    # A blocklisted plug-in in a reopened session becomes a placeholder that does nothing and is not in "plugins";
+    # track_get_info lists it under "missingPlugins" with its blocklist reason, so a render can say it was left out.
+    saved_bl = read(bl_txt)
+    with open(bl_txt, "w") as f:
+        f.write("urn:ardour:a-eq\tKept out by hand\n")
+    proc, ok, detail = start()
+    if check("engine reopens with ACE EQ kept out by hand", ok, detail):
+        info, err = tool("track_get_info", {"id": track_id})
+        info = info or {}
+        mp = info.get("missingPlugins")
+        names = [p.get("name", "") for p in info.get("plugins", [])]
+        check("the kept-out ACE EQ is not in plugins", err is None and "ACE EQ" not in names, f"{err} {names}")
+        check("track_get_info lists it under missingPlugins with its reason",
+              isinstance(mp, list) and any(m.get("uniqueId") == "urn:ardour:a-eq" and m.get("name") == "ACE EQ"
+                                           and m.get("type") == "lv2" and m.get("blocklisted") is True
+                                           and m.get("reason") == "Kept out by hand" for m in mp), json.dumps(mp))
+    stop(proc)
+    proc = None
+    with open(bl_txt, "w") as f:
+        f.write(saved_bl)
+
     stall_section(track_id)
 except _Abort:
     pass
