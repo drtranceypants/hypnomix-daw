@@ -492,6 +492,9 @@ try:
         tool("plugin_blocklist", {"action": "remove", "id": crashed_id})
     stop(proc)
     proc = None
+    if crashed_id:  # even when that start failed: later steps need the plug-in off the blocklist
+        with open(bl_txt, "w") as f:
+            f.write("".join(l for l in read(bl_txt).splitlines(True) if not l.startswith(crashed_id + "\t")))
 
     # A blocklisted plug-in in a reopened session becomes a placeholder that does nothing and is not in "plugins";
     # track_get_info lists it under "missingPlugins" with its blocklist reason, so a render can say it was left out.
