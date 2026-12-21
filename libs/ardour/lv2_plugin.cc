@@ -1886,7 +1886,16 @@ LV2Plugin::write_to(RingBuffer<uint8_t>* dest,
 		return false;
 	}
 
-	uint8_t* buf = (uint8_t*) g_alloca (sizeof (uint8_t) * buf_size);
+	/* a large message (a long patch:Set string) must not go on the stack: this runs on the
+	 * MCP/UI threads (and the process thread for plugin => UI), whose stacks can be small */
+	std::vector<uint8_t> heap;
+	uint8_t*             buf;
+	if (buf_size <= 16384) {
+		buf = (uint8_t*) g_alloca (sizeof (uint8_t) * buf_size);
+	} else {
+		heap.resize (buf_size);
+		buf = &heap[0];
+	}
 	UIMessage* msg = (UIMessage*)&buf[0];
 	msg->index    = index;
 	msg->protocol = protocol;
@@ -2053,12 +2062,23 @@ LV2Plugin::set_property(uint32_t key, const Variant& value)
 		return;
 	}
 
-	// Set up forge to write to temporary buffer on the stack
+	/* Forge into a buffer sized for the value. This was a PATH_MAX stack buffer: 1024 bytes on
+	 * macOS, so a longer string or path (e.g. a HypnoMix Sampler zone list) overflowed the forge,
+	 * the value atom came out empty and the plug-in ignored the message: the property was never
+	 * set and never reached the plug-in's saved state. */
+	size_t value_size = 0;
+	if (value.type () == Variant::PATH) {
+		value_size = value.get_path ().size ();
+	} else if (value.type () == Variant::STRING) {
+		value_size = value.get_string ().size ();
+	} else if (value.type () == Variant::URI) {
+		value_size = value.get_uri ().size ();
+	}
 	LV2_Atom_Forge*      forge = &_impl->ui_forge;
 	LV2_Atom_Forge_Frame frame;
-	uint8_t              buf[PATH_MAX];  // Ought to be enough for anyone...
+	std::vector<uint8_t> buf (value_size + 256); // patch:Set object, key/URID headers, value header, NUL, padding
 
-	lv2_atom_forge_set_buffer(forge, buf, sizeof(buf));
+	lv2_atom_forge_set_buffer(forge, &buf[0], buf.size ());
 
 	// Serialize patch:Set message to set property
 #ifdef HAVE_LV2_1_10_0
@@ -2076,7 +2096,11 @@ LV2Plugin::set_property(uint32_t key, const Variant& value)
 	forge_variant(forge, value);
 
 	// Write message to UI=>Plugin ring
-	const LV2_Atom* const atom = (const LV2_Atom*)buf;
+	const LV2_Atom* const atom = (const LV2_Atom*)&buf[0];
+	if (forge->offset < lv2_atom_total_size (atom) || lv2_atom_total_size (atom) > buf.size ()) {
+		error << string_compose (_("LV2<%1>: set_property: value of %2 bytes did not fit the message"), name (), value_size) << endmsg;
+		return;
+	}
 	write_from_ui(_patch_port_in_index,
 	              _uri_map.urids.atom_eventTransfer,
 	              lv2_atom_total_size(atom),

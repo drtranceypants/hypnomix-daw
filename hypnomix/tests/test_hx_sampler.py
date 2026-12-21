@@ -8,6 +8,7 @@ With engine smoke on port 5124:
   python3 hypnomix/tests/test_hx_sampler.py --engine hypnomix/engine/engine-dev --port 5124 --scratch /tmp/hx-sampler
 """
 import argparse
+import os
 import struct
 import sys
 import tempfile
@@ -38,6 +39,30 @@ def write_wav_f32(path, data, sr=48000):
         f.write(b"data")
         f.write(struct.pack("<I", len(raw)))
         f.write(raw)
+
+
+ZONES_PROP = "urn:hypnomix:sampler:zones"
+ZONE_KEY0 = 30
+
+
+def zone_level(i):
+    return 0.01 * (i + 1)
+
+
+def make_large_zone_table(root, sr=48000):
+    """64 zones (the sampler's maximum), one key each, every sample a DC level of its own, under long
+    folder and file names so the table is ~40 KB (real zone tables with long iCloud paths run 1-9 KB)."""
+    d = Path(root) / ("zone-folder-" + "a" * 180) / ("second-level-" + "b" * 180)
+    d.mkdir(parents=True, exist_ok=True)
+    lines, paths = [], []
+    for i in range(64):
+        wav = d / (f"zone{i:02d}-" + "c" * 160 + ".wav")
+        write_wav_f32(wav, np.full((4096, 2), zone_level(i), dtype=np.float32), sr)
+        key = ZONE_KEY0 + i
+        # path|lo_key|hi_key|root_key|lo_vel|hi_vel|rr_group|rr_idx|gain_db|pan|tune_cents|start|end|loop
+        lines.append(f"{wav}|{key}|{key}|{key}|0|127|0|0|0|0|0|0|1|0")
+        paths.append(str(wav))
+    return "\n".join(lines), paths
 
 
 def test_offline():
@@ -124,7 +149,30 @@ def test_offline():
         p.close()
         p2.close()
 
-    # 7. Static check: zero allocations / file I/O in run() and audio helpers
+    # 7. A large zone table (64 zones, > 20 KB) survives save/restore whole: the zone string used to be
+    #    cut at 16 KB, so the last zones were lost on reload.
+    with tempfile.TemporaryDirectory(prefix="hx-sampler-zones-") as td:
+        zones, paths = make_large_zone_table(Path(td), sr)
+        assert len(zones.encode()) > 20000, len(zones.encode())
+        z = lv2host.InstrumentPlugin("hx-sampler", sr=sr, libs=["-lsndfile"])
+        z.set("root_note", 60)
+        z.restore_state({z.urid(ZONES_PROP): (zones.encode() + b"\0", z.urid("http://lv2plug.in/ns/ext/atom#String"), 0)})
+        back = z.save_state().get(z.urid(ZONES_PROP))
+        assert back is not None and back[0].rstrip(b"\0") == zones.encode(), \
+            f"zone table not kept whole: {len(back[0]) if back else 0} of {len(zones.encode())} bytes"
+        z2 = lv2host.InstrumentPlugin("hx-sampler", sr=sr, libs=["-lsndfile"])
+        z2.set("root_note", 60)
+        z2.restore_state({k: v for k, v in z.save_state().items()})
+        for zi in (0, 63):  # first and last zone play their own sample after the round trip
+            key = ZONE_KEY0 + zi
+            out = z2.run_midi(256, [(0, bytes([0x90, key, 127]))])
+            z2.run_midi(256, [(0, bytes([0xB0, 123, 0]))])
+            want = zone_level(zi)
+            assert abs(float(out[10, 0]) - want) < 1e-4, f"zone {zi} (key {key}): {float(out[10, 0])} != {want}"
+        z.close()
+        z2.close()
+
+    # 8. Static check: zero allocations / file I/O in run() and audio helpers
     src = (lv2host.TREE / "libs" / "plugins" / "hx-sampler.lv2" / "hx-sampler.c").read_text()
     run_idx = src.index("static void\nrun (")
     deact_idx = src.index("static LV2_Worker_Status work(")
@@ -196,6 +244,85 @@ def test_engine(engine_bin, port, scratch):
     print("PASS engine smoke hx-sampler test")
 
 
+def test_engine_zone_roundtrip(engine_bin, port, scratch):
+    """plugin_set_property with a > 20 KB zone table reaches the sampler, the saved session keeps all of it,
+    and after a reopen the sampler restores it (re-saving writes it all again). The engine used to forge the
+    patch:Set into a PATH_MAX (1024 on macOS) stack buffer, so a table over ~1 KB never reached the plug-in."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "mpe"))
+    from mpe_engine import Engine, EngineError
+
+    scratch = Path(scratch).resolve()
+    scratch.mkdir(parents=True, exist_ok=True)
+    sess_dir = scratch / "Zones"
+    zones, paths = make_large_zone_table(scratch / "samples")
+    assert len(zones.encode()) > 20000
+
+    def sampler_index(eng, track_id):
+        for i in range(16):
+            try:
+                d = eng.call("plugin_get_description", {"id": track_id, "pluginIndex": i})
+            except EngineError:
+                return None
+            if (d.get("plugin") or {}).get("name") == "HypnoMix Sampler":
+                return i
+        return None
+
+    def saved_tables():
+        """zone tables in the session's saved plug-in states, newest first"""
+        out = []
+        for st in sorted(sess_dir.rglob("state.ttl"), key=lambda p: p.stat().st_mtime, reverse=True):
+            txt = st.read_text(errors="replace")
+            if ZONES_PROP in txt:
+                out.append((st, txt))
+        return out
+
+    eng = Engine(str(engine_bin), port, str(scratch / "home"), str(scratch / "engine1.log"))
+    eng.start(["--new", "--rate", "48000", str(sess_dir), "Zones"])
+    try:
+        lst = eng.call("plugin_list_available", {"search": "HypnoMix Sampler"})
+        items = lst.get("plugins", lst) if isinstance(lst, dict) else lst
+        match = [pl for pl in items if pl.get("name") == "HypnoMix Sampler"]
+        plugin_id = match[0].get("pluginId") or f"{match[0].get('type')}:{match[0].get('uniqueId')}"
+        eng.call("tracks_add", {"type": "midi", "name": "Keys", "count": 1})
+        tl = eng.call("tracks_list", {"includeHidden": True})
+        track_id = [t["id"] for t in tl.get("tracks", tl) if t.get("name") == "Keys"][0]
+        eng.call("plugin_add_by_plugin_id", {"id": track_id, "pluginId": plugin_id})
+        idx = sampler_index(eng, track_id)
+        assert idx is not None, "HypnoMix Sampler was not added"
+        eng.call("plugin_set_property", {"id": track_id, "pluginIndex": idx, "propertyUri": ZONES_PROP,
+                                         "value": zones, "valueType": "string"})
+        time.sleep(2.0)  # Dummy backend: the patch:Set reaches run(), the worker loads 64 samples
+        eng.call("session_save")
+    finally:
+        eng.stop()
+    tables = saved_tables()
+    assert tables, "the saved session has no zone table at all"
+    first = tables[0][1]
+    missing = [p for p in paths if p not in first]
+    assert not missing, f"saved zone table lacks {len(missing)} of 64 zones ({tables[0][0]})"
+
+    # reopen, then save again. Saving asks the plug-in for its state and writes a new state dir only when it
+    # differs from the one loaded, so if the sampler had not restored the table the session would now point
+    # at a state without it. Check the state dir the saved session points at.
+    eng = Engine(str(engine_bin), port, str(scratch / "home"), str(scratch / "engine2.log"))
+    eng.start([str(sess_dir), "Zones"])
+    try:
+        time.sleep(2.0)
+        eng.call("session_save")
+    finally:
+        eng.stop()
+    import xml.etree.ElementTree as ET
+    root = ET.parse(sess_dir / "Zones.ardour").getroot()
+    procs = [pr for pr in root.iter("Processor") if pr.get("unique-id") == "urn:hypnomix:sampler"]
+    assert len(procs) == 1, f"expected one sampler in the saved session, found {len(procs)}"
+    lv = procs[0].find("lv2")
+    st = sess_dir / "plugins" / procs[0].get("id") / lv.get("state-dir") / "state.ttl"
+    again = st.read_text(errors="replace") if st.exists() else ""
+    missing2 = [p for p in paths if p not in again]
+    assert not missing2, f"after reopen + save the session's sampler state lacks {len(missing2)} of 64 zones ({st})"
+    print(f"PASS engine hx-sampler zone table round trip ({len(zones.encode())} bytes, 64 zones)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default=None)
@@ -207,6 +334,7 @@ def main():
     if args.engine:
         scratch = args.scratch or tempfile.mkdtemp(prefix="hx-sampler-eng-")
         test_engine(args.engine, args.port, scratch)
+        test_engine_zone_roundtrip(args.engine, args.port, os.path.join(scratch, "zones"))
 
 
 if __name__ == "__main__":

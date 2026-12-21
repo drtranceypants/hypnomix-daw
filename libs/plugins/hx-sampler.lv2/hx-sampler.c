@@ -46,7 +46,9 @@
 #define HX_SAMPLER_SAMPLE_URI "urn:hypnomix:sampler:sample"
 #define HX_SAMPLER_ZONES_URI  "urn:hypnomix:sampler:zones"
 #define HX_MAX_ZONES          64
-#define HX_ZONES_STR_MAX      16384
+/* 64 zones x the 2047-byte line limit in load_zones_bank, plus the NUL: a full zone table always fits.
+ * Keep the control port's rsz:minimumSize (hx-sampler.ttl.in) above this so a patch:Set carrying it fits. */
+#define HX_ZONES_STR_MAX      (HX_MAX_ZONES * 2048 + 1)
 
 /* Port indices 0..11 are preserved identically for backward compatibility */
 enum {
