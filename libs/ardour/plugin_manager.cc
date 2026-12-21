@@ -1322,6 +1322,24 @@ PluginManager::record_watchdog_bypass_rt (const char* id, const char* name, int6
 	}
 }
 
+int64_t
+PluginManager::rt_call_stall_us (int64_t stall_total_at_enter_us, int64_t now_us, int64_t elapsed_us) const noexcept
+{
+	if (elapsed_us <= 0) {
+		return 0;
+	}
+	/* stalls the monitor woke up from during the call (one that began just before the call is counted
+	 * whole: erring this way only spares a plug-in, never blames one) */
+	int64_t stalled = _stall_total_us.load (std::memory_order_acquire) - stall_total_at_enter_us;
+	/* a stall the monitor has not woken up from yet: the process (and the call) resumed before the
+	 * monitor did. Everything past its normal period since it last ran was stalled time. */
+	const int64_t alive_us = _monitor_alive_us.load (std::memory_order_acquire);
+	if (alive_us > 0 && now_us - alive_us > 2 * kMonitorPeriodUs) {
+		stalled += std::min<int64_t> (now_us - alive_us - kMonitorPeriodUs, elapsed_us);
+	}
+	return std::max<int64_t> (0, std::min<int64_t> (stalled, elapsed_us));
+}
+
 void
 PluginManager::drain_watchdog_slots ()
 {
@@ -1377,9 +1395,25 @@ PluginManager::watchdog_monitor_loop ()
 
 	std::unique_lock<std::mutex> lk (_monitor_mutex);
 	while (!_monitor_stop) {
-		_monitor_cv.wait_for (lk, std::chrono::milliseconds (50), [this] () { return _monitor_stop; });
+		const int64_t sleep_from_us = g_get_monotonic_time ();
+		_monitor_alive_us.store (sleep_from_us, std::memory_order_release);
+		_monitor_cv.wait_for (lk, std::chrono::microseconds (kMonitorPeriodUs), [this] () { return _monitor_stop; });
 		if (_monitor_stop) {
 			break;
+		}
+		{
+			/* waking up more than a period late means the whole process was not running: that time is
+			 * not any plug-in's (the slow-call rule in PluginInsert subtracts it) */
+			const int64_t woke_us = g_get_monotonic_time ();
+			const int64_t late_us = woke_us - sleep_from_us - kMonitorPeriodUs;
+			if (late_us > kMonitorPeriodUs) {
+				_stall_total_us.fetch_add (late_us, std::memory_order_acq_rel);
+				if (late_us >= 250 * 1000) {
+					std::fprintf (stderr, "HYPNOMIX WATCHDOG: whole process stalled for %lld ms (machine busy, swapping or stopped); not counted against any plug-in.\n",
+					              static_cast<long long> (late_us / 1000));
+				}
+			}
+			_monitor_alive_us.store (woke_us, std::memory_order_release);
 		}
 		lk.unlock ();
 		drain_watchdog_slots ();

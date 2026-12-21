@@ -127,6 +127,14 @@ public:
 	int                rt_watchdog_enter (const char* id, const char* name, int64_t now_us) noexcept;
 	void               rt_watchdog_exit (int slot) noexcept;
 	void               record_watchdog_bypass_rt (const char* id, const char* name, int64_t elapsed_ms, std::weak_ptr<PluginInsert> insert) noexcept;
+	/* Whole-process stalls (swap, a starved machine, SIGSTOP) stop every thread at once, so they are not a
+	 * plug-in's time. The watchdog monitor wakes every kMonitorPeriodUs; the time it woke up late is added
+	 * here. Take rt_stall_total_us () when a call starts and pass it to rt_call_stall_us () when it ends: it
+	 * returns how much of the call (at most elapsed_us) the process spent stalled, counting a stall the
+	 * monitor has not woken up from yet. RT-safe (atomics only). */
+	int64_t            rt_stall_total_us () const noexcept { return _stall_total_us.load (std::memory_order_acquire); }
+	int64_t            rt_call_stall_us (int64_t stall_total_at_enter_us, int64_t now_us, int64_t elapsed_us) const noexcept;
+	static constexpr int64_t kMonitorPeriodUs = 50 * 1000;
 
 	void                             record_watchdog_bypass (std::string const& id, std::string const& name, int64_t elapsed_ms, std::string const& reason);
 	std::vector<WatchdogBypassEntry> watchdog_bypassed ();
@@ -466,6 +474,8 @@ private:
 	WatchdogBypassSlot    _watchdog_slots[kWatchdogSlots];
 	std::mutex            _monitor_mutex;
 	std::condition_variable _monitor_cv;
+	std::atomic<int64_t>  _stall_total_us { 0 };    /* sum of the monitor's late wake-ups (process stalls) */
+	std::atomic<int64_t>  _monitor_alive_us { 0 };  /* when the monitor last ran (0: not started) */
 	bool                  _monitor_stop { false };
 	std::thread           _monitor_thread;
 

@@ -1430,6 +1430,7 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 		const bool wd_active = !_session.bounce_processing () && !_plugins.empty () && !_wd_id.empty ();
 		auto&      pm        = PluginManager::instance ();
 		const int64_t wd_start_us = wd_active ? g_get_monotonic_time () : 0;
+		const int64_t wd_stall_at_start_us = wd_active ? pm.rt_stall_total_us () : 0;
 		int wd_slot = -1;
 		if (wd_active) {
 			wd_slot = pm.rt_watchdog_enter (_wd_id.c_str (), _name.val ().c_str (), wd_start_us);
@@ -1449,7 +1450,12 @@ PluginInsert::run (BufferSet& bufs, samplepos_t start_sample, samplepos_t end_sa
 		}
 		if (wd_active) {
 			pm.rt_watchdog_exit (wd_slot);
-			const int64_t wd_elapsed_us = g_get_monotonic_time () - wd_start_us;
+			const int64_t wd_end_us     = g_get_monotonic_time ();
+			int64_t       wd_elapsed_us = wd_end_us - wd_start_us;
+			if (wd_elapsed_us > pm.watchdog_limit_us ()) {
+				/* a whole-process stall (swap, SIGSTOP, a starved machine) is not this plug-in's time */
+				wd_elapsed_us -= pm.rt_call_stall_us (wd_stall_at_start_us, wd_end_us, wd_elapsed_us);
+			}
 			if (wd_elapsed_us > pm.watchdog_limit_us ()) {
 				++_watchdog_strikes;
 				if (_watchdog_strikes >= pm.watchdog_strikes_needed ()) {

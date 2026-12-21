@@ -9,7 +9,9 @@
 - A whole-process stall (SIGSTOP) while a plug-in call is in flight is not blamed on the plug-in,
   while a call that really never returns still ends the engine (exit 75) and blocklists it.
 Runs on the Dummy backend with HOME, HYPNOMIX_HOME and HYPNOMIX_APP_HOME inside the scratch folder.
---only stall runs just the stall check (used as a control against an older engine).
+- The slow-call rule (plug-in calls over the watchdog limit -> bypass) does not count a whole-process stall
+  (SIGSTOP) as the plug-in's time, while a plug-in that really is slow is still bypassed.
+--only stall / --only slowcall run just that check (used as a control against an older engine).
 """
 import argparse
 import glob
@@ -30,7 +32,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", default=os.path.join(TOP, "hypnomix", "engine", "engine-dev"))
 ap.add_argument("--port", type=int, default=5170)
 ap.add_argument("--scratch", default=None)
-ap.add_argument("--only", choices=["all", "stall"], default="all")
+ap.add_argument("--only", choices=["all", "stall", "slowcall"], default="all")
 a = ap.parse_args()
 a.engine = os.path.abspath(a.engine)
 
@@ -245,12 +247,81 @@ def stall_section(track_id):
         stop(proc)
 
 
+def bypassed_ids():
+    st, _ = tool("plugin_scan_status")
+    return [b.get("id") for b in (st or {}).get("bypassed", [])], st
+
+
+def eq_state(track_id):
+    info, _ = tool("track_get_info", {"id": track_id})
+    eq = [p for p in (info or {}).get("plugins", []) if p.get("name") == "ACE EQ"]
+    return (eq[0].get("enabled"), eq[0].get("active")) if eq else (None, None)
+
+
+def slowcall_section(track_id):
+    """The slow-call rule bypasses a plug-in whose process calls take longer than the watchdog limit. A
+    whole-process stall (SIGSTOP here; swap or a starved machine in the field) inside a 40 ms ACE EQ call
+    must not count as ACE EQ's time. One strike is enough here, so a single misjudged stall shows.
+    Control: ACE EQ really taking 700 ms per call is still bypassed."""
+    slow_env = {
+        "HYPNOMIX_PLUGIN_HANG_MS": "60000",
+        "HYPNOMIX_PLUGIN_WATCHDOG_MS": "500",
+        "HYPNOMIX_PLUGIN_WATCHDOG_STRIKES": "1",
+        "HYPNOMIX_PLUGIN_WATCHDOG_TEST_SLEEP_MS": "40",
+        "HYPNOMIX_PLUGIN_WATCHDOG_TEST_PLUGIN": "urn:ardour:a-eq",
+    }
+    proc, ok, detail = start(extra_env=slow_env)
+    if not check("engine starts with ACE EQ taking 40 ms per call and a 500 ms slow-call limit", ok, detail):
+        stop(proc)
+        return
+    try:
+        ids, _ = bypassed_ids()
+        check("ACE EQ is not bypassed before the stalls", "urn:ardour:a-eq" not in ids, str(ids))
+        for _ in range(3):
+            time.sleep(1.0)
+            os.kill(proc.pid, signal.SIGSTOP)
+            time.sleep(1.2)
+            os.kill(proc.pid, signal.SIGCONT)
+        time.sleep(1.5)
+        ids, st = bypassed_ids()
+        check("three 1.2 s whole-process stalls (SIGSTOP) do not bypass ACE EQ as a slow plug-in",
+              proc.poll() is None and "urn:ardour:a-eq" not in ids, json.dumps((st or {}).get("bypassed")))
+        en, act = eq_state(track_id)
+        check("ACE EQ is still on after the stalls", en is True and act is True, f"enabled={en} active={act}")
+        check("the stall is logged as a whole-process stall", "whole process stalled" in stderr_of(proc),
+              stderr_of(proc)[-300:])
+    finally:
+        tool("plugin_blocklist", {"action": "clear_bypassed"})
+        stop(proc)
+
+    proc, ok, detail = start(extra_env=dict(slow_env, HYPNOMIX_PLUGIN_WATCHDOG_TEST_SLEEP_MS="700"))
+    if not check("engine starts with ACE EQ taking 700 ms per call", ok, detail):
+        stop(proc)
+        return
+    try:
+        found, ids = False, []
+        deadline = time.time() + 15
+        while time.time() < deadline and not found:
+            ids, _ = bypassed_ids()
+            found = "urn:ardour:a-eq" in ids
+            time.sleep(0.2)
+        en, act = eq_state(track_id)
+        check("a really slow ACE EQ (700 ms calls) is still bypassed and turned off",
+              found and en is False and act is False, f"bypassed={ids} enabled={en} active={act}")
+    finally:
+        tool("plugin_blocklist", {"action": "clear_bypassed"})
+        stop(proc)
+
+
 proc = None
 try:
     track_id, build = make_session()
 
     if a.only == "stall":
         stall_section(track_id)
+        raise _Abort
+    if a.only == "slowcall":
+        slowcall_section(track_id)
         raise _Abort
 
     # 1. Entries from another build: automatic ones go, the manual one stays. Markers from dead PIDs:
@@ -400,6 +471,7 @@ try:
         f.write(saved_bl)
 
     stall_section(track_id)
+    slowcall_section(track_id)
 except _Abort:
     pass
 finally:
