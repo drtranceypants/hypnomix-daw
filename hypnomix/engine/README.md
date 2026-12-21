@@ -24,9 +24,11 @@ hypnomix-engine [OPTIONS] SESSION_DIR/SNAPSHOT.ardour
   -v, --version               print the engine's version (and the Ardour it is built on)
 ```
 
-The engine's own version (the HypnoMix Studio engine the app names in its `engine_addon.json`) is
-`HX_ENGINE_VERSION` in `hypnomix/engine/wscript`: `hypnomix-engine --version` prints
-`hypnomix-engine 0.5.0 (Ardour 9.9.359, engine <git describe>)`. Bump it there with every engine release.
+The engine's own version (the HypnoMix engine the app names in its `engine_addon.json`) is
+`HYPNOMIX_ENGINE_VERSION` in `libs/ardour/ardour/hypnomix_version.h`: `hypnomix-engine --version` prints
+`hypnomix-engine 0.6.2 (Ardour 9.9.359, engine <git describe>)`, and the plug-in blocklist stamps its automatic
+entries with `0.6.2 (<git describe>)` (MCP `plugin_blocklist` reports it as `engineBuild`). Bump it there with
+every engine release.
 
 What it does:
 

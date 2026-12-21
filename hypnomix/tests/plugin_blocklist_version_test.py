@@ -7,6 +7,7 @@
   second time, and a later clean load of the plug-in clears the count.
 - SIGTERM while a plug-in is loading (before the session is up) leaves no marker behind; a real crash
   signal (SIGSEGV) is confirmed by the shared crash handler the HypnoDAW app installs too.
+- The build stamp starts with the engine version (--version).
 - A whole-process stall (SIGSTOP) while a plug-in call is in flight is not blamed on the plug-in,
   while a call that really never returns still ends the engine (exit 75) and blocklists it.
 Runs on the Dummy backend with HOME, HYPNOMIX_HOME and HYPNOMIX_APP_HOME inside the scratch folder.
@@ -181,6 +182,11 @@ def make_session():
         bl, _ = blocklist()
         build = bl.get("engineBuild", "")
         check("plugin_blocklist reports the engine build", bool(build), json.dumps(bl))
+        ver = subprocess.run([a.engine, "--version"], env=env, capture_output=True, text=True, encoding="utf-8",
+                             timeout=60).stdout.split()
+        ver = ver[1] if len(ver) > 1 and ver[0] == "hypnomix-engine" else ""
+        check("the build stamp starts with the engine version that --version prints",
+              bool(ver) and build.startswith(ver + " ("), f"--version {ver!r}, engineBuild {build!r}")
         _, se = tool("session_save")
         check("session_save", se is None, str(se or ""))
         return track_id, build

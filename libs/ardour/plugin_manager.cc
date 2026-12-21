@@ -42,6 +42,7 @@
 #include <unistd.h>
 #endif
 #include "ardour/plugin_insert.h"
+#include "ardour/hypnomix_version.h"
 #include "ardour/revision.h"
 #include <fcntl.h>
 
@@ -776,7 +777,12 @@ static char hx_marker_path_buf[2048];
 std::string
 PluginManager::engine_build ()
 {
-	return ARDOUR::revision ? std::string (ARDOUR::revision) : std::string ();
+	/* "0.6.2 (9.9-457-g7a7c958d2d)": the engine release, then the exact source it was built from */
+	std::string b (HYPNOMIX_ENGINE_VERSION);
+	if (ARDOUR::revision && ARDOUR::revision[0]) {
+		b += std::string (" (") + ARDOUR::revision + ")";
+	}
+	return b;
 }
 
 static std::vector<std::string>

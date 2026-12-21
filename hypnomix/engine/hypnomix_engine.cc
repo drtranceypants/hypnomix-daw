@@ -103,6 +103,7 @@
 #include "ardour/location.h"
 #include "ardour/revision.h"
 #include "ardour/plugin_manager.h"
+#include "ardour/hypnomix_version.h"
 #include "ardour/route.h"
 #include "ardour/session.h"
 #include "ardour/solo_control.h"
@@ -857,7 +858,7 @@ struct Options {
 static void
 print_version ()
 {
-	cout << "hypnomix-engine " << HX_ENGINE_VERSION << " (Ardour " << VERSIONSTRING << ", engine " << ARDOUR::revision << ")" << endl;
+	cout << "hypnomix-engine " << HYPNOMIX_ENGINE_VERSION << " (Ardour " << VERSIONSTRING << ", engine " << ARDOUR::revision << ")" << endl;
 }
 
 static void
