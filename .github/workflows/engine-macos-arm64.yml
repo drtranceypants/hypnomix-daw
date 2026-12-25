@@ -50,7 +50,9 @@ env:
   EXTRA_KIT: /tmp/hypnomix-extra-lv2-arm64
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
-  CCACHE_MAXSIZE: 2G
+  CCACHE_MAXSIZE: 4G
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+  CCACHE_NOHASHDIR: '1'
   HOMEBREW_NO_AUTO_UPDATE: '1'
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
 
@@ -65,7 +67,7 @@ jobs:
         uses: actions/checkout@v4.2.2
         with:
           ref: ${{ inputs.source_ref || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Checkout recipe ref for overlay
         if: ${{ inputs.source_ref != '' }}
@@ -120,6 +122,7 @@ jobs:
           key: deps-arm64-minos13-${{ hashFiles('hypnomix/build_deps_macos.sh', 'hypnomix/deps-macos.lock') }}-v1
 
       - name: Build dependency stack from source (macOS 13.0, arm64)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           hypnomix/build_deps_macos.sh --arch arm64 --min-macos "$MIN_MACOS" --prefix "$DEPS_PREFIX" \
@@ -241,6 +244,7 @@ jobs:
         uses: actions/upload-artifact@v4.6.0
         with:
           name: HypnomixEngine-darwin-arm64
+          compression-level: 0
           path: |
             HypnomixEngine-darwin-arm64.tar.gz
             HypnomixEngine-darwin-arm64.tar.gz.sha256
