@@ -40,14 +40,17 @@ jobs:
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 2G
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 4G
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+      CCACHE_NOHASHDIR: '1'
 
     steps:
       - name: Checkout engine source at source_ref
         uses: actions/checkout@v4.2.2
         with:
           ref: ${{ inputs.source_ref || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Overlay build recipe and smoke test from workflow ref
         if: ${{ inputs.source_ref != '' }}
@@ -214,6 +217,7 @@ jobs:
         uses: actions/upload-artifact@v4.6.0
         with:
           name: HypnomixEngine-windows-x64
+          compression-level: 0
           path: |
             HypnomixEngine-windows-x64.zip
             HypnomixEngine-windows-x64.zip.sha256

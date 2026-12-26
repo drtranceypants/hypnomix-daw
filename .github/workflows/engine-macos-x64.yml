@@ -50,7 +50,9 @@ env:
   EXTRA_LV2_DIR: /tmp/hypnomix-extra-lv2-x86_64
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_BASEDIR: ${{ github.workspace }}
-  CCACHE_MAXSIZE: 2G
+  CCACHE_MAXSIZE: 4G
+  CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+  CCACHE_NOHASHDIR: '1'
 
 jobs:
   build-and-test-macos-x64:
@@ -63,7 +65,7 @@ jobs:
         uses: actions/checkout@v4.2.2
         with:
           ref: ${{ inputs.source_ref || github.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Checkout recipe ref for overlay
         if: ${{ inputs.source_ref != '' }}
@@ -105,7 +107,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v4
+          restore-keys: |
+            macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
 
       - name: Install MacPorts and Ardour/LV2 x86-64 dependencies
         if: steps.cache-macports.outputs.cache-hit != 'true'
@@ -158,6 +162,41 @@ jobs:
             libogg \
             libvorbis \
             libsamplerate
+          # Also build vamp-plugin-sdk and aubio into /opt/local before saving the MacPorts cache
+          # so warm runs skip rebuilding them from source.
+          mkdir -p /tmp/lv2-build
+          PREFIX_MAP="-ffile-prefix-map=/tmp/lv2-build=/build -ffile-prefix-map=$HOME=/build"
+          if ! pkg-config --exists vamp-sdk; then
+            git clone --depth 1 https://github.com/vamp-plugins/vamp-plugin-sdk.git /tmp/lv2-build/vamp-plugin-sdk
+            (cd /tmp/lv2-build/vamp-plugin-sdk && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              CXXFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
+              ./configure --prefix=/opt/local && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 make -j"$(sysctl -n hw.ncpu)" sdk && \
+              (sudo make -k install || true) && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-sdk.so /opt/local/lib/libvamp-sdk.so && \
+              sudo install_name_tool -id /opt/local/lib/libvamp-hostsdk.so /opt/local/lib/libvamp-hostsdk.so && \
+              test -f /opt/local/lib/pkgconfig/vamp-sdk.pc)
+          fi
+          if ! pkg-config --exists aubio; then
+            git clone --depth 1 --branch 0.4.9 https://github.com/aubio/aubio.git /tmp/lv2-build/aubio
+            curl -fSL https://waf.io/waf-2.1.4 -o /tmp/lv2-build/aubio/waf
+            (cd /tmp/lv2-build/aubio && \
+              MACOSX_DEPLOYMENT_TARGET=11.0 \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=11.0 $PREFIX_MAP" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=11.0 -Wl,-headerpad_max_install_names" \
+              python3 ./waf configure --prefix=/opt/local \
+                --disable-avcodec --disable-jack --disable-sndfile \
+                --disable-samplerate --disable-fftw3 --disable-fftw3f \
+                --enable-accelerate --disable-docs && \
+              python3 ./waf build --notests -j"$(sysctl -n hw.ncpu)" && \
+              sudo python3 ./waf install --notests && \
+              test -f /opt/local/lib/pkgconfig/aubio.pc)
+          fi
+          rm -rf /tmp/lv2-build
+
           # Remove bulky/root-only MacPorts scratch dirs and ensure world-readable perms for actions/cache/save
           sudo rm -rf \
             /opt/local/var/macports/build \
@@ -171,7 +210,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /opt/local
-          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v3
+          key: macports-x86_64-sequoia-minos11-${{ inputs.macports_version || '2.10.5' }}-v4
 
       - name: Ensure ccache/cmake and compute cache keys
         id: cache-keys
@@ -393,6 +432,7 @@ jobs:
         uses: actions/upload-artifact@v4.6.0
         with:
           name: HypnomixEngine-darwin-x86_64
+          compression-level: 0
           path: |
             HypnomixEngine-darwin-x86_64.tar.gz
             HypnomixEngine-darwin-x86_64.tar.gz.sha256
